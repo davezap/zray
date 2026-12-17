@@ -1,3 +1,4 @@
+#include <condition_variable>
 //#define _CRT_SECURE_NO_WARNINGS
 #include <cstdlib>
 #include <string>
@@ -194,7 +195,7 @@ void main_loop(Colour<BYTE>* src_pixels)
 		if (g_objects[g_panda_ball_idx].radius_squared <= 8000)
 		{			
 			g_objects[g_panda_ball_idx].radius_squared *= 1 + (8050 - g_objects[g_panda_ball_idx].radius_squared) / 40000;
-			g_objects[g_panda_ball_idx].s.y = 100 - std::sqrtf(g_objects[g_panda_ball_idx].radius_squared);
+			g_objects[g_panda_ball_idx].s.y = 100 - std::sqrt(g_objects[g_panda_ball_idx].radius_squared);
 		}
 	}
 	

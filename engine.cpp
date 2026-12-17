@@ -458,26 +458,24 @@ struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormal
 std::vector<ViewPlane> g_vplanes;
 struct LightLists { std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres; };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
-thread_local ZRay_Object* gtl_last_occluder[64];
+thread_local int gtl_last_occluder[64];	// per light: 0 = none, k+1 = plane k of its list, -(k+1) = sphere k
+
+// One plane of a light's list. Multiplied through by D (> 0) so there is no divide:
+// t = D1/D, u = t*(r.dAu) - ka  =>  u*D = D1*(r.dAu) - D*ka. The SIMD loop below does exactly these
+// operations in the same order, so every path gives the same answer for the same plane.
+static inline bool shadow_plane_hit(const ShadowPlane& P, const Vec3& r)
+{
+	float D = r.dot(P.nu);
+	if (D <= 0 || P.D1 > D) return false;
+	float uD = P.D1 * r.dot(P.dAu) - D * P.ka;
+	if (uD < 0.0f || uD > P.lenA * D) return false;
+	float vD = P.D1 * r.dot(P.dBu) - D * P.kb;
+	return !(vD < 0.0f || vD > P.lenB * D);
+}
 
 static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* OBJ, z_size_t li)
 {
 	const LightLists& L = g_light_shadowers[li];
-	// 1) last occluder cache: neighbouring pixels are usually shadowed by the same object.
-	ZRay_Object* last = gtl_last_occluder[li];
-	auto test_plane = [&](const ZRay_Object* MyObb) -> bool {
-		float D = r.dot(MyObb->nu);
-		if (D <= 0) return false;
-		Vec3 sr = MyObb->s - o;
-		float D1 = sr.dot(MyObb->nu);
-		if (D1 < 0.0f || D1 > D) return false;	// no divide
-		D1 /= D;
-		Vec3 disp = r * D1 - sr;
-		float u = disp.dot(MyObb->dAu);
-		if (u < 0.0f || u > MyObb->dA_len) return false;
-		float v = disp.dot(MyObb->dBu);
-		return (v >= 0.0f && v <= MyObb->dB_len);
-	};
 	auto test_sphere = [&](const ZRay_Object* MyObb) -> bool {
 		Vec3 dir = r * (1.0f / r_len);
 		Vec3 Lv = MyObb->s - o;
@@ -490,22 +488,32 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
 		return t0 >= 0 && t0 <= r_len;
 	};
-	if (last && last != OBJ) {
-		if (last->pType == 1 ? test_plane(last) : test_sphere(last)) return true;
+	const int nP = static_cast<int>(L.planes.size()), nS = static_cast<int>(L.spheres.size());
+	int* cache = li < 64 ? &gtl_last_occluder[li] : nullptr;
+
+	// 1) Last occluder first: neighbouring pixels are usually shadowed by the same object.
+	//    It is tested with the same function as the list, so the answer never depends on which
+	//    thread rendered which tile before (a stale entry just names some other plane of the list).
+	int lastP = -1, lastS = -1;
+	if (cache && *cache > 0 && *cache - 1 < nP) {
+		lastP = *cache - 1;
+		if (L.planes[lastP].obj != OBJ && shadow_plane_hit(L.planes[lastP], r)) return true;
 	}
-	for (const ShadowPlane& P : L.planes) {
-		if (P.obj == OBJ || P.obj == last) continue;
-		// Same test as test_plane(), multiplied through by D (> 0) so there is no divide:
-		// t = D1/D, u = t*(r.dAu) - ka  =>  u*D = D1*(r.dAu) - D*ka.
-		float D = r.dot(P.nu);
-		if (D <= 0 || P.D1 > D) continue;
-		float uD = P.D1 * r.dot(P.dAu) - D * P.ka;
-		if (uD < 0.0f || uD > P.lenA * D) continue;
-		float vD = P.D1 * r.dot(P.dBu) - D * P.kb;
-		if (vD < 0.0f || vD > P.lenB * D) continue;
-		gtl_last_occluder[li] = P.obj; return true;
+	else if (cache && *cache < 0 && -*cache - 1 < nS) {
+		lastS = -*cache - 1;
+		if (L.spheres[lastS] != OBJ && test_sphere(L.spheres[lastS])) return true;
 	}
-	for (auto* p : L.spheres) { if (p == OBJ || p == last) continue; if (test_sphere(p)) { gtl_last_occluder[li] = p; return true; } }
+
+	// 2) The rest of the list. Any hit will do: a shadow ray only needs to know *whether* it's blocked.
+	for (int k = 0; k < nP; k++) {
+		const ShadowPlane& P = L.planes[k];
+		if (k == lastP || P.obj == OBJ) continue;
+		if (shadow_plane_hit(P, r)) { if (cache) *cache = k + 1; return true; }
+	}
+	for (int k = 0; k < nS; k++) {
+		if (k == lastS || L.spheres[k] == OBJ) continue;
+		if (test_sphere(L.spheres[k])) { if (cache) *cache = -(k + 1); return true; }
+	}
 	return false;
 }
 

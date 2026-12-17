@@ -240,6 +240,253 @@ Things that did **not** help much: turning on `-ffast-math` / AVX2 compiler flag
 alone gave about 2%. The compiler can't vectorise this code as written, so it needs
 the data-layout change in the plan below.
 
+### 6. Lighter start/finish signalling for the render threads
+
+**Before:** every frame, each thread went through four mutex + condition-variable
+handshakes (ready, wait-to-start, done, wait-to-stop), all on one shared mutex, and
+`main_loop()` had matching waits.
+
+**After:** two atomics. `main_loop()` bumps a frame counter and calls `notify_all()`;
+threads sleep in `gatm_frame_gen.wait(last_seen)`. Each thread decrements a busy
+counter when its tiles are done, and the last one out wakes `main_loop()`. C++20
+`std::atomic::wait/notify` map to `WaitOnAddress` on Windows (a futex on Linux), so
+there's no mutex at all. The thread-start code also got simpler, because with tiles a
+thread no longer needs its own rectangle.
+
+**Measured on the laptop** (ms/frame, best of the runs; "this change" = before / after):
+
+| Lights | Threads | Before | After | This change |
+|---|---|---|---|---|
+| 1 | 1 | 247.5 | 246.0 | 1.01× |
+| 1 | 8 | 34.7 | 35.1 | 0.99× |
+| 1 | 16 | 24.7 | 23.8 | 1.04× |
+| 10 | 1 | 696.3 | 705.9 | 0.99× |
+| 10 | 8 | 100.6 | 99.9 | 1.01× |
+| 10 | 16 | 75.9 | 72.5 | 1.05× |
+
+Image: bit-identical. **No measurable change**: all within ±3%, which is noise. At about 25 ms per frame, a few microseconds of locking don't show. It's still worth having: it's less code, and change 7 builds on it.
+
+> **Lesson:** synchronisation only costs something when it happens often. Four
+> handshakes per frame is nothing; four per *tile* or per *pixel* would be. Measure
+> before assuming locks are the problem.
+
+### 7. Overlap rendering with display (double buffering)
+
+**Before:** `SDL_AppIterate()` locked the window texture, the threads rendered
+straight into it, and only after the whole frame was done did the main thread upload
+it, draw the overlay text and present. During that upload/present, all the render
+threads sat idle. That's part of why the CPU showed about 70% busy.
+
+**After:** the threads render into one of two internal buffers. `main_loop()` now
+(1) waits for the frame started on the *previous* call, (2) updates the scene, (3)
+starts the next frame into the other buffer, and (4) copies the finished one into the
+window texture and returns. Upload, overlay and present then happen while the threads
+already work on the next frame. The scene is only changed while the threads are idle,
+so no locking is needed. The cost is **one frame of extra latency**: what you see is
+the frame before the one being rendered.
+
+**Measured on the laptop:** the headless bench can't show this (it has no window),
+and it stayed within noise (for example 16 threads, 1 light: 23.3 → 25.0 ms; 10
+lights: 70.4 → 73.7 ms). Rendering into ordinary memory plus one 3.5 MB `memcpy`
+costs roughly what rendering into the locked texture did. In the **real app** (1
+light, overlay fps averaged over 2 s, two runs each, alternating builds):
+
+| Threads | Before 6 | After 6 | After 7 | CPU before → after 7 |
+|---|---|---|---|---|
+| 6 | 20.0 fps | 18.6 fps | 19.5 fps | 36% → 37% |
+| 9 | 28.0 fps | 29.0 fps | 30.0 fps | 54% → 56% |
+| 16 | 37.5 fps | 38.6 fps | 41.2 fps | 84% → 93% |
+
+So about +7% at 16 threads and nothing at 6. At 6 threads a frame takes about 50 ms
+to render and the display work is only a few ms, so there's little to hide. The
+faster the renderer gets, the more this one matters.
+
+> **Lesson:** pipelining. If stage B (display) waits for stage A (render) and vice
+> versa, run them on different frames at the same time. You trade one frame of
+> latency for throughput. GPUs and game engines do this all the time.
+
+### 8. Precompute everything that's fixed for the whole frame (three dot products per plane)
+
+**Before:** the camera-ray plane test computed `sr = s - fp`, then `tD = sr·n`, then
+a cross product `sr × r` and two dots with it. The shadow test computed
+`sr = s - light`, `D1 = sr·nu`, a divide, a vector `disp`, and two more dots.
+
+**Why that's wasteful:** for camera rays the origin is always `fp`, and for shadow
+rays it's always the light. So `sr`, `tD` and `D1` are the same for every pixel in the
+frame. The cross product can be moved off the ray too, using the scalar triple
+product rule `a·(b×c) = c·(a×b)`:
+
+* `D2 = dB·(sr × r) = r·(dB × sr)`, so precompute `P = dB × sr` once per plane per
+  frame;
+* `D3 = -dA·(sr × r) = r·(sr × dA)`, so precompute `Q = sr × dA`.
+
+Now each camera ray against each plane is just `D = r·n`, `D2 = r·P`, `D3 = r·Q`
+(three dot products) and some compares. For shadows, multiplying the u/v tests
+through by `D` (which is > 0) removes the divide: `u*D = D1*(r·dAu) - D*(sr·dAu)`,
+where everything except `r·dAu` is per-frame.
+
+**After:** `build_opt_lists()` builds `ViewPlane {n, P, Q, tD}` and, per light,
+`ShadowPlane {nu, dAu, dBu, D1, ka, kb, lenA, lenB}` records once per frame.
+
+**Measured on the laptop** (ms/frame, best of the runs; "this change" = before / after):
+
+| Lights | Threads | Before | After | This change |
+|---|---|---|---|---|
+| 1 | 1 | 224.1 | 189.4 | 1.18× |
+| 1 | 8 | 35.8 | 27.8 | 1.29× |
+| 1 | 16 | 23.6 | 20.2 | 1.17× |
+| 10 | 1 | 606.4 | 515.3 | 1.18× |
+| 10 | 8 | 101.1 | 83.2 | 1.22× |
+| 10 | 16 | 71.0 | 58.5 | 1.21× |
+
+Image: about 650 pixels (1 light) / 870 (10 lights) out of 921,600 change by more than 2/255, max 58, all on texture-repeat seams (see `perf\img\diff8-overlay-Lall.png`). `r·P` rounds slightly differently from `dB·(sr×r)`, so a few u/v values land in the neighbouring texel. "After" is the version with the fix below.
+
+> **Lesson:** after hoisting obvious invariants (change 1), look again with algebra.
+> Identities like the triple product can move work from the inner loop to the outer
+> one even when it doesn't *look* invariant.
+
+**Bug found while doing this (fixed in its own commit):** the "last blocker" cache
+from change 4 still tested the cached plane with the *old* formula, while the list
+used the new one. At shadow edges the two can disagree by one rounding step, and which
+one got asked depended on which thread had rendered which tile before. So the image
+changed slightly **from run to run** (two different hashes from the same exe, same
+settings). The cache now stores an index into the light's list and tests it with the
+same function, `shadow_plane_hit()`. The image is deterministic again, and it costs
+nothing.
+
+> **Lesson:** an optimisation that computes "the same thing" two ways must compute it
+> *exactly* the same way, or results depend on timing. Check that the image hash is
+> stable across thread counts and repeat runs, not only that it "looks right".
+
+### 9. SIMD: test 8 planes at once (AVX2)
+
+**Before:** one ray against one plane at a time, using 1 of the 8 float lanes of each
+AVX register.
+
+**After:** `build_opt_lists()` also stores the plane records as **structure of
+arrays**: all the `n.x` values in one array, all the `n.y` in the next, and so on,
+padded to a multiple of 8 with dummy planes whose normal is 0 (so `D = 0` fails the
+`D > 0` test and they can never be hit). The inner loops then load 8 planes per
+instruction and test them against one ray together:
+
+* camera rays: compute `D`, `D2`, `D3` for 8 planes, build a mask of the lanes that
+  hit and are nearer than the current best, then handle the (usually 0 or 1) set
+  lanes;
+* shadow rays: the same 8-wide test, then `movemask`. If any lane is set, the ray is
+  blocked and the function returns at once (any-hit).
+
+The arithmetic is the same as the scalar code, op for op (multiply then add, no fused
+multiply-add, lanes taken in list order), so the image is **bit-identical** to
+change 8. The project now compiles x64 with `/arch:AVX2`. Without AVX2 it falls back
+to the scalar loops. An AVX-512 (16-wide) version is in the same code, and you get it
+by compiling with `/arch:AVX512`.
+
+**Measured on the laptop** (ms/frame, best of the runs; "this change" = before / after):
+
+| Lights | Threads | Before | After | This change |
+|---|---|---|---|---|
+| 1 | 1 | 189.4 | 147.5 | 1.28× |
+| 1 | 8 | 27.8 | 21.9 | 1.27× |
+| 1 | 16 | 20.2 | 14.5 | 1.39× |
+| 10 | 1 | 515.3 | 347.0 | 1.49× |
+| 10 | 8 | 83.2 | 56.7 | 1.47× |
+| 10 | 16 | 58.5 | 39.9 | 1.47× |
+
+Image: bit-identical to change 8. Of the 1.3–1.5×, the `/arch:AVX2` flag on its own (the scalar code recompiled) gives about 1.05–1.09×: 189.4 → 173.3, 20.2 → 18.2, 515 → 476, 58.5 → 55.9. The rest is the SIMD loops.
+
+**Surprise: AVX-512 is slower here.** 16-wide: 1 light 14.8 ms, 10 lights 44.4 ms at 16 threads, versus 14.5 and 39.9 for AVX2. Each list holds only about 17–20 planes, so 16-wide blocks are mostly padding (2 blocks = 32 lanes for 17 planes, versus 3×8 = 24), and the early-out after the first block is less likely to save work. Mobile Zen 5 also runs many 512-bit operations as two 256-bit halves. AVX-512 would pay with longer lists, or with 16 *rays* per instruction.
+
+> **Lesson:** SIMD needs the *data* laid out for it. "Structure of arrays" puts the
+> same field of 8 objects next to each other so one load fills a register. Wider isn't
+> automatically faster: match the vector width to how much work there really is. The
+> other common layout, 8 neighbouring *rays* against one plane ("packets"), wasn't
+> tried yet. It suits longer object lists and primary rays, which are coherent.
+
+### 10. Cached shadows for static lights ("shadow masks")
+
+**Before:** every shadow ray was traced live, every frame, even though for a light
+that doesn't move and a wall that doesn't move the answer never changes.
+
+**After:** for each static light and static plane, a 1-bit-per-cell mask over the
+plane's own u/v grid (one cell per 2 × 2 world units) records "lit or shadowed by the
+things that don't move". It's baked on first use by whichever render thread needs it
+(other threads trace live until it's ready) and thrown away if the light moves. At
+shade time:
+
+* the cell under the point gives the static answer;
+* each cell also has an **edge bit** (set if any of its 8 neighbours disagrees). Edge
+  cells get a live trace against the static casters, so shadow edges stay exact;
+* moving casters (the spinning box and the panda ball) are always traced live,
+  behind a cheap reject: if the light-to-point segment misses a bounding sphere around
+  all of them, they're skipped;
+* light 0 rides on the camera, so it is never cached. Neither are moving receivers
+  (box faces) or spheres.
+
+Press **C** in the app to switch the cache on and off.
+
+**Measured on the laptop** (ms/frame; "before" = change 9):
+
+| Lights | Threads | Before | After | This change |
+|---|---|---|---|---|
+| 1 | 1 | 147.5 | 148.6 | 0.99× |
+| 1 | 8 | 21.9 | 22.2 | 0.99× |
+| 1 | 16 | 14.5 | 14.2 | 1.02× |
+| 10 | 1 | 347.0 | 336.7 | 1.03× |
+| 10 | 8 | 56.7 | 54.3 | 1.04× |
+| 10 | 16 | 39.9 | 35.6 | 1.12× |
+
+With the default single light there is nothing to cache (light 0 moves with the
+camera). With 10 lights it's 1.1–1.2×: a separate A/B run with the cache toggled in
+the same exe gave 47 → 38 ms at 16 threads. Masks for all 9 static lights take
+13.8 M cells = **1.6 MB** and about **0.5–1 s of CPU** to bake (once, spread over the
+threads). Image: 75 pixels differ from live tracing, max 48. They sit along the joint
+between the left wall and the ceiling, where a shadow sliver thinner than a cell runs
+right along the plane edge and falls between cell centres. That is the trade-off of
+any cached shadow. Cell size didn't change the result (1, 2 and 4 units gave the same
+image) or the speed much, so 2 units is the default.
+
+**The first version didn't help at all**, which is the most useful part of this
+entry. After change 9 a live shadow test costs only about 27 ns. The first cache used
+a byte per cell (52 MB, so lookups missed the CPU cache), read 4 cells per lookup,
+and tested the box planes for every ray. It came out *slower* than tracing. What
+fixed it: bits instead of bytes (8× smaller), one cell plus a precomputed edge bit
+instead of 4 reads, and the bounding-sphere reject for moving casters. Even so, the
+remaining shadow cost is mostly light 0 (always live), so the ceiling for this idea
+in this scene is about 1.3×.
+
+> **Lesson:** a cache only pays if a lookup is much cheaper than recomputing. After
+> making the computation fast (SIMD), the cache's margin shrank from "obvious" to
+> "marginal". Optimise the order of things with that in mind, and measure the cache
+> against the *current* code, not the code you started with.
+
+**A measuring trap found here:** baking about 1–4 s of CPU on all cores just before
+the timed frames made the laptop drop its clocks for a few seconds afterwards (its
+power budget was used up), so the cached build looked 20–30% *slower*. The benchmark
+now accepts `WARMUP=<frames>` and `COOL=<ms>` (a pause before timing), and the
+numbers above use `WARMUP=3 COOL=3000`.
+
+### Result of changes 6–10
+
+ms per frame at 1280×720, best of two passes (second pass in reverse order), 3 runs
+each, `WARMUP=3 COOL=3000`. "After 1–7" is the starting point, because 6 and 7 don't
+change the headless figure:
+
+| Lights | Threads | Original | After 1–7 | +8 (with fix) | +9 AVX2 | +10 | Total speed-up |
+|---|---|---|---|---|---|---|---|
+| 1 | 1 | 395.8 | 224.1 | 189.4 | 147.5 | 148.6 | 2.66× |
+| 1 | 8 | 63.4 | 35.8 | 27.8 | 21.9 | 22.2 | 2.86× |
+| 1 | 16 | 44.5 | 23.6 | 20.2 | 14.5 | 14.2 | 3.13× |
+| 10 | 1 | 1283.3 | 606.4 | 515.3 | 347.0 | 336.7 | 3.81× |
+| 10 | 8 | 210.5 | 101.1 | 83.2 | 56.7 | 54.3 | 3.88× |
+| 10 | 16 | 139.7 | 71.0 | 58.5 | 39.9 | 35.6 | 3.92× |
+
+**Noise on this laptop.** Single-thread figures moved around a lot. The same exe gave
+`step 8` at 117 ms in one pass and 187 ms in the next, and pinning it to different
+cores gave 180–248 ms. The laptop's boost clock depends on its power and thermal state
+(and on sleep/lock: the machine slept once mid-run). So every comparison above is A/B
+*interleaved*: the builds alternate within the same pass, with a second pass in
+reverse order. The 8- and 16-thread figures were steadier (about ±5%).
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):
@@ -252,17 +499,28 @@ Each change is its own commit on branch `perf/prototype` (`git log --oneline`):
 | `perf: per-light shadow-caster lists ...` | change 3 |
 | `perf: last-occluder cache per light ...` | change 4 |
 | `perf: dynamic 40x40 tiles via atomic counter` | change 5 |
+| `perf: replace mutex/condvar frame handshakes ...` | change 6 |
+| `fix: overlay fps counter ...` | overlay fps shows a real 2 s average |
+| `perf: double-buffer frames ...` | change 7 |
+| `perf: precompute per-plane, per-frame constants ...` | change 8 |
+| `fix: last-occluder cache uses the same plane test ...` | fix for change 8 |
+| `perf: SIMD plane tests ...` | change 9 (and `/arch:AVX2` in the project) |
+| `perf: cached shadow masks ...` | change 10 |
 
 The benchmark scripts are in `C:\Claude\zt\perf`:
 
 ```powershell
 git checkout <commit>                                    # in zray\
-..\perf\build-bench.ps1 -Out bench-stepN.exe              # builds bench.cpp + engine.cpp, project's Release flags
+..\perf\build-bench.ps1 -Out bench-stepN.exe -Arch AVX2  # builds bench.cpp + engine.cpp, Release flags (+ /arch:AVX2 from change 9 on)
 ..\perf\run-bench.ps1 -Exe bench-stepN.exe -Tag stepN -Threads 1,8,16   # 1 light and ALL=1, best of 3, 30 frames
 python ..\perf\imgdiff.py ..\perf\img\step0-L1-T1.ppm ..\perf\img\stepN-L1-T1.ppm   # pixels differing > 2/255
 ```
 
-Results land in `perf\results-<tag>.csv` and the frames in `perf\img\`. Close the zRay app first, and run on mains power.
+Results land in `perf\results-<tag>.csv` and the frames in `perf\img\`. Close the zRay app first, and run on mains power
+with the lid open. Bench environment switches: `ALL=1` (all 10 lights), `NOSHADOW`, `NOLIGHT`, `NOTEX`, `AA`, and from
+change 10 `NOCACHE`, `TEXEL=<units>`, `WARMUP=<frames>`, `COOL=<ms>`. `perf\app-measure.ps1 -Exe <app.exe> -Tag t
+-Threads 16` runs the real app, presses M/N to set the thread count, measures CPU and saves a window grab
+(the overlay shows the fps).
 
 ---
 
@@ -279,6 +537,11 @@ Results land in `perf\results-<tag>.csv` and the frames in `perf\img\`. Close th
   MSVC tolerates that, but other compilers don't.
 * `load_world()` disables every light except light 0. That looks like debugging code
   left in.
+* **The overlay fps was wrong.** Its "low-pass filter" mixed milliseconds with
+  milliseconds × 100, so it really showed `1000 / (0.95 × the last frame's time)`. That
+  jumps around and reads about 5% high. It's now a 2-second average.
+* **Shadow edges could change from run to run** after change 8 (see that entry). Now
+  fixed. The image hash is now the same for every thread count and every run.
 * Small ones: a leftover debug branch in the pixel loop (`if (Xr == 0 && Yr == 0)`),
   `render_area` is computed with the wrong brackets and never used, and some hot
   lines mix `float` and `double` constants (`2.0`, `0.0174533`).
@@ -287,27 +550,24 @@ Results land in `perf\results-<tag>.csv` and the frames in `perf\img\`. Close th
 
 ## Planned next steps
 
-Ranked by expected payoff. Each will get its own entry above when it's done.
+Done so far from the original plan: overlap render/display (changes 6–7), SIMD
+(change 9), cached shadows (change 10). Still open, roughly by expected payoff now:
 
-1. **Overlap rendering with display.** Use two image buffers so the threads render
-   frame N+1 while frame N is copied to the window and the overlay is drawn. Swap the
-   four mutex/condition-variable handshakes per thread per frame for a lighter
-   barrier. This is why the CPU sat at about 70%.
-2. **Cheaper texture lookups.** Use power-of-two texture sizes with `& (w-1)`
-   instead of `% w`, since integer divide is one of the slowest instructions. Or wrap
-   u/v in float before converting.
-3. **SIMD (AVX2 / AVX-512).** Store the objects as structure-of-arrays (all the `s.x`
-   values together, and so on) and test 8 planes per instruction, or trace 8–16
-   neighbouring rays at once. This is probably 2–4× more.
-4. **Cache shadows from static lights ("light maps").** Whether a point on a static
-   wall is shadowed from a static light doesn't depend on the camera. Store it per
-   plane and only redo regions a moving object can affect.
-5. **Per-tile object lists.** Work out which tiles each plane covers on screen, so
-   each tile tests only what it can see.
-6. **Adaptive anti-aliasing and adaptive quality.** Take extra samples only on edges.
+1. **Cheaper lighting and texturing.** With shadows cheap, `NOSHADOW` (21 ms) versus
+   `NOLIGHT` (13 ms) at 10 lights / 16 threads shows the per-light maths (a square
+   root and a divide per light per pixel, spot-cone maths) and texture lookups are now
+   a big share. Precompute per-light constants and use `1/len` once. Use power-of-two
+   textures with `& (w-1)` instead of `% w`.
+2. **Ray packets.** Trace 8 neighbouring camera rays against one plane per
+   instruction. Camera rays are very coherent, and this also suits AVX-512.
+3. **Per-tile object lists.** Work out which tiles each plane covers on screen, so
+   each tile tests only the planes it can see.
+4. **Adaptive anti-aliasing and adaptive quality.** Take extra samples only on edges.
    Render at a coarser step while the camera moves.
-7. **A bounding-volume hierarchy (BVH).** A modest gain at 36 objects, but it's what
+5. **A bounding-volume hierarchy (BVH).** A modest gain at 36 objects, but it's what
    lets the scene grow to thousands.
+6. **Bake masks in the background** so turning a light on doesn't cause a short
+   stall while its masks are built.
 
 ## Further reading
 

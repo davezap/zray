@@ -469,187 +469,161 @@ Vec3 lv = { 0,0,0 };
 std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
 std::vector<ZRay_Object*> g_view_spheres;
 
-void trace(Vec3& o, Vec3& r, Colour<float>& pixel) //, Colour<float>& normal)
+void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 {
-
-	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };	// Temp RGB Values for this function
-	Vec3 ii = { 0,0,0 };	// Result of Ray intersection point.
-	UV gtl_surface_uv_min;
-	float R = 10000000;		// Temp Len
+	Vec3 r = r_in;
+	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
+	float R = 10000000;
 	ZRay_Object* MyFace = nullptr;
+	float bestU = 0, bestV = 0;
 
-
-	// Find closest object : Cast ray from users eye > through screen
-	// OPT 1: only planes whose front faces the camera (culled once per frame), then spheres. No pType branch.
+	// Planes: only those facing the camera (culled once per frame). Defer all point/uv maths.
 	for (auto* tob : g_view_planes)
 	{
-		float intercept = 0;
 		float D = r.dot(tob->n);
-		if (D > 0) {
-			Vec3 sr = tob->s - o;
-			Vec3 tcross = sr.cross_product(r);  // scalar triple product
-			float D2 = tob->dB.dot(tcross);
-			if ((D2 >= 0) && (D2 <= D)) {
-				float D3 = -tob->dA.dot(tcross);
-				if (D3 > 0 && D3 < D) {
-					gtl_surface_uv.u = D2 / D;
-					gtl_surface_uv.v = D3 / D;
-					intercept = sr.dot(tob->n) / D;
-					gtl_intersect.x = o.x + r.x * intercept;
-					gtl_intersect.y = o.y + r.y * intercept;
-					gtl_intersect.z = o.z + r.z * intercept;
-				}
-			}
-		}
-		if (intercept && intercept > 0 && intercept < R)
-		{
-			R = intercept; ii = gtl_intersect; gtl_surface_uv_min = gtl_surface_uv; MyFace = tob;
-		}
+		if (D <= 0) continue;
+		Vec3 sr = tob->s - o;
+		float tD = sr.dot(tob->n);		// t*D
+		if (tD <= 0 || tD >= R * D) continue;	// behind, or further than current best: reject early
+		Vec3 tcross = sr.cross_product(r);
+		float D2 = tob->dB.dot(tcross);
+		if (D2 < 0 || D2 > D) continue;
+		float D3 = -tob->dA.dot(tcross);
+		if (D3 <= 0 || D3 >= D) continue;
+		float invD = 1.0f / D;
+		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = tob;
 	}
 	for (auto* tob : g_view_spheres)
 	{
-		float intercept = tob->InterSphere(o, r, g_camera_angle.y, gtl_intersect, gtl_surface_uv);
-		if (intercept && intercept > 0 && intercept < R)
-		{
-			R = intercept; ii = gtl_intersect; gtl_surface_uv_min = gtl_surface_uv; MyFace = tob;
-		}
+		Vec3 Lv = tob->s - o;
+		float b = r.dot(Lv);
+		if (b < 0) continue;
+		float c = Lv.dot(Lv) - tob->radius_squared;
+		float disc = b * b - c;
+		if (disc < 0) continue;
+		float sq = std::sqrt(disc);
+		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
+		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
+	if (!MyFace) {
+		pixel.g += r.z * 0.5f; pixel.r += r.x * 0.5f; pixel.b += r.y * 0.5f;
+		return;
+	}
 
-	// Now if OBJ is != -1 then we have found our final surface
-	// so begin the shading pass here.
-	if (MyFace)
+	Vec3 ii = o + r * R;
+	if (MyFace->pType == 2) {	// sphere uv only for the winning hit
+		Vec3 q = (ii - MyFace->s).unitary();
+		float qx, qy, qz;
+		worldToLocal(q.x, q.y, q.z, 0.5f * g_camera_angle.y * 0.0174533f, qx, qy, qz);
+		bestU = (std::atan2(qz, qx) + Pi) / (2.0f * Pi);
+		bestV = std::acos(qy) / Pi;
+	}
+
+	if (g_option_lighting && MyFace->casts_shadows)
 	{
-		if (g_option_lighting && MyFace->casts_shadows)
+		// For each light in the scene
+		//	- test if we can trace a direct path from light to surface.
+		//  - if so then calculate the intensity and colour of falling on our surface
+		//  - otherwise if the light cannot see surface it is casting a shadow (the absence of light)
+		
+		for (auto *MyLS : g_lights_active)
 		{
-			// For each light in the scene
-			//	- test if we can trace a direct path from light to surface.
-			//  - if so then calculate the intensity and colour of falling on our surface
-			//  - otherwise if the light cannot see surface it is casting a shadow (the absence of light)
-			
-			for (auto *MyLS : g_lights_active)
+			float F = 1; // F represents intensity from 0 to 1.  (start with one for point lights)
+
+
+			Vec3 s_minus_ii = ii - MyLS->s;
+
+
+			if (MyLS->Type == 2)
 			{
-				float F = 1; // F represents intensity from 0 to 1.  (start with one for point lights)
+				//continue;
+				// A directional light with falloff
+				//
+				// First compute the angle between the light direction and Surface point.
+				//F = -CosAngle(MyLS->direction - MyLS->s , s_minus_ii);
+				
+				F = -(MyLS->s - MyLS->direction).cos_angle(s_minus_ii);
+				//F = s_minus_ii.cos_angle(MyLS->direction - MyLS->s);
 
-
-				Vec3 s_minus_ii = ii - MyLS->s;
-
-
-				if (MyLS->Type == 2)
+				// If the poly point is within the Cone size then
+				if ((F >= 1 - MyLS->Cone) && (F <= 1))
 				{
-					//continue;
-					// A directional light with falloff
-					//
-					// First compute the angle between the light direction and Surface point.
-					//F = -CosAngle(MyLS->direction - MyLS->s , s_minus_ii);
-					
-					F = -(MyLS->s - MyLS->direction).cos_angle(s_minus_ii);
-					//F = s_minus_ii.cos_angle(MyLS->direction - MyLS->s);
-
-					// If the poly point is within the Cone size then
-					if ((F >= 1 - MyLS->Cone) && (F <= 1))
+					// If poly point is in Fuz edge of light then
+					if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
 					{
-						// If poly point is in Fuz edge of light then
-						if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
-						{
-							// Drop light intensity to 0 at edge of Cone.
-							F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
-						}
-						else {
-							F = 1; // If it's inside then full beam.
-						}
+						// Drop light intensity to 0 at edge of Cone.
+						F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
 					}
 					else {
-						F = 0; // Out side cone area so light gives no light.
+						F = 1; // If it's inside then full beam.
 					}
-				} // else if (MyLS->Type==1) :  Point light radiates light in all directions so we don't need to consider this.
-
-				// Get Cosine of light ray to surface normal. This is Lambert's cosine law. 
-				if (MyFace->pType == 2)
-				{
-					// For a sphere the surface normal (n) is the vector from the center to 
-					// the intersection point.
-					//F *= CosAngle(ii - MyFace->s, s_minus_ii);
-					F *= (MyFace->s - ii).cos_angle(s_minus_ii);
-
-				} else {
-
-					F *= (MyFace->nu).cos_angle(s_minus_ii);
-					/*
-					if (MyFace->SurfaceTexture != -1 && g_textures[MyFace->SurfaceTexture].pixels_normal)
-					{
-						//F *= (pXNormal).cos_angle(s_minus_ii);
-					}
-					*/
 				}
-
-				// Calculate Shadows now, assuming the light actually has a potential effect on the surface.
-				if (F > 0 && F <= 1)
-				{
-
-					// Test if any other object is between the light source and the surface the ray hits.
-					// This is computationally quite expensive. It's actually more efficient to to this last.
-					if (g_option_shadows == true && trace_light(MyLS->s, s_minus_ii, MyFace)) goto cont;
-
-					// Add colour components to our pix value
-					tpixel.r += (MyLS->colour.r * F);
-					tpixel.g += (MyLS->colour.g * F);
-					tpixel.b += (MyLS->colour.b * F);
+				else {
+					F = 0; // Out side cone area so light gives no light.
 				}
-			cont:
-				MyLS++;
+			} // else if (MyLS->Type==1) :  Point light radiates light in all directions so we don't need to consider this.
+
+			// Get Cosine of light ray to surface normal. This is Lambert's cosine law. 
+			if (MyFace->pType == 2)
+			{
+				// For a sphere the surface normal (n) is the vector from the center to 
+				// the intersection point.
+				//F *= CosAngle(ii - MyFace->s, s_minus_ii);
+				F *= (MyFace->s - ii).cos_angle(s_minus_ii);
+
+			} else {
+
+				F *= (MyFace->nu).cos_angle(s_minus_ii);
+				/*
+				if (MyFace->SurfaceTexture != -1 && g_textures[MyFace->SurfaceTexture].pixels_normal)
+				{
+					//F *= (pXNormal).cos_angle(s_minus_ii);
+				}
+				*/
 			}
 
+			// Calculate Shadows now, assuming the light actually has a potential effect on the surface.
+			if (F > 0 && F <= 1)
+			{
 
-		}
-		else {	// !chk_Lighting
-			tpixel.r = 1;
-			tpixel.g = 1;
-			tpixel.b = 1;
-		}
+				// Test if any other object is between the light source and the surface the ray hits.
+				// This is computationally quite expensive. It's actually more efficient to to this last.
+				if (g_option_shadows == true && trace_light(MyLS->s, s_minus_ii, MyFace)) goto cont;
 
-		// Last step is to perform texturing of the surface point
-		if (MyFace->SurfaceTexture != -1 && g_option_textures)
-		{
-			Colour<BYTE> pXColor = g_textures[MyFace->SurfaceTexture].get_pixel(long((gtl_surface_uv_min.u * MyFace->SurfaceMultW) * g_textures[MyFace->SurfaceTexture].bmWidth), long((gtl_surface_uv_min.v * MyFace->SurfaceMultH) * g_textures[MyFace->SurfaceTexture].bmHeight));
-
-			pixel.r += (tpixel.r) * ((float(pXColor.r) / 255) * MyFace->colour.r);
-			pixel.g += (tpixel.g) * ((float(pXColor.g) / 255) * MyFace->colour.g);
-			pixel.b += (tpixel.b) * ((float(pXColor.b) / 255) * MyFace->colour.b);
-
-		}
-		else {
-			// Ok, now add background illumination as a light source
-			// and scale the whole thing based on the surface color
-			pixel.r += (tpixel.r) * MyFace->colour.r;
-			pixel.g += (tpixel.g) * MyFace->colour.g;
-			pixel.b += (tpixel.b) * MyFace->colour.b;
-
+				// Add colour components to our pix value
+				tpixel.r += (MyLS->colour.r * F);
+				tpixel.g += (MyLS->colour.g * F);
+				tpixel.b += (MyLS->colour.b * F);
+			}
+		cont:
+			MyLS++;
 		}
 
-		if (!MyFace->casts_shadows)
-		{
-			pixel.a = 1;
-		}
-		else {
-			tpixel += g_light_ambient;
-		}
 
-		
+	}
+	else {	// !chk_Lighting
+		tpixel.r = 1;
+		tpixel.g = 1;
+		tpixel.b = 1;
+	}
 
+	if (MyFace->SurfaceTexture != -1 && g_option_textures)
+	{
+		Texture& T = g_textures[MyFace->SurfaceTexture];
+		Colour<BYTE> pXColor = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+		const float k = 1.0f / 255;
+		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
+		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
+		pixel.b += tpixel.b * (pXColor.b * k * MyFace->colour.b);
 	}
 	else {
-		// Sky.
-		pixel.g += r.z * 0.5f; //  (+SCREEN_WIDTH / 2) / SCREEN_WIDTH;
-		pixel.r += r.x * 0.5f; //  (r.x + SCREEN_WIDTH / 2) / SCREEN_WIDTH;
-		pixel.b += r.y * 0.5f; //(r.y + SCREEN_HEIGHT / 2) / SCREEN_HEIGHT;
+		pixel.r += tpixel.r * MyFace->colour.r;
+		pixel.g += tpixel.g * MyFace->colour.g;
+		pixel.b += tpixel.b * MyFace->colour.b;
 	}
-
-
-
+	if (!MyFace->casts_shadows) pixel.a = 1;
 }
-
-
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ)
 {

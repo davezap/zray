@@ -1,5 +1,7 @@
 #include <condition_variable>
 #include <cstring>
+#include <immintrin.h>
+#include <intrin.h>
 //#define _CRT_SECURE_NO_WARNINGS
 #include <cstdlib>
 #include <string>
@@ -458,7 +460,71 @@ struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormal
 std::vector<ViewPlane> g_vplanes;
 struct LightLists { std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres; };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
+
+// ---- OPT 9: SIMD plane tests ----------------------------------------------------------------------
+// The plane lists are also stored "structure of arrays": every field in its own float array, padded to a
+// multiple of the SIMD width with planes that can never be hit (normal = 0 so D = 0 fails "D > 0").
+// One instruction then tests the same ray against 8 (AVX2) or 16 (AVX-512) planes. The arithmetic is the
+// same as the scalar code, op for op (multiply then add, no FMA), so the image is bit-identical.
+#if defined(__AVX512F__)
+#define ZRAY_SIMD 16
+typedef __m512 vf; typedef __m512i vi; typedef __mmask16 vm;
+static inline vf vset(float a) { return _mm512_set1_ps(a); }
+static inline vf vld(const float* p) { return _mm512_loadu_ps(p); }
+static inline vf vadd(vf a, vf b) { return _mm512_add_ps(a, b); }
+static inline vf vsub(vf a, vf b) { return _mm512_sub_ps(a, b); }
+static inline vf vmul(vf a, vf b) { return _mm512_mul_ps(a, b); }
+static inline vm vgt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GT_OQ); }
+static inline vm vge(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GE_OQ); }
+static inline vm vlt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LT_OQ); }
+static inline vm vle(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LE_OQ); }
+static inline vm vand(vm a, vm b) { return a & b; }
+static inline unsigned vbits(vm m) { return m; }
+static inline vm vexclude(vm m, const int* ids, int id) { return m & _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(ids), _mm512_set1_epi32(id)); }
+static inline void vst(float* p, vf a) { _mm512_storeu_ps(p, a); }
+#elif defined(__AVX2__)
+#define ZRAY_SIMD 8
+typedef __m256 vf; typedef __m256 vm;
+static inline vf vset(float a) { return _mm256_set1_ps(a); }
+static inline vf vld(const float* p) { return _mm256_loadu_ps(p); }
+static inline vf vadd(vf a, vf b) { return _mm256_add_ps(a, b); }
+static inline vf vsub(vf a, vf b) { return _mm256_sub_ps(a, b); }
+static inline vf vmul(vf a, vf b) { return _mm256_mul_ps(a, b); }
+static inline vm vgt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GT_OQ); }
+static inline vm vge(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
+static inline vm vlt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
+static inline vm vle(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LE_OQ); }
+static inline vm vand(vm a, vm b) { return _mm256_and_ps(a, b); }
+static inline unsigned vbits(vm m) { return static_cast<unsigned>(_mm256_movemask_ps(m)); }
+static inline vm vexclude(vm m, const int* ids, int id) {
+	__m256i eq = _mm256_cmpeq_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(ids)), _mm256_set1_epi32(id));
+	return _mm256_andnot_ps(_mm256_castsi256_ps(eq), m);
+}
+static inline void vst(float* p, vf a) { _mm256_storeu_ps(p, a); }
+#endif
+
+#ifdef ZRAY_SIMD
+// dot(r, (x,y,z)) for W planes, in the same order as Vec3::dot: (x*X + y*Y) + z*Z
+static inline vf vdot(vf rx, vf ry, vf rz, const float* X, const float* Y, const float* Z, int k) {
+	return vadd(vadd(vmul(rx, vld(X + k)), vmul(ry, vld(Y + k))), vmul(rz, vld(Z + k)));
+}
+struct ViewPlanesSoA {
+	int n = 0, padded = 0;
+	std::vector<float> nx, ny, nz, Px, Py, Pz, Qx, Qy, Qz, tD;
+	std::vector<ZRay_Object*> obj;
+};
+struct ShadowPlanesSoA {
+	int n = 0, padded = 0;
+	std::vector<float> nx, ny, nz, ax, ay, az, bx, by, bz, D1, ka, kb, lenA, lenB;
+	std::vector<int> id;
+	std::vector<ZRay_Object*> obj;
+};
+ViewPlanesSoA g_vsoa;
+std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
+static inline int pad_to_simd(int n) { return (n + ZRAY_SIMD - 1) / ZRAY_SIMD * ZRAY_SIMD; }
+#endif
 thread_local int gtl_last_occluder[64];	// per light: 0 = none, k+1 = plane k of its list, -(k+1) = sphere k
+static inline int obj_id(const ZRay_Object* o) { return o ? static_cast<int>(o - g_objects.data()) : -1; }
 
 // One plane of a light's list. Multiplied through by D (> 0) so there is no divide:
 // t = D1/D, u = t*(r.dAu) - ka  =>  u*D = D1*(r.dAu) - D*ka. The SIMD loop below does exactly these
@@ -505,11 +571,38 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 	}
 
 	// 2) The rest of the list. Any hit will do: a shadow ray only needs to know *whether* it's blocked.
+#ifdef ZRAY_SIMD
+	{
+		// The cached plane is not excluded: it was just tested and missed, so it misses again.
+		const ShadowPlanesSoA& S = g_lsoa[li];
+		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f);
+		const int self = obj_id(OBJ);
+		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+			vf D1 = vld(S.D1.data() + k);
+			vm m = vand(vgt(D, zero), vle(D1, D));
+			if (!vbits(m)) continue;
+			vf uD = vsub(vmul(D1, vdot(rx, ry, rz, S.ax.data(), S.ay.data(), S.az.data(), k)), vmul(D, vld(S.ka.data() + k)));
+			m = vand(m, vand(vge(uD, zero), vle(uD, vmul(vld(S.lenA.data() + k), D))));
+			if (!vbits(m)) continue;
+			vf vD = vsub(vmul(D1, vdot(rx, ry, rz, S.bx.data(), S.by.data(), S.bz.data(), k)), vmul(D, vld(S.kb.data() + k)));
+			m = vand(m, vand(vge(vD, zero), vle(vD, vmul(vld(S.lenB.data() + k), D))));
+			m = vexclude(m, S.id.data() + k, self);
+			unsigned bits = vbits(m);
+			if (bits) {	// lowest lane = first in list order, as in the scalar loop
+				unsigned long lane; _BitScanForward(&lane, bits);
+				if (cache) *cache = k + static_cast<int>(lane) + 1;
+				return true;
+			}
+		}
+	}
+#else
 	for (int k = 0; k < nP; k++) {
 		const ShadowPlane& P = L.planes[k];
 		if (k == lastP || P.obj == OBJ) continue;
 		if (shadow_plane_hit(P, r)) { if (cache) *cache = k + 1; return true; }
 	}
+#endif
 	for (int k = 0; k < nS; k++) {
 		if (k == lastS || L.spheres[k] == OBJ) continue;
 		if (test_sphere(L.spheres[k])) { if (cache) *cache = -(k + 1); return true; }
@@ -527,6 +620,32 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 
 	// Planes: only those facing the camera (culled once per frame). Defer all point/uv maths.
 	// o is always the camera focal point, so the per-plane constants were built once in build_opt_lists().
+#ifdef ZRAY_SIMD
+	{
+		const ViewPlanesSoA& S = g_vsoa;
+		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f);
+		alignas(64) float Da[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
+		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+			vm m = vand(vgt(D, zero), vlt(vld(S.tD.data() + k), vmul(vset(R), D)));
+			if (!vbits(m)) continue;
+			vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
+			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+			vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
+			m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
+			unsigned bits = vbits(m);
+			if (!bits) continue;
+			vst(Da, D); vst(D2a, D2); vst(D3a, D3);
+			while (bits) {	// usually one lane; take them in list order like the scalar loop
+				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
+				float tD = S.tD[k + lane];
+				if (tD >= R * Da[lane]) continue;	// R may have shrunk since the block test
+				float invD = 1.0f / Da[lane];
+				R = tD * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
+			}
+		}
+	}
+#else
 	for (const ViewPlane& P : g_vplanes)
 	{
 		float D = r.dot(P.n);
@@ -539,6 +658,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 		float invD = 1.0f / D;
 		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
 	}
+#endif
 	for (auto* tob : g_view_spheres)
 	{
 		Vec3 Lv = tob->s - o;
@@ -641,6 +761,21 @@ void build_opt_lists()
 		P.obj = o;
 		g_vplanes.push_back(P);
 	}
+#ifdef ZRAY_SIMD
+	{
+		ViewPlanesSoA& S = g_vsoa;
+		S.n = static_cast<int>(g_vplanes.size()); S.padded = pad_to_simd(S.n);
+		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
+		S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
+		for (int k = 0; k < S.n; k++) {
+			const ViewPlane& P = g_vplanes[k];
+			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
+			S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
+			S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
+			S.tD[k] = P.tD; S.obj[k] = P.obj;
+		}
+	}
+#endif
 	g_light_shadowers.resize(g_lights_active.size());
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		auto& LL = g_light_shadowers[i]; LL.planes.clear(); LL.spheres.clear();
@@ -654,6 +789,21 @@ void build_opt_lists()
 			}
 			else LL.spheres.push_back(o);
 		}
+#ifdef ZRAY_SIMD
+		g_lsoa.resize(g_lights_active.size());
+		ShadowPlanesSoA& S = g_lsoa[i];
+		S.n = static_cast<int>(LL.planes.size()); S.padded = pad_to_simd(S.n);
+		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz, &S.D1, &S.ka, &S.kb, &S.lenA, &S.lenB }) v->assign(S.padded, 0.0f);
+		S.id.assign(S.padded, -2); S.obj.assign(S.padded, nullptr);
+		for (int k = 0; k < S.n; k++) {
+			const ShadowPlane& P = LL.planes[k];
+			S.nx[k] = P.nu.x; S.ny[k] = P.nu.y; S.nz[k] = P.nu.z;
+			S.ax[k] = P.dAu.x; S.ay[k] = P.dAu.y; S.az[k] = P.dAu.z;
+			S.bx[k] = P.dBu.x; S.by[k] = P.dBu.y; S.bz[k] = P.dBu.z;
+			S.D1[k] = P.D1; S.ka[k] = P.ka; S.kb[k] = P.kb; S.lenA[k] = P.lenA; S.lenB[k] = P.lenB;
+			S.id[k] = obj_id(P.obj); S.obj[k] = P.obj;
+		}
+#endif
 	}
 }
 void threads_clear() {

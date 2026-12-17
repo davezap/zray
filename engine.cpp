@@ -1,4 +1,5 @@
 #include <condition_variable>
+#include <cstring>
 //#define _CRT_SECURE_NO_WARNINGS
 #include <cstdlib>
 #include <string>
@@ -78,6 +79,24 @@ std::atomic<uint32_t> gatm_frame_gen(0);
 std::atomic<int> gatm_threads_busy(0);
 std::atomic<uint32_t> gatm_frame_done(0);
 std::atomic<int> gatm_next_tile(0);
+
+// Double buffering (OPT 7): threads render frame N+1 into one buffer while the caller of main_loop()
+// copies frame N (the other buffer) to the window, draws the overlay and presents.
+std::vector<Colour<BYTE>> g_frame_buf[2];
+int g_frame_back = 0;				// buffer the threads are (or were last) rendering into
+bool g_frame_in_flight = false;		// a frame was started and main_loop() hasn't collected it yet
+bool g_frame_have_prev = false;		// g_frame_buf[g_frame_back] holds a finished frame
+Uint64 g_frame_kick_ticks = 0;		// when the frame in flight was started
+Uint64 g_frame_done_ticks = 0;		// written by the last thread to finish, before it sets gatm_frame_done
+
+// Wait for the frame in flight (if any) to finish. Threads are idle afterwards.
+static void frame_collect()
+{
+	if (!g_frame_in_flight) return;
+	gatm_frame_done.wait(0);
+	g_frame_in_flight = false;
+	g_render_timer = g_frame_done_ticks - g_frame_kick_ticks;
+}
 
 
 
@@ -178,10 +197,16 @@ void deinit_world()
 // called by SDL_AppIterate() and capped to max SCREEN_FPS_MAX
 void main_loop(Colour<BYTE>* src_pixels)
 {
-	g_pixels = src_pixels;
 	bool offscreen = false;
 
-	g_render_timer = SDL_GetTicks();
+	// Finish the frame started by the previous call. Everything below changes shared scene
+	// state, so it must only run while the threads are idle.
+	frame_collect();
+	if (g_frame_buf[0].empty()) {
+		g_frame_buf[0].resize(gro_screen_len);
+		g_frame_buf[1].resize(gro_screen_len);
+	}
+	const Colour<BYTE>* finished = g_frame_have_prev ? g_frame_buf[g_frame_back].data() : nullptr;
 
 	process_inputs();
 
@@ -254,6 +279,11 @@ void main_loop(Colour<BYTE>* src_pixels)
 	gatm_luminance = 0;
 
 
+	// Render the next frame into the other buffer.
+	g_frame_back ^= 1;
+	g_pixels = g_frame_buf[g_frame_back].data();
+
+	g_frame_kick_ticks = SDL_GetTicks();
 	// Start the frame: reset the tile counter and the busy count, then wake every thread at once.
 	gatm_next_tile.store(0);
 	gatm_frame_done.store(0);
@@ -261,10 +291,12 @@ void main_loop(Colour<BYTE>* src_pixels)
 	gatm_frame_gen.fetch_add(1);
 	gatm_frame_gen.notify_all();
 
-	// Sleep until the last thread reports the frame finished.
-	gatm_frame_done.wait(0);
+	g_frame_in_flight = true;
 
-	g_render_timer = SDL_GetTicks() - g_render_timer;
+	// While the threads work, hand the previous frame to the caller. The caller then uploads,
+	// draws the overlay and presents, all overlapped with rendering. Costs one frame of latency.
+	if (finished) std::memcpy(src_pixels, finished, gro_screen_len * sizeof(Colour<BYTE>));
+	g_frame_have_prev = true;
 
 }
 
@@ -395,6 +427,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		// Last thread out wakes main.
 		if (gatm_threads_busy.fetch_sub(1) == 1) {
+			g_frame_done_ticks = SDL_GetTicks();
 			gatm_frame_done.store(1);
 			gatm_frame_done.notify_one();
 		}
@@ -576,7 +609,8 @@ void build_opt_lists()
 }
 void threads_clear() {
 
-	// Threads are idle (waiting for the next frame). Ask them to exit and wake them.
+	// Let any frame in flight finish, then ask the (now idle) threads to exit and wake them.
+	frame_collect();
 	gatm_threads_exit_now.store(true);
 	gatm_frame_gen.fetch_add(1);
 	gatm_frame_gen.notify_all();
@@ -601,7 +635,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	if (fps_t0 == 0) fps_t0 = now;
 	fps_frames++;
 	if (now - fps_t0 >= 2000) { fps_avg = fps_frames * 1000.0f / static_cast<float>(now - fps_t0); fps_frames = 0; fps_t0 = now; }
-	if (g_render_timer < g_render_timer_lowest) g_render_timer_lowest = g_render_timer;
+	if (g_render_timer > 0 && g_render_timer < g_render_timer_lowest) g_render_timer_lowest = g_render_timer;	// 0 = no frame collected yet
 
 	SDL_SetRenderDrawColor(renderer, 0, 50, 0, 200);
 	SDL_FRect r = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 30 };

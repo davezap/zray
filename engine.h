@@ -2,6 +2,9 @@
 
 #include "z_types.h"
 
+// main_loop() returns the previous frame while the next one renders (double buffering).
+#define ZRAY_FRAME_LATENCY 1
+
 void dbg(const wchar_t* szFormat, ...);
 bool init_world();
 void deinit_world();

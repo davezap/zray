@@ -465,77 +465,54 @@ void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax)
 
 Vec3 lv = { 0,0,0 };
 
+// ---- OPT: per-frame lists built in transform_camera() ----
+std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
+std::vector<ZRay_Object*> g_view_spheres;
+
 void trace(Vec3& o, Vec3& r, Colour<float>& pixel) //, Colour<float>& normal)
 {
 
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };	// Temp RGB Values for this function
 	Vec3 ii = { 0,0,0 };	// Result of Ray intersection point.
 	UV gtl_surface_uv_min;
-	float R = 10000000, lR = 0;		// Temp Len & Ang
+	float R = 10000000;		// Temp Len
 	ZRay_Object* MyFace = nullptr;
 
 
 	// Find closest object : Cast ray from users eye > through screen
-	for (auto &tob : g_objects_in_view)
+	// OPT 1: only planes whose front faces the camera (culled once per frame), then spheres. No pType branch.
+	for (auto* tob : g_view_planes)
 	{
-		
-		// Calculate ray plane intersection point
 		float intercept = 0;
-
-		if (tob->pType == 1) {
-			//intercept = tob->InterTriangle(o, r, gtl_intersect, gtl_surface_uv);
-			//intercept = tob->InterPlane(o, r, gtl_intersect, gtl_surface_uv);
-			
-			float D = r.dot(tob->n);
-
-			if (D > 0) {
-				Vec3 sr = tob->s - o;
-				Vec3 tcross = sr.cross_product(r);  // scalar triple product
-				float D2 = tob->dB.dot(tcross);
-				if ((D2 >= 0) && (D2 <= D)) {
-					float D3 = -tob->dA.dot(tcross);
-
-					if (D3 > 0 && D3 < D) {
-						gtl_surface_uv.u = D2 / D;
-						gtl_surface_uv.v = D3 / D;
-						intercept = sr.dot(tob->n) / D;
-						gtl_intersect.x = o.x + r.x * intercept;
-						gtl_intersect.y = o.y + r.y * intercept;
-						gtl_intersect.z = o.z + r.z * intercept;
-					}
-
+		float D = r.dot(tob->n);
+		if (D > 0) {
+			Vec3 sr = tob->s - o;
+			Vec3 tcross = sr.cross_product(r);  // scalar triple product
+			float D2 = tob->dB.dot(tcross);
+			if ((D2 >= 0) && (D2 <= D)) {
+				float D3 = -tob->dA.dot(tcross);
+				if (D3 > 0 && D3 < D) {
+					gtl_surface_uv.u = D2 / D;
+					gtl_surface_uv.v = D3 / D;
+					intercept = sr.dot(tob->n) / D;
+					gtl_intersect.x = o.x + r.x * intercept;
+					gtl_intersect.y = o.y + r.y * intercept;
+					gtl_intersect.z = o.z + r.z * intercept;
 				}
 			}
-
-			
 		}
-		else {
-			intercept = tob->InterSphere(o, r, g_camera_angle.y, gtl_intersect, gtl_surface_uv);
-			
-		
-
-		}
-
-		if (intercept)
+		if (intercept && intercept > 0 && intercept < R)
 		{
-
-			// We're searching for the nearest surface to the observer.
-			// all others are obscured.
-			lR = intercept; // gtl_intersect.length_squared();				// faster than lR = sqrt((iX * iX) + (iY * iY) + (iZ * iZ));
-
-			if (lR > 0 && lR < R)									// Compare with last
-			{
-				R = lR;											// This one is closer,
-				ii = gtl_intersect;								//
-				gtl_surface_uv_min = gtl_surface_uv;			// txU,txV are Global floats returned by
-				
-				// InterPlane() as floats. And represent a
-				// fraction of intersection .vs. plane surface area.
-				MyFace = tob;
-				//OBJ = a;
-			}
+			R = intercept; ii = gtl_intersect; gtl_surface_uv_min = gtl_surface_uv; MyFace = tob;
 		}
-
+	}
+	for (auto* tob : g_view_spheres)
+	{
+		float intercept = tob->InterSphere(o, r, g_camera_angle.y, gtl_intersect, gtl_surface_uv);
+		if (intercept && intercept > 0 && intercept < R)
+		{
+			R = intercept; ii = gtl_intersect; gtl_surface_uv_min = gtl_surface_uv; MyFace = tob;
+		}
 	}
 
 
@@ -749,6 +726,14 @@ inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ)
 
 
 
+void build_opt_lists()
+{
+	g_view_planes.clear(); g_view_spheres.clear();
+	for (auto* o : g_objects_in_view) {
+		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
+		else g_view_spheres.push_back(o);
+	}
+}
 void threads_clear() {
 
 	// Tell threads it's time to go.
@@ -870,6 +855,7 @@ inline void transform_camera()
 	g_objects_shadowers_cnt = b;
 	g_objects_in_view_cnt = c;
 
+
 	b = 0;
 	g_lights_active.clear();
 	for (Light &light : g_lights)
@@ -881,6 +867,7 @@ inline void transform_camera()
 		}
 	}
 	g_lights_active_cnt = b;
+	extern void build_opt_lists(); build_opt_lists();
 
 
 

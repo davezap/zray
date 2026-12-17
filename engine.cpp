@@ -470,10 +470,13 @@ std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be s
 std::vector<ZRay_Object*> g_view_spheres;
 struct LightLists { std::vector<ZRay_Object*> planes; std::vector<ZRay_Object*> spheres; };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
+thread_local ZRay_Object* gtl_last_occluder[64];
 
 static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* OBJ, z_size_t li)
 {
 	const LightLists& L = g_light_shadowers[li];
+	// 1) last occluder cache: neighbouring pixels are usually shadowed by the same object.
+	ZRay_Object* last = gtl_last_occluder[li];
 	auto test_plane = [&](const ZRay_Object* MyObb) -> bool {
 		float D = r.dot(MyObb->nu);
 		if (D <= 0) return false;
@@ -499,8 +502,11 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
 		return t0 >= 0 && t0 <= r_len;
 	};
-	for (auto* p : L.planes) { if (p == OBJ) continue; if (test_plane(p)) return true; }
-	for (auto* p : L.spheres) { if (p == OBJ) continue; if (test_sphere(p)) return true; }
+	if (last && last != OBJ) {
+		if (last->pType == 1 ? test_plane(last) : test_sphere(last)) return true;
+	}
+	for (auto* p : L.planes) { if (p == OBJ || p == last) continue; if (test_plane(p)) { gtl_last_occluder[li] = p; return true; } }
+	for (auto* p : L.spheres) { if (p == OBJ || p == last) continue; if (test_sphere(p)) { gtl_last_occluder[li] = p; return true; } }
 	return false;
 }
 

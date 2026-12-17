@@ -594,9 +594,13 @@ void threads_clear() {
 
 void render_text_overlay(SDL_Renderer* renderer)
 {
-	int tmr = static_cast<int>(SDL_GetTicks() - g_fps_timer)*100;
-	g_fps_timer_low_pass_filter = (tmr + (g_fps_timer_low_pass_filter - tmr)/20)/100;
-	g_fps_timer = SDL_GetTicks();
+	// FPS = frames presented over the last ~2 seconds. (The old low-pass filter mixed ms and ms*100,
+	// so it really showed 1000 / (0.95 * the last frame's time), which jumps around and reads ~5% high.)
+	static Uint64 fps_t0 = 0; static int fps_frames = 0; static float fps_avg = 0;
+	Uint64 now = SDL_GetTicks();
+	if (fps_t0 == 0) fps_t0 = now;
+	fps_frames++;
+	if (now - fps_t0 >= 2000) { fps_avg = fps_frames * 1000.0f / static_cast<float>(now - fps_t0); fps_frames = 0; fps_t0 = now; }
 	if (g_render_timer < g_render_timer_lowest) g_render_timer_lowest = g_render_timer;
 
 	SDL_SetRenderDrawColor(renderer, 0, 50, 0, 200);
@@ -610,7 +614,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 
 	//debug_buffer = std::format("{}x{} : {} fps, render {} - lowest {} ms (R)reset", SCREEN_WIDTH, SCREEN_HEIGHT, 1000 / g_fps_timer_low_pass_filter, g_render_timer, g_render_timer_lowest);
 	//Longer one for camera debug.
-	debug_buffer = std::format("{}x{} : {} fps, render {}/{} ms - cam fp {} {} {}, s {} {} {}, A {} {} {}, B {} {} {}, n {} {} {}", SCREEN_WIDTH, SCREEN_HEIGHT, 1000 / g_fps_timer_low_pass_filter, g_render_timer, g_render_timer_lowest, g_camera.fp.x, g_camera.fp.y, g_camera.fp.z, g_camera.screen.s.x, g_camera.screen.s.y, g_camera.screen.s.z, g_camera.screen.dAu.x, g_camera.screen.dAu.y, g_camera.screen.dAu.z, g_camera.screen.dBu.x, g_camera.screen.dBu.y, g_camera.screen.dBu.z, g_camera.screen.nu.x, g_camera.screen.nu.y, g_camera.screen.nu.z);
+	debug_buffer = std::format("{}x{} : {:.1f} fps, render {}/{} ms - cam fp {} {} {}, s {} {} {}, A {} {} {}, B {} {} {}, n {} {} {}", SCREEN_WIDTH, SCREEN_HEIGHT, fps_avg, g_render_timer, g_render_timer_lowest, g_camera.fp.x, g_camera.fp.y, g_camera.fp.z, g_camera.screen.s.x, g_camera.screen.s.y, g_camera.screen.s.z, g_camera.screen.dAu.x, g_camera.screen.dAu.y, g_camera.screen.dAu.z, g_camera.screen.dBu.x, g_camera.screen.dBu.y, g_camera.screen.dBu.z, g_camera.screen.nu.x, g_camera.screen.nu.y, g_camera.screen.nu.z);
 	//Output(L"te=%d\n\r", tmr_render);
 
 	SDL_RenderDebugText(renderer, 0, 20, debug_buffer.c_str());

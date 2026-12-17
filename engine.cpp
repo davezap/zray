@@ -468,6 +468,41 @@ Vec3 lv = { 0,0,0 };
 // ---- OPT: per-frame lists built in transform_camera() ----
 std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
 std::vector<ZRay_Object*> g_view_spheres;
+struct LightLists { std::vector<ZRay_Object*> planes; std::vector<ZRay_Object*> spheres; };
+std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
+
+static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* OBJ, z_size_t li)
+{
+	const LightLists& L = g_light_shadowers[li];
+	auto test_plane = [&](const ZRay_Object* MyObb) -> bool {
+		float D = r.dot(MyObb->nu);
+		if (D <= 0) return false;
+		Vec3 sr = MyObb->s - o;
+		float D1 = sr.dot(MyObb->nu);
+		if (D1 < 0.0f || D1 > D) return false;	// no divide
+		D1 /= D;
+		Vec3 disp = r * D1 - sr;
+		float u = disp.dot(MyObb->dAu);
+		if (u < 0.0f || u > MyObb->dA_len) return false;
+		float v = disp.dot(MyObb->dBu);
+		return (v >= 0.0f && v <= MyObb->dB_len);
+	};
+	auto test_sphere = [&](const ZRay_Object* MyObb) -> bool {
+		Vec3 dir = r * (1.0f / r_len);
+		Vec3 Lv = MyObb->s - o;
+		float b = dir.dot(Lv);			// half-b form
+		if (b < 0) return false;
+		float c = Lv.dot(Lv) - MyObb->radius_squared;
+		float disc = b * b - c;
+		if (disc < 0) return false;
+		float sq = std::sqrt(disc);
+		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
+		return t0 >= 0 && t0 <= r_len;
+	};
+	for (auto* p : L.planes) { if (p == OBJ) continue; if (test_plane(p)) return true; }
+	for (auto* p : L.spheres) { if (p == OBJ) continue; if (test_sphere(p)) return true; }
+	return false;
+}
 
 void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 {
@@ -522,91 +557,40 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 
 	if (g_option_lighting && MyFace->casts_shadows)
 	{
-		// For each light in the scene
-		//	- test if we can trace a direct path from light to surface.
-		//  - if so then calculate the intensity and colour of falling on our surface
-		//  - otherwise if the light cannot see surface it is casting a shadow (the absence of light)
-		
-		for (auto *MyLS : g_lights_active)
+		Vec3 sphere_n;
+		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
+		const Vec3& nrm = MyFace->pType == 2 ? sphere_n : MyFace->nu;
+		z_size_t li = 0;
+		for (auto* MyLS : g_lights_active)
 		{
-			float F = 1; // F represents intensity from 0 to 1.  (start with one for point lights)
-
-
 			Vec3 s_minus_ii = ii - MyLS->s;
-
-
+			float len = s_minus_ii.length();
+			float inv = 1.0f / len;
+			float F = 1;
 			if (MyLS->Type == 2)
 			{
-				//continue;
-				// A directional light with falloff
-				//
-				// First compute the angle between the light direction and Surface point.
-				//F = -CosAngle(MyLS->direction - MyLS->s , s_minus_ii);
-				
-				F = -(MyLS->s - MyLS->direction).cos_angle(s_minus_ii);
-				//F = s_minus_ii.cos_angle(MyLS->direction - MyLS->s);
-
-				// If the poly point is within the Cone size then
-				if ((F >= 1 - MyLS->Cone) && (F <= 1))
-				{
-					// If poly point is in Fuz edge of light then
+				Vec3 ld = MyLS->s - MyLS->direction;
+				F = -ld.dot(s_minus_ii) * inv / ld.length();
+				if ((F >= 1 - MyLS->Cone) && (F <= 1)) {
 					if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
-					{
-						// Drop light intensity to 0 at edge of Cone.
 						F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
-					}
-					else {
-						F = 1; // If it's inside then full beam.
-					}
-				}
-				else {
-					F = 0; // Out side cone area so light gives no light.
-				}
-			} // else if (MyLS->Type==1) :  Point light radiates light in all directions so we don't need to consider this.
-
-			// Get Cosine of light ray to surface normal. This is Lambert's cosine law. 
-			if (MyFace->pType == 2)
-			{
-				// For a sphere the surface normal (n) is the vector from the center to 
-				// the intersection point.
-				//F *= CosAngle(ii - MyFace->s, s_minus_ii);
-				F *= (MyFace->s - ii).cos_angle(s_minus_ii);
-
-			} else {
-
-				F *= (MyFace->nu).cos_angle(s_minus_ii);
-				/*
-				if (MyFace->SurfaceTexture != -1 && g_textures[MyFace->SurfaceTexture].pixels_normal)
-				{
-					//F *= (pXNormal).cos_angle(s_minus_ii);
-				}
-				*/
+					else F = 1;
+				} else F = 0;
 			}
-
-			// Calculate Shadows now, assuming the light actually has a potential effect on the surface.
+			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
 			if (F > 0 && F <= 1)
 			{
-
-				// Test if any other object is between the light source and the surface the ray hits.
-				// This is computationally quite expensive. It's actually more efficient to to this last.
-				if (g_option_shadows == true && trace_light(MyLS->s, s_minus_ii, MyFace)) goto cont;
-
-				// Add colour components to our pix value
-				tpixel.r += (MyLS->colour.r * F);
-				tpixel.g += (MyLS->colour.g * F);
-				tpixel.b += (MyLS->colour.b * F);
+				if (!(g_option_shadows && trace_light_opt(MyLS->s, s_minus_ii, len, MyFace, li)))
+				{
+					tpixel.r += MyLS->colour.r * F;
+					tpixel.g += MyLS->colour.g * F;
+					tpixel.b += MyLS->colour.b * F;
+				}
 			}
-		cont:
-			MyLS++;
+			li++;
 		}
-
-
 	}
-	else {	// !chk_Lighting
-		tpixel.r = 1;
-		tpixel.g = 1;
-		tpixel.b = 1;
-	}
+	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
 
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
@@ -625,79 +609,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
 
-inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ)
-{
-
-	z_size_t cnt = g_objects_shadowers_cnt;
-
-	Vec3 dir = r.unitary();
-	float r_len = r.length();
-
-	while (cnt--)
-	{
-		ZRay_Object* MyObb = g_objects_shadowers[cnt];
-		if (MyObb == OBJ) continue;
-
-		if (MyObb->pType == 1) // Plane.
-		{	
-
-			float D = r.dot(MyObb->nu);
-
-			if (D > 0) {
-				Vec3 sr = MyObb->s - o;
-				float D1 = sr.dot(MyObb->nu) / D;
-				if (D1 < 0.0f || D1 > 1.0f) continue;
-				Vec3 disp = r * D1 - sr;
-				float uv = disp.dot(MyObb->dAu) / MyObb->dA_len; // u
-				if (uv < 0.0f || uv > 1.0f) continue;
-				uv = disp.dot(MyObb->dBu) / MyObb->dB_len;	// v
-				if (uv >= 0.0f && uv <= 1.0f) return true;
-			}
-
-		} else {	// Sphere
-
-			Vec3 L = MyObb->s - o;
-
-			float b = -2.0 * dir.dot(L);
-			float c = L.dot(L) - MyObb->radius_squared;	// dA.x is radius.
-
-			float discriminant = b * b - 4 * c; // ( b * b - 4 * a * c) Assuming 'dir' is normalized, a = 1.
-			
-			if (discriminant < 0) continue;
-			
-			if (b > 0) continue; // No real roots: the ray misses the sphere.
-
-			float sqrtDiscriminant = std::sqrt(discriminant);
-			// Two possible solutions for t.
-			float t0 = (-b - sqrtDiscriminant) / 2; // (2 * a)
-			float t1 = (-b + sqrtDiscriminant) / 2; // (2 * a)
-
-			// Ensure t0 is the smaller value.
-			if (t0 > t1)
-				std::swap(t0, t1);
-
-			// If the smallest t is negative, then check the larger one.
-
-			if (t0 < 0) {
-				if (t1 < 0) // Both intersections are behind the ray.
-				{
-					continue;
-				}
-				t0 = t1;
-			}
-
-			if (t0 > r_len) continue;
-
-			return true;
-		}
-
-
-	}
-
-	return false;
-
-}
-
+inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
 
 
 void build_opt_lists()
@@ -706,6 +618,15 @@ void build_opt_lists()
 	for (auto* o : g_objects_in_view) {
 		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
 		else g_view_spheres.push_back(o);
+	}
+	g_light_shadowers.resize(g_lights_active.size());
+	for (size_t i = 0; i < g_lights_active.size(); i++) {
+		auto& LL = g_light_shadowers[i]; LL.planes.clear(); LL.spheres.clear();
+		Vec3 ls = g_lights_active[i]->s;
+		for (auto* o : g_objects_shadowers) {
+			if (o->pType == 1) { if ((o->s - ls).dot(o->nu) >= 0) LL.planes.push_back(o); }	// plane only blocks rays from its front side (same test as original D>0)
+			else LL.spheres.push_back(o);
+		}
 	}
 }
 void threads_clear() {

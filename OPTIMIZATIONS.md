@@ -62,6 +62,19 @@ separate lists also take the `pType` branch out of the inner loop.
 > light) and hoist them out to once per frame. This is "loop-invariant code motion"
 > done by hand, at a level the compiler can't see.
 
+**Measured on the laptop** (ms/frame, best of 2×3 runs; "this change" is vs the previous step, "total" vs the original code):
+
+| Lights | Threads | ms/frame | This change | Total |
+|---|---|---|---|---|
+| 1 | 1 | 314.0 | 1.26× | 1.26× |
+| 1 | 8 | 50.2 | 1.26× | 1.26× |
+| 1 | 16 | 38.4 | 1.16× | 1.16× |
+| 10 | 1 | 1212.9 | 1.06× | 1.06× |
+| 10 | 8 | 187.9 | 1.12× | 1.12× |
+| 10 | 16 | 130.9 | 1.07× | 1.07× |
+
+Image: identical to the original (same hash). About 1.25× with one light, where primary visibility dominates. Only 1.06–1.12× with 10 lights, because shadow rays are most of that frame and this change doesn't touch them.
+
 ### 2. Do the expensive hit maths only for the nearest hit
 
 **Before:** for every object a ray hit, `trace()` computed the full 3D intersection
@@ -85,6 +98,19 @@ once, after the loop, for the winner. Two other small things in the same loop:
 > **Lesson:** in a "find the closest" search, keep the search state minimal and work
 > out the expensive details only for the final winner. Also, note which values are
 > already normalised, so you don't normalise them again.
+
+**Measured on the laptop** (ms/frame, best of 2×3 runs; "this change" is vs the previous step, "total" vs the original code):
+
+| Lights | Threads | ms/frame | This change | Total |
+|---|---|---|---|---|
+| 1 | 1 | 308.7 | 1.02× | 1.28× |
+| 1 | 8 | 49.3 | 1.02× | 1.29× |
+| 1 | 16 | 36.4 | 1.05× | 1.22× |
+| 10 | 1 | 1190.9 | 1.02× | 1.08× |
+| 10 | 8 | 191.5 | 0.98× | 1.10× |
+| 10 | 16 | 131.5 | 1.00× | 1.06× |
+
+Image: 288 pixels (1 light) / 395 pixels (10 lights) out of 921,600 now differ by more than 2/255, all on texture seams (u/v from `D2*invD` instead of `D2/D`). **Surprise:** only 2–5% faster, less than expected. Most per-pixel candidate hits are planes, and the old plane code was already fairly cheap. The sphere trig it removes only ran for the 2–3 spheres. With 10 lights it's within noise.
 
 ### 3. Give each light its own list of possible shadow casters
 
@@ -110,6 +136,19 @@ of dividing first, then divides only when it has to.
 > fixed for a given light (rather than the camera) can be decided once per frame per
 > light.
 
+**Measured on the laptop** (ms/frame, best of 2×3 runs; "this change" is vs the previous step, "total" vs the original code):
+
+| Lights | Threads | ms/frame | This change | Total |
+|---|---|---|---|---|
+| 1 | 1 | 244.1 | 1.26× | 1.62× |
+| 1 | 8 | 39.3 | 1.25× | 1.61× |
+| 1 | 16 | 27.4 | 1.33× | 1.63× |
+| 10 | 1 | 760.1 | 1.57× | 1.69× |
+| 10 | 8 | 124.1 | 1.54× | 1.70× |
+| 10 | 16 | 78.1 | 1.68× | 1.79× |
+
+Image: no further change from step 2. **The biggest single win**, 1.25–1.33× with one light and 1.5–1.7× with 10, where shadow rays dominate. Each light now tests about half the planes.
+
 ### 4. Check the last blocker first (shadow coherence)
 
 **Before:** every shadow ray searched the whole list from the start.
@@ -127,6 +166,19 @@ that was not used", shows you had this idea back in 2002.
 > same answer, so cache the last answer and try it first. A shadow test only needs to
 > know *whether* something blocks the light, not which object is nearest, so it can
 > stop at the first hit.
+
+**Measured on the laptop** (ms/frame, best of 2×3 runs; "this change" is vs the previous step, "total" vs the original code):
+
+| Lights | Threads | ms/frame | This change | Total |
+|---|---|---|---|---|
+| 1 | 1 | 248.6 | 0.98× | 1.59× |
+| 1 | 8 | 41.1 | 0.95× | 1.54× |
+| 1 | 16 | 26.8 | 1.02× | 1.66× |
+| 10 | 1 | 707.5 | 1.07× | 1.81× |
+| 10 | 8 | 112.7 | 1.10× | 1.87× |
+| 10 | 16 | 78.1 | 1.00× | 1.79× |
+
+Image: no further change (bit-identical to step 3). **Surprise:** with one light it does nothing measurable (0.95–1.02×, inside the noise), because there are few shadowed pixels and the lists are already short after change 3. It only pays with many lights at low thread counts (about 1.07–1.10× at 1 and 8 threads, 10 lights).
 
 ### 5. Dynamic tiles instead of one fixed block per thread
 
@@ -149,20 +201,35 @@ now splits the work evenly, including odd ones like 9 or 13.
 **Caveat:** the resolution must divide by 40 (1280×720 and 1920×1080 do), or the
 edge rows and columns won't render. Making the edge tiles partial would fix this.
 
+**Measured on the laptop** (ms/frame, best of 2×3 runs; "this change" is vs the previous step, "total" vs the original code):
+
+| Lights | Threads | ms/frame | This change | Total |
+|---|---|---|---|---|
+| 1 | 1 | 246.3 | 1.01× | 1.61× |
+| 1 | 8 | 35.2 | 1.17× | 1.80× |
+| 1 | 16 | 22.9 | 1.17× | 1.95× |
+| 10 | 1 | 690.7 | 1.02× | 1.86× |
+| 10 | 8 | 94.3 | 1.19× | 2.23× |
+| 10 | 16 | 72.6 | 1.08× | 1.92× |
+
+Image: no further change (bit-identical). No effect on 1 thread (as expected, there's nothing to balance), and 1.08–1.19× at 8 and 16 threads, the load imbalance that fixed blocks had.
+
 ### Result of changes 1–5
 
-ms per frame at 1280×720, best of 3 (about ±10% noise):
+ms per frame at 1280×720 (best of two passes of 3 runs each, the second pass in reverse order):
 
-| Lights | Threads | Before | After | Speed-up |
-|---|---|---|---|---|
-| 1 | 1 | 400.9 | 230.3 | 1.74× |
-| 1 | 4 | 110.3 | 64.4 | 1.71× |
-| 1 | 8 | 63.2 | 40.4 | 1.56× |
-| 1 | 16 | 46.4 | 27.9 | 1.66× |
-| 10 | 1 | 1331.8 | 793.5 | 1.68× |
-| 10 | 4 | 318 | 170 | 1.86× |
-| 10 | 8 | 204.5 | 116.9 | 1.75× |
-| 10 | 16 | 169.8 | 81.6 | 2.08× |
+| Lights | Threads | Original | 1 | 1–2 | 1–3 | 1–4 | 1–5 | Total speed-up |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | 395.8 | 314.0 | 308.7 | 244.1 | 248.6 | 246.3 | 1.61× |
+| 1 | 8 | 63.4 | 50.2 | 49.3 | 39.3 | 41.1 | 35.2 | 1.80× |
+| 1 | 16 | 44.5 | 38.4 | 36.4 | 27.4 | 26.8 | 22.9 | 1.95× |
+| 10 | 1 | 1283.3 | 1212.9 | 1190.9 | 760.1 | 707.5 | 690.7 | 1.86× |
+| 10 | 8 | 210.5 | 187.9 | 191.5 | 124.1 | 112.7 | 94.3 | 2.23× |
+| 10 | 16 | 139.7 | 130.9 | 131.5 | 78.1 | 78.1 | 72.6 | 1.92× |
+
+**Noise:** the two passes agreed to within about 5% for most cells. The worst outlier was step 1 with 10 lights on 1 thread: 1378 ms in pass 1 and 1063 ms in pass 2. An interleaved recheck (step 1 and step 2 run alternately, 4 times each) gave 1213–1344 ms, so the table uses 1212.9. Treat single-thread figures as ±10% and any step that moves less than 5% as "no measurable change". The laptop was on mains power, Windows "Balanced" plan, and the zRay app was closed.
+
+Where the time went, by change: **change 3 (per-light shadow lists) is the biggest single step**, then change 1 (camera back-face culling) with one light, and change 5 (tiles) at 8–16 threads. Changes 2 and 4 are small on this scene.
 
 The real app went from about 10 fps to 21–23 fps at 6 threads, and close to 30 fps at
 9 threads. The image matches the original except for about 300 isolated pixels out
@@ -172,6 +239,30 @@ texel.
 Things that did **not** help much: turning on `-ffast-math` / AVX2 compiler flags
 alone gave about 2%. The compiler can't vectorise this code as written, so it needs
 the data-layout change in the plan below.
+
+### How to reproduce
+
+Each change is its own commit on branch `perf/prototype` (`git log --oneline`):
+
+| Commit message | Step |
+|---|---|
+| `perf: baseline housekeeping ...` | original code (plus a missing `#include`) and this file |
+| `perf: cull back-facing planes once per frame ...` | change 1 |
+| `perf: defer hit point/UV/sphere trig to nearest hit ...` | change 2 |
+| `perf: per-light shadow-caster lists ...` | change 3 |
+| `perf: last-occluder cache per light ...` | change 4 |
+| `perf: dynamic 40x40 tiles via atomic counter` | change 5 |
+
+The benchmark scripts are in `C:\Claude\zt\perf`:
+
+```powershell
+git checkout <commit>                                    # in zray\
+..\perf\build-bench.ps1 -Out bench-stepN.exe              # builds bench.cpp + engine.cpp, project's Release flags
+..\perf\run-bench.ps1 -Exe bench-stepN.exe -Tag stepN -Threads 1,8,16   # 1 light and ALL=1, best of 3, 30 frames
+python ..\perf\imgdiff.py ..\perf\img\step0-L1-T1.ppm ..\perf\img\stepN-L1-T1.ppm   # pixels differing > 2/255
+```
+
+Results land in `perf\results-<tag>.csv` and the frames in `perf\img\`. Close the zRay app first, and run on mains power.
 
 ---
 

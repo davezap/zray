@@ -68,17 +68,16 @@ int g_screen_divisor = 1;	// This is the step the x/y pixel loops, 2 = half scre
 size_t g_threads_allocated = 0;	// Currently allocated threads.
 
 std::vector<std::thread> g_threads;
-//std::mutex gmtx_threads_wait;
-std::condition_variable gcv_threads_wait;
 std::atomic<bool> gatm_threads_exit_now(false);
-std::atomic<int> gatm_threads_waiting(0); // Total threads waiting
 
-std::mutex gmtx_change_shared;	// one mutex to rule them all
-std::condition_variable gcv_thread_ready;  // Signals when threads are ready
-std::condition_variable gcv_threads_render_now; // Signals threads to start rendering
-std::atomic<int> gatm_threads_ready_cnt(0);
+// Frame start/finish signalling (OPT 6). Two atomics replace the old mutex + 3 condition variables:
+//  - main bumps gatm_frame_gen to start a frame; threads sleep in gatm_frame_gen.wait(last_seen).
+//  - each thread decrements gatm_threads_busy when done; the last one sets gatm_frame_done and wakes main.
+// std::atomic::wait/notify (C++20) map to WaitOnAddress/WakeByAddress on Windows (futex on Linux).
+std::atomic<uint32_t> gatm_frame_gen(0);
+std::atomic<int> gatm_threads_busy(0);
+std::atomic<uint32_t> gatm_frame_done(0);
 std::atomic<int> gatm_next_tile(0);
-bool gro_threads_render_now = false;
 
 
 
@@ -232,53 +231,17 @@ void main_loop(Colour<BYTE>* src_pixels)
 		if (g_threads_requested < 1) g_threads_requested = 1;
 		if (g_threads_requested > MAX_THREADS) g_threads_requested = MAX_THREADS;
 
-		unsigned int cols, rows;
-		find_largest_factors(g_threads_requested, cols, rows);
-
-		// Block dimensions
-		z_screen_t blockWidth = SCREEN_WIDTH / cols;
-		z_screen_t blockHeight = SCREEN_HEIGHT / rows;
-
-		// Generate coordinates for each block and stand thread up.
-		thd = 0;
-		for (z_screen_t row = 0; row < rows; ++row) {
-			for (z_screen_t col = 0; col < cols; ++col) {
-				z_screen_t x1 = col * blockWidth;
-				z_screen_t y1 = row * blockHeight;
-				z_screen_t x2 = (col == cols - 1) ? SCREEN_WIDTH : (x1 + blockWidth);
-				z_screen_t y2 = (row == rows - 1) ? SCREEN_HEIGHT : (y1 + blockHeight);
-				if (col == cols - 1) x2 -= (g_screen_divisor - 1);
-				if (row == rows - 1) y2 -= (g_screen_divisor - 1);
-
-				g_threads.emplace_back(std::thread(render_thread, thd, -(SCREEN_WIDTH / 2) + x1, -(SCREEN_WIDTH / 2) + x2, -(SCREEN_HEIGHT / 2) + y1, -(SCREEN_HEIGHT / 2) + y2));
-				thd++;
-
-			}
-		}
-
+		// Work is split into tiles that threads pull from a shared counter, so threads need no fixed area.
+		uint32_t start_gen = gatm_frame_gen.load();
+		for (thd = 0; thd < g_threads_requested; thd++)
+			g_threads.emplace_back(std::thread(render_thread, thd, start_gen));
 		g_threads_allocated = g_threads.size();
-
-		if (thd != g_threads_allocated)
-		{
-			// We have a problem, so just ignore it and hope for the best :)
-		}
-
-		// wait for all threads to indicate they have initialised.
-		{
-			std::unique_lock<std::mutex> lock(gmtx_change_shared);
-			gcv_threads_wait.wait(lock, [] { return gatm_threads_waiting.load() == g_threads_allocated; });
-		}
 	}
 
 	/////////////////////////////////////////
 	/// Start normal render pass starts here.
 
-	// Wait for all threads to be in ready state.
-	{
-
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gcv_thread_ready.wait(lock, [] { return gatm_threads_ready_cnt.load() == g_threads_allocated; });
-	}
+	// All threads are idle here: the previous frame finished before main_loop returned.
 
 	// Make copies of all variables that are used by threads that may
 	// change during the rendering pass. App usually crashes if you don't.
@@ -291,26 +254,15 @@ void main_loop(Colour<BYTE>* src_pixels)
 	gatm_luminance = 0;
 
 
-	// Command threads to start rendering
-	{
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gatm_next_tile = 0;
-		gro_threads_render_now = true;
-		gcv_threads_render_now.notify_all();
-	}
+	// Start the frame: reset the tile counter and the busy count, then wake every thread at once.
+	gatm_next_tile.store(0);
+	gatm_frame_done.store(0);
+	gatm_threads_busy.store(static_cast<int>(g_threads_allocated));
+	gatm_frame_gen.fetch_add(1);
+	gatm_frame_gen.notify_all();
 
-	// Wait for all threads to finish
-	{
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gcv_thread_ready.wait(lock, [] { return gatm_threads_ready_cnt.load() == 0; });
-	}
-
-	// Command threads to stop render
-	{
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gro_threads_render_now = false;
-		gcv_threads_render_now.notify_all();
-	}
+	// Sleep until the last thread reports the frame finished.
+	gatm_frame_done.wait(0);
 
 	g_render_timer = SDL_GetTicks() - g_render_timer;
 
@@ -319,33 +271,16 @@ void main_loop(Colour<BYTE>* src_pixels)
 
 
 
-void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax)
+void render_thread(BYTE thread_num, uint32_t start_gen)
 {
 	dbg(L"[%d] Thread Start\n", thread_num);
 
+	uint32_t seen_gen = start_gen;
+	for (;;)
 	{
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gatm_threads_waiting.fetch_add(1); // Increment the number of threads waiting
-		gcv_threads_wait.notify_all();
-	}
-
-	float render_area = std::abs(Xmax - Xmin * Ymax - Ymin);	// in pixels.
-	
-
-	while (!gatm_threads_exit_now.load())
-	{
-
-		{
-			std::unique_lock<std::mutex> lock(gmtx_change_shared);
-			gatm_threads_ready_cnt.fetch_add(1);
-			gcv_thread_ready.notify_all();
-		}
-
-		{
-			std::unique_lock<std::mutex> lock(gmtx_change_shared);
-			gcv_threads_render_now.wait(lock, [] { return gro_threads_render_now; });
-		}
-
+		// Sleep until main starts a new frame (or asks us to exit).
+		gatm_frame_gen.wait(seen_gen);
+		seen_gen = gatm_frame_gen.load();
 		if (gatm_threads_exit_now.load()) {
 			return;
 		}
@@ -458,15 +393,10 @@ void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax)
 			// The loop will continue if another thread updates global_max before us
 		}
 
-		{
-			std::unique_lock<std::mutex> lock(gmtx_change_shared);
-			gatm_threads_ready_cnt.fetch_sub(1);
-			gcv_thread_ready.notify_all();
-		}
-
-		{
-			std::unique_lock<std::mutex> lock(gmtx_change_shared);
-			gcv_threads_render_now.wait(lock, [] { return gro_threads_render_now == false; });
+		// Last thread out wakes main.
+		if (gatm_threads_busy.fetch_sub(1) == 1) {
+			gatm_frame_done.store(1);
+			gatm_frame_done.notify_one();
 		}
 
 	}
@@ -646,37 +576,17 @@ void build_opt_lists()
 }
 void threads_clear() {
 
-	// Tell threads it's time to go.
-	// this wil be true for rendering threads.
-	{	// wait for all threads to indicate they have initialised.
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gcv_threads_wait.wait(lock, [] { return gatm_threads_waiting.load() == g_threads_allocated; });
-	}
-	{	// Wait for all threads to be in ready state.
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gcv_thread_ready.wait(lock, [] { return gatm_threads_ready_cnt.load() == g_threads_allocated; });
-	}
+	// Threads are idle (waiting for the next frame). Ask them to exit and wake them.
 	gatm_threads_exit_now.store(true);
-	{	// Command threads to start rendering
-		std::unique_lock<std::mutex> lock(gmtx_change_shared);
-		gro_threads_render_now = true;
-		gcv_threads_render_now.notify_all();
-	}
+	gatm_frame_gen.fetch_add(1);
+	gatm_frame_gen.notify_all();
 
-
-
-	// join all the threads and let them finish on their own time.
 	for (auto& th : g_threads) {
 		th.join();
 	}
 
-	// We only get here once all threads have exited. Lets hope we do!
-	// Now reset conditions for new threads it that's what is to happen....
 	g_threads.clear();
 	gatm_threads_exit_now.store(false);
-	gro_threads_render_now = false;
-	gatm_threads_ready_cnt.store(0);
-	gatm_threads_waiting.store(0);
 	g_threads_allocated = 0;
 }
 

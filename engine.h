@@ -6,7 +6,7 @@ void dbg(const wchar_t* szFormat, ...);
 bool init_world();
 void deinit_world();
 void main_loop(Colour<BYTE>* src_pixels);
-void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax);
+void render_thread(BYTE thread_num, uint32_t start_gen);
 void trace(Vec3& o, Vec3& r, Colour<float>& pixel);
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ);
 void threads_clear();

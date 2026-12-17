@@ -440,7 +440,23 @@ Vec3 lv = { 0,0,0 };
 // ---- OPT: per-frame lists built in transform_camera() ----
 std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
 std::vector<ZRay_Object*> g_view_spheres;
-struct LightLists { std::vector<ZRay_Object*> planes; std::vector<ZRay_Object*> spheres; };
+// OPT 8: everything about a plane that depends only on the plane and the ray ORIGIN is fixed for a whole
+// frame (all camera rays start at fp, all shadow rays at the light). Precompute it, so the per-ray test is
+// three dot products and some compares.
+struct ViewPlane {		// camera ray r from fp: D = r.n, D2 = r.P, D3 = r.Q, t*D = tD
+	Vec3 n, P, Q;		// P = dB x (s-fp), Q = (s-fp) x dA   (scalar triple product rearranged)
+	float tD;			// (s-fp).n, > 0 for every plane in the list
+	ZRay_Object* obj;
+};
+struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormalised)
+	Vec3 nu, dAu, dBu;
+	float D1;			// (s-L).nu
+	float ka, kb;		// (s-L).dAu, (s-L).dBu
+	float lenA, lenB;	// dA_len, dB_len
+	ZRay_Object* obj;
+};
+std::vector<ViewPlane> g_vplanes;
+struct LightLists { std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres; };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
 thread_local ZRay_Object* gtl_last_occluder[64];
 
@@ -477,7 +493,18 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 	if (last && last != OBJ) {
 		if (last->pType == 1 ? test_plane(last) : test_sphere(last)) return true;
 	}
-	for (auto* p : L.planes) { if (p == OBJ || p == last) continue; if (test_plane(p)) { gtl_last_occluder[li] = p; return true; } }
+	for (const ShadowPlane& P : L.planes) {
+		if (P.obj == OBJ || P.obj == last) continue;
+		// Same test as test_plane(), multiplied through by D (> 0) so there is no divide:
+		// t = D1/D, u = t*(r.dAu) - ka  =>  u*D = D1*(r.dAu) - D*ka.
+		float D = r.dot(P.nu);
+		if (D <= 0 || P.D1 > D) continue;
+		float uD = P.D1 * r.dot(P.dAu) - D * P.ka;
+		if (uD < 0.0f || uD > P.lenA * D) continue;
+		float vD = P.D1 * r.dot(P.dBu) - D * P.kb;
+		if (vD < 0.0f || vD > P.lenB * D) continue;
+		gtl_last_occluder[li] = P.obj; return true;
+	}
 	for (auto* p : L.spheres) { if (p == OBJ || p == last) continue; if (test_sphere(p)) { gtl_last_occluder[li] = p; return true; } }
 	return false;
 }
@@ -491,20 +518,18 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 	float bestU = 0, bestV = 0;
 
 	// Planes: only those facing the camera (culled once per frame). Defer all point/uv maths.
-	for (auto* tob : g_view_planes)
+	// o is always the camera focal point, so the per-plane constants were built once in build_opt_lists().
+	for (const ViewPlane& P : g_vplanes)
 	{
-		float D = r.dot(tob->n);
+		float D = r.dot(P.n);
 		if (D <= 0) continue;
-		Vec3 sr = tob->s - o;
-		float tD = sr.dot(tob->n);		// t*D
-		if (tD <= 0 || tD >= R * D) continue;	// behind, or further than current best: reject early
-		Vec3 tcross = sr.cross_product(r);
-		float D2 = tob->dB.dot(tcross);
+		if (P.tD >= R * D) continue;	// further than current best: reject early
+		float D2 = r.dot(P.P);
 		if (D2 < 0 || D2 > D) continue;
-		float D3 = -tob->dA.dot(tcross);
+		float D3 = r.dot(P.Q);
 		if (D3 <= 0 || D3 >= D) continue;
 		float invD = 1.0f / D;
-		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = tob;
+		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
 	}
 	for (auto* tob : g_view_spheres)
 	{
@@ -597,12 +622,28 @@ void build_opt_lists()
 		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
 		else g_view_spheres.push_back(o);
 	}
+	g_vplanes.clear();
+	for (auto* o : g_view_planes) {
+		Vec3 sr = o->s - g_camera.fp;
+		ViewPlane P;
+		P.n = o->n;
+		P.P = o->dB.cross_product(sr);
+		P.Q = sr.cross_product(o->dA);
+		P.tD = sr.dot(o->n);
+		P.obj = o;
+		g_vplanes.push_back(P);
+	}
 	g_light_shadowers.resize(g_lights_active.size());
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		auto& LL = g_light_shadowers[i]; LL.planes.clear(); LL.spheres.clear();
 		Vec3 ls = g_lights_active[i]->s;
 		for (auto* o : g_objects_shadowers) {
-			if (o->pType == 1) { if ((o->s - ls).dot(o->nu) >= 0) LL.planes.push_back(o); }	// plane only blocks rays from its front side (same test as original D>0)
+			if (o->pType == 1) {
+				Vec3 sr = o->s - ls;
+				float D1 = sr.dot(o->nu);
+				if (D1 < 0) continue;	// plane only blocks rays from its front side (same test as original D>0)
+				LL.planes.push_back({ o->nu, o->dAu, o->dBu, D1, sr.dot(o->dAu), sr.dot(o->dBu), o->dA_len, o->dB_len, o });
+			}
 			else LL.spheres.push_back(o);
 		}
 	}

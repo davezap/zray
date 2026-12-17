@@ -4,6 +4,8 @@
 
 // main_loop() returns the previous frame while the next one renders (double buffering).
 #define ZRAY_FRAME_LATENCY 1
+// Static-light shadow masks (OPT 10); g_option_shadow_cache toggles them (key C).
+#define ZRAY_SHADOW_CACHE 1
 
 void dbg(const wchar_t* szFormat, ...);
 bool init_world();

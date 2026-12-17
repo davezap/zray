@@ -77,6 +77,7 @@ std::mutex gmtx_change_shared;	// one mutex to rule them all
 std::condition_variable gcv_thread_ready;  // Signals when threads are ready
 std::condition_variable gcv_threads_render_now; // Signals threads to start rendering
 std::atomic<int> gatm_threads_ready_cnt(0);
+std::atomic<int> gatm_next_tile(0);
 bool gro_threads_render_now = false;
 
 
@@ -293,6 +294,7 @@ void main_loop(Colour<BYTE>* src_pixels)
 	// Command threads to start rendering
 	{
 		std::unique_lock<std::mutex> lock(gmtx_change_shared);
+		gatm_next_tile = 0;
 		gro_threads_render_now = true;
 		gcv_threads_render_now.notify_all();
 	}
@@ -357,6 +359,12 @@ void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax)
 		// Define out fixed FP in space
 		gtl_camera = g_camera;
 
+		const int TILE = 40, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
+		for (;;) {
+		int t = gatm_next_tile.fetch_add(1, std::memory_order_relaxed);
+		if (t >= tilesX * tilesY) break;
+		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
+		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
 		for (float Yr = static_cast <float>(Ymin); Yr < Ymax; Yr += gro_screen_divisor)	// tsDefRenderStp
 		{
 
@@ -443,6 +451,7 @@ void render_thread(BYTE thread_num, int Xmin, int Xmax, int Ymin, int Ymax)
 			}
 
 		}
+		} // OPT tile loop
 		
 		float global_luminance_max = gatm_luminance.load();
 		while (luminance_max > global_luminance_max && !gatm_luminance.compare_exchange_weak(global_luminance_max, luminance_max)) {

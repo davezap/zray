@@ -24,7 +24,7 @@ A box can also have a `"front_material"`. No material means plain matte, as befo
 | `joints` | how deep to sink thin pale lines (mortar), when the relief is worked out from the colours | 0 |
 | `reflect` | 0 = none, 1 = perfect mirror | 0 |
 
-Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 8).
+Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 8), **F** full-detail reflections.
 
 ## What they cost
 
@@ -151,12 +151,50 @@ you can see the mirrors inside each other.
 
 > **Lesson:** a mirror shows the light on the *far* side of things. A headlamp alone makes a poor mirror.
 
+### 7. Cheaper reflections
+
+**Where the time went:** at the starting view, with 1 light and 16 threads, one bounce added about 10.5 ms. Roughly a
+third of that was finding what the ray hits. The rest was shading it: texture, lights and shadow rays.
+
+**Mirrored eye.** Every camera ray that bounces off a flat mirror lies on a straight line from one point: your eye,
+mirrored through the plane. So each reflective plane gets its own mirrored eye and its own once-per-frame constants,
+as in change 8 of OPTIMIZATIONS.md, and reflections use the fast camera-ray test. The gain was only 1 to 4%, because
+finding the hit was the smaller part. The picture is the same apart from a few texture-edge pixels (at most 367).
+
+**Weight cutoff.** A reflection that would make up less than 5% of a pixel isn't traced, such as a reflection of a
+reflection in the floor. About 2%, and no pixel changes by more than 11/255.
+
+**Half detail for faint reflections.** For surfaces that reflect less than half the light, such as the floor, the
+reflection is traced at every second pixel each way, and the pixels between take the average of their neighbours.
+That happens only where the neighbours all show the same object; otherwise the pixel gets its own ray, so outlines stay
+sharp. Textures in the floor's reflection come out slightly softer. Mirrors and the panda ball are still traced in
+full. This is where nearly all the gain is, because it saves the shading as well. Press F to compare; with F on, the
+picture is identical to the one before this step.
+
+**Measured on the laptop** (ms/frame, 2 bounces, best of 3, interleaved). "Off" is no reflections at all:
+
+| View | Lights | Threads | Before | After | Off |
+|---|---|---|---|---|---|
+| Start | 1 | 1 | 299.0 | 240.7 | 173.2 |
+| Start | 1 | 16 | 28.7 | 24.2 | 18.7 |
+| Start | 10 | 1 | 689.8 | 558.5 | 457.1 |
+| Start | 10 | 16 | 78.0 | 65.5 | 51.4 |
+| Facing a mirror | 1 | 1 | 265.3 | 250.5 | 187.3 |
+| Facing a mirror | 1 | 16 | 26.3 | 24.9 | 18.2 |
+| Facing a mirror | 10 | 1 | 606.7 | 604.5 | 395.5 |
+| Facing a mirror | 10 | 16 | 71.6 | 70.5 | 45.1 |
+
+So at the start view and 16 threads, the extra cost of reflections fell by nearly half. Facing a mirror it barely moved.
+
+> **Lesson:** measure before optimising. The elegant trick sped up the part that was already cheap. Doing less work
+> where nobody will notice beat doing the same work faster.
+
 ## Not done
 
 * Mipmaps for the colour textures, which still shimmer a little far away.
 * Normal maps on spheres: the panda ball ignores `bump`.
 * Transparency and glass, blurry reflections, and stronger reflections at shallow angles (Fresnel).
-* Speeding reflections up, for example by skipping shadows in faint reflections or tracing them at half resolution.
+* Cheaper mirrors. Change 7 mostly helps faint reflections; a mirror still needs a ray for every pixel.
 
 ## How to reproduce
 

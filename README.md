@@ -46,6 +46,7 @@ example, neither of which I have really looked at much.
 | A, T, S, C, L | Anti-aliasing, textures, shadows, shadow cache, lighting |
 | G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
 | V | Reflection bounces, 0 to 8 |
+| F | Full-detail reflections (slower) |
 | O / P | Focal distance |
 | R | Reset the best render time |
 

@@ -1358,7 +1358,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
-	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 4;
+	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;

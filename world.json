@@ -15,6 +15,7 @@
 		"gift wrap":     { "specular": 0.5, "shininess": 24 },
 		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2 },
 		"poster":        { "specular": 0.3, "shininess": 30 },
+		"mirror":        { "reflect": 0.92 },
 		"marble":        { "specular": 0.2, "shininess": 50 }
 	},
 	"lights": [
@@ -291,6 +292,46 @@
 			"e": [50, 50, 50],
 			"colour": [0.7, 0.7, 0.7, 1.0],
 			"texture": 5,
+			"uvm": [1, 1]
+		},{
+			"type": 1,
+			"desc": "mirror frame, left wall",
+			"material": "marble",
+			"s": [-399, -81, -121],
+			"da": [0, 0, 262],
+			"db": [0, 142, 0],
+			"colour": [0.35, 0.2, 0.1],
+			"texture": -1,
+			"uvm": [1, 1]
+		},{
+			"type": 1,
+			"desc": "mirror, left wall",
+			"material": "mirror",
+			"s": [-398, -75, -115],
+			"da": [0, 0, 250],
+			"db": [0, 130, 0],
+			"colour": [0.1, 0.11, 0.11],
+			"texture": -1,
+			"uvm": [1, 1]
+		},{
+			"type": 1,
+			"desc": "mirror frame, right wall",
+			"material": "marble",
+			"s": [399, -81, 91],
+			"da": [0, 0, -212],
+			"db": [0, 142, 0],
+			"colour": [0.35, 0.2, 0.1],
+			"texture": -1,
+			"uvm": [1, 1]
+		},{
+			"type": 1,
+			"desc": "mirror, right wall",
+			"material": "mirror",
+			"s": [398, -75, 85],
+			"da": [0, 0, -200],
+			"db": [0, 130, 0],
+			"colour": [0.1, 0.11, 0.11],
+			"texture": -1,
 			"uvm": [1, 1]
 		}
 			

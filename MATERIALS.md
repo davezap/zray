@@ -24,7 +24,7 @@ A box can also have a `"front_material"`. No material means plain matte, as befo
 | `joints` | how deep to sink thin pale lines (mortar), when the relief is worked out from the colours | 0 |
 | `reflect` | 0 = none, 1 = perfect mirror | 0 |
 
-Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 3).
+Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 8).
 
 ## What they cost
 
@@ -137,6 +137,19 @@ one of them at random gives noise; reading a smaller copy gives their average.
 
 > **Lesson:** height worked out from colour is a guess, and flipping the sign of a wrong guess gives a different wrong
 > guess. A real normal map avoids all this.
+
+### 6. Mirrors
+
+Two mirrors face each other across the main room. Each is a plane with `"reflect": 0.92` one unit off the wall, on a
+slightly larger brown plane for a frame. It's all in `world.json`; the only code change lets V go up to 8 bounces, so
+you can see the mirrors inside each other.
+
+* With only light 1 on, the mirrors look nearly black. That light shines forward from the viewer, so the sides of
+  things that a mirror sees are unlit. Turn on light 6 for the left-hand one.
+* When the bounces run out, a mirror shows its own colour. That colour is nearly black, so the tunnel fades out;
+  a pale one ends in a white panel.
+
+> **Lesson:** a mirror shows the light on the *far* side of things. A headlamp alone makes a poor mirror.
 
 ## Not done
 

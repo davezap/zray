@@ -44,6 +44,8 @@ example, neither of which I have really looked at much.
 | Z / X | Finer / coarser pixel step |
 | 0-9 | Lights on and off |
 | A, T, S, C, L | Anti-aliasing, textures, shadows, shadow cache, lighting |
+| G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
+| V | Reflection bounces, 0 to 3 |
 | O / P | Focal distance |
 | R | Reset the best render time |
 

@@ -7,6 +7,8 @@ PRO 350, 8 cores / 16 threads, 1280x720, step 1) unless noted.
 
 ---
 
+Highlights, bumps and reflections, and what they cost, are in [MATERIALS.md](MATERIALS.md).
+
 ## How we measure
 
 You can't optimise what you don't measure, and gut feel about where the time goes is

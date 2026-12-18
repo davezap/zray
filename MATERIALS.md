@@ -1,0 +1,120 @@
+# zray materials
+
+How surfaces got shine, relief and reflections, what each one costs, and what there is to learn from it.
+The speed-up work is in [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
+
+## Using them
+
+Finishes live in `world.json`, so you can change the look without rebuilding. Restart the app to see a change.
+
+```json
+"materials": {
+    "polished wood": { "specular": 0.25, "shininess": 40, "reflect": 0.2 }
+},
+```
+
+An object picks one with `"material": "polished wood"`, or has its own inline: `"material": { "reflect": 0.5 }`.
+A box can also have a `"front_material"`. No material means plain matte, as before.
+
+| Field | Meaning | Default |
+|---|---|---|
+| `specular` | highlight strength | 0 |
+| `shininess` | highlight size; higher is smaller and sharper | 32 |
+| `bump` | surface relief; negative turns it inside out | 0 |
+| `reflect` | 0 = none, 1 = perfect mirror | 0 |
+
+Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 3).
+
+## What they cost
+
+**Measured on the laptop** (ms/frame, 1280×720, best of 3 passes with the builds interleaved). Each column adds one feature:
+
+| Lights | Threads | Matte | + highlights | + bumps | + reflections, 1 bounce | 2 bounces |
+|---|---|---|---|---|---|---|
+| 1 | 1 | 137.2 | 147.4 | 152.2 | 242.3 | 242.4 |
+| 1 | 16 | 15.1 | 14.4 | 16.8 | 25.7 | 27.0 |
+| 10 | 1 | 304.5 | 343.9 | 359.4 | 571.8 | 589.1 |
+| 10 | 16 | 39.7 | 42.7 | 44.6 | 75.1 | 76.2 |
+
+Runs vary by several percent, so small differences are noise (highlights didn't make the 1-light, 16-thread case
+faster). Reflections are the expensive one: about 1.6 to 1.7×. With a feature's key off, the image is bit-identical
+to the build before that feature.
+
+## Changes
+
+### 1. Materials in world.json
+
+**Before:** a surface had a colour and a texture, and one way of responding to light.
+
+**After:** a small `Material` struct on each object, filled from a named table. The defaults are zero, so the old
+world renders bit-identically.
+
+> **Lesson:** make "off" the default and check that it gives exactly the old image. Every later step can then be
+> compared against a known-good picture.
+
+### 2. Highlights (Blinn-Phong)
+
+**Before:** brightness depended only on the angle between the surface and the light, so a surface looked the same
+from everywhere.
+
+**After:** a highlight that depends on where *you* are. Take the direction halfway between the light and the eye. The
+closer the surface normal is to it, the brighter, raised to the power `shininess` to tighten the spot. It's added
+after the texture, so highlights have the light's colour and not the surface's.
+
+**The catch:** auto-exposure follows the brightest pixel, and anything above 1.0 is drawn pink. A highlight would
+have darkened the whole room. So `shade()` returns two sums, matte colour and shine. Exposure follows only the matte
+one, and shine clips to white.
+
+> **Lesson:** a global effect such as auto-exposure can be upset by one bright pixel. Decide what it should react to.
+
+### 3. Bumps (normal maps)
+
+**Before:** the loader could read `_NRM_` textures, but nothing used them, and the decoding was wrong:
+`(c - 255) / 127` gives -2..0 where it should give -1..1.
+
+**After:** each texel stores which way the surface leans. That tilts the normal used for brightness. Shadow rays and
+reflections still use the true flat surface, so outlines and shadows don't change. Normals are packed into 4 bytes
+instead of 12, so more fit in the CPU cache.
+
+None of the textures here has an `_NRM_` file, so the map is worked out from the colour texture: blur, treat brightness
+as height, and take the slope. That's a guess. This stone's mortar is *lighter* than the stones, so the joints stood
+out until `bump` was made negative. If a matching `_NRM_` file of the same size is put next to the `_COL_` one, it's
+used instead. That path is untested, and assumes the OpenGL convention (green points up); if joints look inside out,
+flip the sign of green in `load_texture()`.
+
+> **Lesson:** the eye reads shape from shading. Changing only the brightness is enough to make a flat wall look rough.
+
+### 4. Reflections
+
+**Before:** a ray stopped at the first thing it hit.
+
+**After:** at a reflective surface, a second ray leaves at the mirror angle, `R = r - 2(r·n)n`, and what it sees is
+mixed in. It's shaded by the same function as everything else, so reflections have shadows, highlights and bumps too,
+up to the bounce limit.
+
+**The catch:** the camera's fast path can't be used. Its list leaves out planes facing away from the *camera*, and its
+constants (change 8 in OPTIMIZATIONS.md) assume rays start at the *camera*. A reflected ray starts on a surface, so
+it has its own test over every plane, 8 at a time, with the per-origin maths put back in. The shadow code starts from
+the lights, so it's reused as it is. The SIMD and scalar versions give bit-identical images from four camera positions.
+
+**Why one bounce costs so much and the second so little:** the floor fills a large part of the screen, and every
+floor pixel needs another trace plus all its shadow rays. The second bounce happens only where a reflection lands on
+another reflective surface, which is rare in this room.
+
+> **Lesson:** a fast path is fast because of what it assumes. Before reusing one, write down the assumptions and check
+> that they still hold.
+
+Ray tracers usually nudge a new ray off the surface so it doesn't hit the surface it just left. It isn't needed here:
+planes can only be hit from the front, and a ray leaving a plane always heads away from that front.
+
+## Not done
+
+* Normal maps on spheres: the panda ball ignores `bump`.
+* Transparency and glass, blurry reflections, and stronger reflections at shallow angles (Fresnel).
+* Speeding reflections up, for example by skipping shadows in faint reflections or tracing them at half resolution.
+
+## How to reproduce
+
+From `zray\` in Git Bash, `bash ../perf/mat-bench.sh` runs the table above. It needs `bench-mat1.exe` to `bench-mat4.exe`,
+built from the four `feat:` commits on branch `materials` with `build-bench.ps1 -Arch AVX2`. The bench switches are
+`NOSPEC`, `NOBUMP`, `DEPTH=<bounces>` and `CAM=x,y,z,yaw,pitch`.

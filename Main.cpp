@@ -16,8 +16,18 @@ SDL_Renderer* renderer = NULL;
 uint64_t t1 = 0;
 SDL_Texture* g_pixels = 0;
 
+// Captured = pointer hidden and held in the window, so movement turns the camera without hitting an edge.
+static void capture_mouse(bool on)
+{
+    if (on == g_mouse_captured) return;
+    if (!SDL_SetWindowRelativeMouseMode(window, on) && on) return;
+    g_mouse_captured = on;
+    g_mouse_dx = g_mouse_dy = 0;
+}
+
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 {
+	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");	// one click both focuses the window and captures
 	SDL_Init(SDL_INIT_VIDEO);
 	window = SDL_CreateWindow(Z_WINDOW_TITLE, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 	renderer = SDL_CreateRenderer(window, NULL);
@@ -47,7 +57,20 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     switch (event->type) {
         case SDL_EVENT_QUIT:
             return SDL_APP_SUCCESS;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            capture_mouse(true);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            capture_mouse(false);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            if (g_mouse_captured) {
+                g_mouse_dx += event->motion.xrel;
+                g_mouse_dy += event->motion.yrel;
+            }
+            break;
         case SDL_EVENT_KEY_DOWN:
+            if (event->key.scancode == SDL_SCANCODE_ESCAPE) capture_mouse(false);
             handle_key_event_down(event->key.scancode);
             break;
         case SDL_EVENT_KEY_UP:

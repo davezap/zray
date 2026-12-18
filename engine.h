@@ -18,6 +18,8 @@ void threads_clear();
 void render_text_overlay(SDL_Renderer* renderer);
 inline void transform_camera();
 void process_inputs(void);
+extern float g_mouse_dx, g_mouse_dy;
+extern bool g_mouse_captured;
 
 inline void set_plane(ZRay_Object& Mesh, Vec3 s, Vec3 da, Vec3 db);
 inline z_size_t create_plane(Vec3 s, Vec3 da, Vec3 db, Colour<float> c, long tx, UV tx_mult);

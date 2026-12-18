@@ -132,6 +132,10 @@ thread_local Camera gtl_camera;
 
 
 // user options.. ////////////
+// Mouse look. Main.cpp adds up movement while the mouse is captured; process_inputs() uses it once per frame.
+float g_mouse_dx = 0, g_mouse_dy = 0;	// pixels since the last frame
+float g_mouse_sensitivity = 0.15f;		// degrees per pixel
+bool g_mouse_captured = false;
 float g_movement_multiplier = 1;// multiplier for holding left-Shift or left-Crtl for movement.
 bool g_option_shadows;
 bool g_option_lighting;
@@ -1038,20 +1042,20 @@ void render_text_overlay(SDL_Renderer* renderer)
 	if (g_render_timer > 0 && g_render_timer < g_render_timer_lowest) g_render_timer_lowest = g_render_timer;	// 0 = no frame collected yet
 
 	SDL_SetRenderDrawColor(renderer, 0, 50, 0, 200);
-	SDL_FRect r = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 30 };
+	SDL_FRect r = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 45 };
 	SDL_RenderFillRect(renderer, &r);
 
 	SDL_SetRenderDrawColor(renderer, 0, 255, 0, 200);
 
-	std::string debug_buffer = std::format("Move with arrows, (A)anti-aliasing={} - (T)extures={} - (S)hadows={} (C)ached={} - (L)ights - (Z/X)Step={} (N/M)Threads={} - (1-7)Lights - (O/P) Focal distance={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_screen_divisor, g_threads_requested, g_eye);
+	// The debug font is 8 pixels wide: keep each line under SCREEN_WIDTH / 8 = 160 characters.
+	std::string debug_buffer = std::format("{}x{} : {:.1f} fps, render {}/{} ms (R)eset - (N/M)Threads={} - (Z/X)Step={} - ([/])Mouse={:.2f} - {}", SCREEN_WIDTH, SCREEN_HEIGHT, fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, g_screen_divisor, g_mouse_sensitivity, g_mouse_captured ? "Esc frees the mouse" : "CLICK TO LOOK WITH THE MOUSE");
 	SDL_RenderDebugText(renderer, 0, 5, debug_buffer.c_str());
 
-	//debug_buffer = std::format("{}x{} : {} fps, render {} - lowest {} ms (R)reset", SCREEN_WIDTH, SCREEN_HEIGHT, 1000 / g_fps_timer_low_pass_filter, g_render_timer, g_render_timer_lowest);
-	//Longer one for camera debug.
-	debug_buffer = std::format("{}x{} : {:.1f} fps, render {}/{} ms - cam fp {} {} {}, s {} {} {}, A {} {} {}, B {} {} {}, n {} {} {}", SCREEN_WIDTH, SCREEN_HEIGHT, fps_avg, g_render_timer, g_render_timer_lowest, g_camera.fp.x, g_camera.fp.y, g_camera.fp.z, g_camera.screen.s.x, g_camera.screen.s.y, g_camera.screen.s.z, g_camera.screen.dAu.x, g_camera.screen.dAu.y, g_camera.screen.dAu.z, g_camera.screen.dBu.x, g_camera.screen.dBu.y, g_camera.screen.dBu.z, g_camera.screen.nu.x, g_camera.screen.nu.y, g_camera.screen.nu.z);
-	//Output(L"te=%d\n\r", tmr_render);
+	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
+	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
-	SDL_RenderDebugText(renderer, 0, 20, debug_buffer.c_str());
+	debug_buffer = std::format("cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
+	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
 
 }
 
@@ -1134,33 +1138,46 @@ inline void transform_camera()
 
 void process_inputs(void)
 {
+	// Seconds since the last call, so speed doesn't depend on the frame rate. Capped, so a stall can't
+	// throw the camera across the room.
+	static Uint64 last_ns = 0;
+	Uint64 now_ns = SDL_GetTicksNS();
+	float dt = last_ns ? std::min(static_cast<float>(now_ns - last_ns) * 1e-9f, 0.1f) : 0.0f;
+	last_ns = now_ns;
+
 	g_movement_multiplier = 2.0f;
 	if (key_get(SDL_SCANCODE_LSHIFT)) g_movement_multiplier = 5.0f;
 	else if (key_get(SDL_SCANCODE_LCTRL)) g_movement_multiplier = 0.5f;
 
-	if (key_get(SDL_SCANCODE_LEFT))	g_camera_angle.y -= 4.0f * g_movement_multiplier;
-	if (key_get(SDL_SCANCODE_RIGHT)) g_camera_angle.y += 4.0f * g_movement_multiplier;
-	if (key_get(SDL_SCANCODE_UP))
+	// Look: mouse movement since the last frame, plus the Y/H keys. Moving the mouse up looks up.
+	if (key_get_clear(SDL_SCANCODE_LEFTBRACKET)) g_mouse_sensitivity = std::max(g_mouse_sensitivity - 0.01f, 0.01f);
+	if (key_get_clear(SDL_SCANCODE_RIGHTBRACKET)) g_mouse_sensitivity = std::min(g_mouse_sensitivity + 0.01f, 1.0f);
+	g_camera_angle.y += g_mouse_dx * g_mouse_sensitivity;
+	g_camera_angle.x -= g_mouse_dy * g_mouse_sensitivity;
+	g_mouse_dx = g_mouse_dy = 0;
+	const float look = 45.0f * g_movement_multiplier * dt;		// degrees
+	if (key_get(SDL_SCANCODE_Y)) g_camera_angle.x -= look;
+	if (key_get(SDL_SCANCODE_H)) g_camera_angle.x += look;
+
+	// Pitch is signed and stops short of straight up/down; yaw wraps to 0..360.
+	g_camera_angle.x = std::min(std::max(g_camera_angle.x, -85.0f), 85.0f);
+	g_camera_angle.y = std::fmod(g_camera_angle.y, 360.0f);
+	if (g_camera_angle.y < 0) g_camera_angle.y += 360.0f;
+
+	// Move: forward/back and strafe, always level with the floor.
+	float fwd = 0, side = 0;
+	if (key_get(SDL_SCANCODE_UP)) fwd += 1;
+	if (key_get(SDL_SCANCODE_DOWN)) fwd -= 1;
+	if (key_get(SDL_SCANCODE_RIGHT)) side += 1;
+	if (key_get(SDL_SCANCODE_LEFT)) side -= 1;
+	if (fwd != 0 || side != 0)
 	{
-		g_camera_position.x -= MySin(-g_camera_angle.y) * 15.0f * g_movement_multiplier;
-		g_camera_position.z += MyCos(-g_camera_angle.y) * 15.0f * g_movement_multiplier;
+		float step = 200.0f * g_movement_multiplier * dt;	// world units
+		if (fwd != 0 && side != 0) step *= 0.7071f;			// no faster diagonally
+		float sn = static_cast<float>(MySin(g_camera_angle.y)), cs = static_cast<float>(MyCos(g_camera_angle.y));
+		g_camera_position.x += (fwd * sn + side * cs) * step;
+		g_camera_position.z += (fwd * cs - side * sn) * step;
 	}
-
-	if (key_get(SDL_SCANCODE_DOWN))
-	{
-		g_camera_position.x += MySin(-g_camera_angle.y) * 15.0f * g_movement_multiplier;
-		g_camera_position.z -= MyCos(-g_camera_angle.y) * 15.0f * g_movement_multiplier;
-	}
-
-	if (key_get(SDL_SCANCODE_Y)) g_camera_angle.x -= 8.0f * g_movement_multiplier;
-	if (key_get(SDL_SCANCODE_H)) g_camera_angle.x += 8.0f * g_movement_multiplier;
-
-	if (g_camera_angle.x > 359) g_camera_angle.x = g_camera_angle.x - 360;
-	if (g_camera_angle.y > 359) g_camera_angle.y = g_camera_angle.y - 360;
-	if (g_camera_angle.z > 359) g_camera_angle.z = g_camera_angle.z - 360;
-	if (g_camera_angle.x < 0) g_camera_angle.x = 360 + g_camera_angle.x;
-	if (g_camera_angle.y < 0) g_camera_angle.y = 360 + g_camera_angle.y;
-	if (g_camera_angle.z < 0) g_camera_angle.z = 360 + g_camera_angle.z;
 
 	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
 	if (key_get_clear(SDL_SCANCODE_S)) g_option_shadows = !g_option_shadows;

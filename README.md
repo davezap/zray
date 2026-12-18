@@ -30,6 +30,24 @@ NIVIDIA OPTIX (CUDA only) or Vulkan Ray Tracing Extensions for
 example, neither of which I have really looked at much.
 
 
+# Controls #
+
+| Input | Action |
+|---|---|
+| Click in the window | Capture the mouse and look around with it |
+| Esc | Release the mouse (so does switching to another window) |
+| Arrow keys | Forward, back, strafe left, strafe right |
+| Shift / Ctrl | Move faster / slower |
+| Y / H | Look down / up |
+| [ / ] | Mouse sensitivity |
+| N / M | Fewer / more threads |
+| Z / X | Finer / coarser pixel step |
+| 0-9 | Lights on and off |
+| A, T, S, C, L | Anti-aliasing, textures, shadows, shadow cache, lighting |
+| O / P | Focal distance |
+| R | Reset the best render time |
+
+
 # Changes #
 
 Now only using C++ standard libraries so it should be portable but I've only built it on windows.

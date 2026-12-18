@@ -476,7 +476,6 @@ struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormal
 	float lenA, lenB;	// dA_len, dB_len
 	ZRay_Object* obj;
 };
-std::vector<ViewPlane> g_vplanes;
 struct LightLists {
 	std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres;			// every shadow caster
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
@@ -548,11 +547,23 @@ struct AnyPlanesSoA {	// plain geometry, for rays that start anywhere (reflectio
 	std::vector<ZRay_Object*> obj;
 };
 AnyPlanesSoA g_asoa;
-ViewPlanesSoA g_vsoa;
 std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
 std::vector<ShadowPlanesSoA> g_lsoa_static;	// per active light, static casters only (OPT 10)
 static inline int pad_to_simd(int n) { return (n + ZRAY_SIMD - 1) / ZRAY_SIMD * ZRAY_SIMD; }
 #endif
+// Planes prepared for rays that all start at one point: the eye, or the eye mirrored through a reflective
+// plane. Every ray that leaves the eye and bounces off a flat mirror lies on a straight line from the
+// mirrored eye, so reflections get the same once-per-frame constants as camera rays.
+struct PlaneView {
+	Vec3 eye;
+	std::vector<ViewPlane> planes;
+#ifdef ZRAY_SIMD
+	ViewPlanesSoA soa;
+#endif
+};
+PlaneView g_eye_view;
+std::vector<PlaneView> g_mirror_views;
+std::vector<int> g_mirror_view_of;	// per object: index into g_mirror_views, -1 = none
 thread_local int gtl_last_occluder[64];	// per light: 0 = none, k+1 = plane k of its list, -(k+1) = sphere k
 static inline int obj_id(const ZRay_Object* o) { return o ? static_cast<int>(o - g_objects.data()) : -1; }
 
@@ -797,10 +808,10 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static void trace_reflection(const Vec3& o, const Vec3& r, float dist, int depth, Colour<float>& pixel, Colour<float>& glow);
+static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, Colour<float>& pixel, Colour<float>& glow);
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are allowed.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
@@ -877,7 +888,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	{
 		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-		trace_reflection(ii, r - n * (2 * r.dot(n)), dist, depth - 1, seen, shine);
+		const int v = from_eye ? g_mirror_view_of[obj_id(MyFace)] : -1;
+		trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, seen, shine);
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
@@ -913,15 +925,69 @@ static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, 
 	v = std::acos(qy) / Pi;
 }
 
+// Nearest plane along r from V's eye, closer than R. CLIP: and further than Rmin (the mirror's distance).
+template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const Vec3& r, float Rmin, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
+{
+#ifdef ZRAY_SIMD
+	{
+		const ViewPlanesSoA& S = V.soa;
+		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f), tmin = vset(Rmin);
+		alignas(64) float Da[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
+		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+			vm m = vand(vgt(D, zero), vlt(vld(S.tD.data() + k), vmul(vset(R), D)));
+			if constexpr (CLIP) m = vand(m, vgt(vld(S.tD.data() + k), vmul(tmin, D)));
+			if (!vbits(m)) continue;
+			vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
+			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+			vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
+			m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
+			unsigned bits = vbits(m);
+			if (!bits) continue;
+			vst(Da, D); vst(D2a, D2); vst(D3a, D3);
+			while (bits) {	// usually one lane; take them in list order like the scalar loop
+				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
+				float tD = S.tD[k + lane];
+				if (tD >= R * Da[lane]) continue;	// R may have shrunk since the block test
+				float invD = 1.0f / Da[lane];
+				R = tD * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
+			}
+		}
+	}
+#else
+	for (const ViewPlane& P : V.planes)
+	{
+		float D = r.dot(P.n);
+		if (D <= 0) continue;
+		if (P.tD >= R * D) continue;	// further than current best: reject early
+		if (CLIP && P.tD <= Rmin * D) continue;
+		float D2 = r.dot(P.P);
+		if (D2 < 0 || D2 > D) continue;
+		float D3 = r.dot(P.Q);
+		if (D3 <= 0 || D3 >= D) continue;
+		float invD = 1.0f / D;
+		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
+	}
+#endif
+}
+
 // Follow a ray that starts anywhere. trace() can't do this: its plane list is culled and precomputed for
 // rays from the camera. Here every plane is tested the long way: s-o, then a cross product per ray.
 //
 // No "nudge off the surface" is needed. A plane is only hit from its front, and a ray leaving a plane
 // always heads away from that front; a ray leaving a sphere has the sphere's centre behind it.
-static void trace_reflection(const Vec3& o, const Vec3& r, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
+//
+// `view` is set for the first bounce of a camera ray off a plane: then the planes come from the mirrored eye.
+static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
+	if (view) {	// distances from the mirrored eye include the `dist` already travelled
+		float Rv = R;
+		nearest_plane<true>(*view, r, dist, Rv, bestU, bestV, MyFace);
+		if (MyFace) R = Rv - dist;
+	}
+	else
 #ifdef ZRAY_SIMD
 	{
 		const AnyPlanesSoA& S = g_asoa;
@@ -982,7 +1048,7 @@ static void trace_reflection(const Vec3& o, const Vec3& r, float dist, int depth
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
-	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, false, pixel, glow);
 }
 
 void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
@@ -994,45 +1060,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 
 	// Planes: only those facing the camera (culled once per frame). Defer all point/uv maths.
 	// o is always the camera focal point, so the per-plane constants were built once in build_opt_lists().
-#ifdef ZRAY_SIMD
-	{
-		const ViewPlanesSoA& S = g_vsoa;
-		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f);
-		alignas(64) float Da[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
-		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
-			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
-			vm m = vand(vgt(D, zero), vlt(vld(S.tD.data() + k), vmul(vset(R), D)));
-			if (!vbits(m)) continue;
-			vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
-			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
-			vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
-			m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
-			unsigned bits = vbits(m);
-			if (!bits) continue;
-			vst(Da, D); vst(D2a, D2); vst(D3a, D3);
-			while (bits) {	// usually one lane; take them in list order like the scalar loop
-				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
-				float tD = S.tD[k + lane];
-				if (tD >= R * Da[lane]) continue;	// R may have shrunk since the block test
-				float invD = 1.0f / Da[lane];
-				R = tD * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
-			}
-		}
-	}
-#else
-	for (const ViewPlane& P : g_vplanes)
-	{
-		float D = r.dot(P.n);
-		if (D <= 0) continue;
-		if (P.tD >= R * D) continue;	// further than current best: reject early
-		float D2 = r.dot(P.P);
-		if (D2 < 0 || D2 > D) continue;
-		float D3 = r.dot(P.Q);
-		if (D3 <= 0 || D3 >= D) continue;
-		float invD = 1.0f / D;
-		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
-	}
-#endif
+	nearest_plane<false>(g_eye_view, r, 0, R, bestU, bestV, MyFace);
 	for (auto* tob : g_view_spheres)
 	{
 		Vec3 Lv = tob->s - o;
@@ -1054,7 +1082,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
-	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, true, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1076,6 +1104,37 @@ static void fill_shadow_soa(const std::vector<ShadowPlane>& V, ShadowPlanesSoA& 
 	}
 }
 #endif
+
+static void build_plane_view(PlaneView& V, const Vec3& eye, const std::vector<ZRay_Object*>& list)
+{
+	V.eye = eye;
+	V.planes.clear();
+	for (auto* o : list) {
+		Vec3 sr = o->s - eye;
+		ViewPlane P;
+		P.n = o->n;
+		P.P = o->dB.cross_product(sr);
+		P.Q = sr.cross_product(o->dA);
+		P.tD = sr.dot(o->n);
+		P.obj = o;
+		if (P.tD > 0) V.planes.push_back(P);	// facing the eye
+	}
+#ifdef ZRAY_SIMD
+	{
+		ViewPlanesSoA& S = V.soa;
+		S.n = static_cast<int>(V.planes.size()); S.padded = pad_to_simd(S.n);
+		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
+		S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
+		for (int k = 0; k < S.n; k++) {
+			const ViewPlane& P = V.planes[k];
+			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
+			S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
+			S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
+			S.tD[k] = P.tD; S.obj[k] = P.obj;
+		}
+	}
+#endif
+}
 
 void build_opt_lists()
 {
@@ -1119,16 +1178,25 @@ void build_opt_lists()
 		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
 		else g_view_spheres.push_back(o);
 	}
-	g_vplanes.clear();
-	for (auto* o : g_view_planes) {
-		Vec3 sr = o->s - g_camera.fp;
-		ViewPlane P;
-		P.n = o->n;
-		P.P = o->dB.cross_product(sr);
-		P.Q = sr.cross_product(o->dA);
-		P.tD = sr.dot(o->n);
-		P.obj = o;
-		g_vplanes.push_back(P);
+	build_plane_view(g_eye_view, g_camera.fp, g_view_planes);
+
+	// One mirrored eye per reflective plane the camera can see.
+	g_mirror_view_of.assign(g_objects.size(), -1);
+	size_t views = 0;
+	for (auto* M : g_view_planes) {
+		if (M->material.reflect <= 0 || g_reflect_depth == 0) continue;
+		std::vector<ZRay_Object*> seen;
+		for (auto* o : g_objects_in_view) {
+			if (o->pType != 1 || o == M) continue;
+			// Only what's at least partly in front of the mirror (nu points behind it).
+			bool front = false;
+			for (Vec3 c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) front |= (c - M->s).dot(M->nu) < 0;
+			if (front) seen.push_back(o);
+		}
+		if (g_mirror_views.size() <= views) g_mirror_views.emplace_back();
+		const Vec3 fp = g_camera.fp;
+		build_plane_view(g_mirror_views[views], fp + M->nu * (2 * (M->s - fp).dot(M->nu)), seen);
+		g_mirror_view_of[obj_id(M)] = static_cast<int>(views++);
 	}
 #ifdef ZRAY_SIMD
 	{	// every plane, whichever way it faces: a reflection can see what the camera can't
@@ -1144,19 +1212,6 @@ void build_opt_lists()
 			S.sx[k] = P.s.x; S.sy[k] = P.s.y; S.sz[k] = P.s.z;
 			S.ax[k] = P.dA.x; S.ay[k] = P.dA.y; S.az[k] = P.dA.z;
 			S.bx[k] = P.dB.x; S.by[k] = P.dB.y; S.bz[k] = P.dB.z;
-		}
-	}
-	{
-		ViewPlanesSoA& S = g_vsoa;
-		S.n = static_cast<int>(g_vplanes.size()); S.padded = pad_to_simd(S.n);
-		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
-		S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
-		for (int k = 0; k < S.n; k++) {
-			const ViewPlane& P = g_vplanes[k];
-			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
-			S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
-			S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
-			S.tD[k] = P.tD; S.obj[k] = P.obj;
 		}
 	}
 #endif

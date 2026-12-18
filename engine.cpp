@@ -808,10 +808,13 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, Colour<float>& pixel, Colour<float>& glow);
+static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow);
 
-// `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are allowed.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
+float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
+
+// `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
+// allowed, `weight` how much of the final pixel this point makes up.
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
@@ -884,12 +887,12 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 
 	// Reflection: mix in what a ray bounced off the surface sees. The surface's own colour fades to make
 	// room, so a perfect mirror has none left.
-	if (mat.reflect > 0 && depth > 0)
+	if (mat.reflect > 0 && depth > 0 && weight * mat.reflect >= g_reflect_cutoff)
 	{
 		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 		const int v = from_eye ? g_mirror_view_of[obj_id(MyFace)] : -1;
-		trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, seen, shine);
+		trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
@@ -978,7 +981,7 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 // always heads away from that front; a ray leaving a sphere has the sphere's centre behind it.
 //
 // `view` is set for the first bounce of a camera ray off a plane: then the planes come from the mirrored eye.
-static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
+static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
@@ -1048,7 +1051,7 @@ static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
-	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, false, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, false, pixel, glow);
 }
 
 void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
@@ -1082,7 +1085,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
-	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, true, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, true, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }

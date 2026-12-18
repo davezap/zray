@@ -296,14 +296,6 @@ struct Colour {
 		a = static_cast <BYTE>(fcolour.a * 255);
 	}
 
-	inline Vec3 toNormal() const {
-		return {
-			(static_cast<float>(r) - 255) / 127,
-			(static_cast<float>(g) - 255) / 127,
-			(static_cast<float>(b) - 255) / 127
-		};
-	}
-
 	inline bool is_saturated() {
 		if constexpr (std::is_floating_point_v<T>) {
 			return (r == 1 && g == 0 && b == 1);
@@ -384,7 +376,7 @@ struct Material
 	float specular = 0;		// highlight strength, 0 = none
 	int shininess = 32;		// highlight size: higher is smaller and sharper
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
-	float bump = 0;			// surface relief from the texture's normal map, 0 = flat
+	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 
 	void fromJSON(json::JSON& j)
 	{
@@ -621,11 +613,15 @@ struct Poly
 };
 
 
+// A surface normal packed into 4 bytes (-127..127 = -1..1): x along u, y along v, z out of the surface.
+// A third of the size of a Vec3, so three times as many fit in the CPU cache.
+struct PackedNormal { int8_t x = 0, y = 0, z = 127, pad = 0; };
+
 struct Texture
 {
 	std::string filename;
 	Colour<BYTE>* pixels_colour = NULL;
-	Vec3* pixels_normal = NULL;
+	PackedNormal* pixels_normal = NULL;
 
 	unsigned char bmBitsPixel = 0;
 	unsigned char bmBytesPixel = 0;
@@ -645,10 +641,12 @@ struct Texture
 
 	inline Vec3 get_normal(z_screen_t x, z_screen_t y)
 	{
-		if (pixels_normal == NULL) return { 0,0,0 };
+		if (pixels_normal == NULL) return { 0,0,1 };
 		x %= bmWidth;
 		y %= bmHeight;
-		return pixels_normal[x + y * bmWidth];
+		const PackedNormal& n = pixels_normal[x + y * bmWidth];
+		const float k = 1.0f / 127;
+		return { n.x * k, n.y * k, n.z * k };
 	}
 };
 

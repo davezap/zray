@@ -144,6 +144,7 @@ bool g_option_render_lights;
 bool g_option_antialias;
 bool g_option_textures;
 bool g_option_specular = true;
+bool g_option_bump = true;
 
 
 
@@ -798,7 +799,18 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	{
 		Vec3 sphere_n;
 		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
-		const Vec3& nrm = MyFace->pType == 2 ? sphere_n : MyFace->nu;
+		const Vec3& face_n = MyFace->pType == 2 ? sphere_n : MyFace->nu;
+		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
+		// and everything to do with the real shape keep the true normal.
+		Vec3 nrm = face_n;
+		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && g_textures[MyFace->SurfaceTexture].pixels_normal;
+		if (bumpy) {
+			Texture& T = g_textures[MyFace->SurfaceTexture];
+			Vec3 t = T.get_normal(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+			float a = mat.bump * (MyFace->SurfaceMultW < 0 ? -t.x : t.x), b = mat.bump * (MyFace->SurfaceMultH < 0 ? -t.y : t.y);
+			// face_n points into the surface (see the light test below), so the tilt is subtracted.
+			nrm = (face_n * t.z - MyFace->dAu * a - MyFace->dBu * b).unitary();
+		}
 		z_size_t li = 0;
 		for (auto* MyLS : g_lights_active)
 		{
@@ -816,6 +828,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 					else F = 1;
 				} else F = 0;
 			}
+			if (bumpy && face_n.dot(s_minus_ii) <= 0) F = 0;	// light is behind the surface, however it's tilted
 			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
 			if (F > 0 && F <= 1)
 			{
@@ -1094,7 +1107,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
 	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
-	debug_buffer = std::format("Materials: (G)loss={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
+	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
 	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
 
 }
@@ -1224,6 +1237,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
+	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -1499,6 +1513,11 @@ void load_world(void)
 			g_textures_cnt++;
 		}
 	}
+
+	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
+	for (auto& o : g_objects)
+		if (o.material.bump != 0 && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<long>(g_textures_cnt))
+			derive_normals(g_textures[o.SurfaceTexture]);
 	
 
 }

@@ -9,7 +9,7 @@
 		"panda3.bmp"
 	],
 	"materials": {
-		"stone":         { },
+		"stone":         { "bump": -0.8 },
 		"polished wood": { "specular": 0.25, "shininess": 40 },
 		"glossy":        { "specular": 0.7, "shininess": 60 },
 		"gift wrap":     { "specular": 0.5, "shininess": 24 },

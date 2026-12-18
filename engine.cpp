@@ -143,6 +143,7 @@ bool g_option_lighting;
 bool g_option_render_lights;
 bool g_option_antialias;
 bool g_option_textures;
+bool g_option_specular = true;
 
 
 
@@ -329,6 +330,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 
 		Colour<float> pixel = { 0.0f, 0.0f, 0.0f, 0.0f };		// Temp Color
+		Colour<float> glow = { 0.0f, 0.0f, 0.0f, 0.0f };		// Shine, added after exposure
 		float luminance_max = 0.0f;
 		float l = 0.0f;
 		float exposure = gatm_exposure.load();
@@ -354,6 +356,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				pixelPos = pixelPos.unitary();
 				// Reset our Point colour..
 				pixel = { 0,0,0,0 };
+				glow = { 0,0,0,0 };
 				
 				//if (Xr == Xmin && Yr == Ymin)
 				if (Xr == 0 && Yr == 0)
@@ -375,24 +378,25 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				pixel /= n;
 				*/
 
-				trace(gtl_camera.fp, pixelPos, pixel);
+				trace(gtl_camera.fp, pixelPos, pixel, glow);
 
 
 				if (g_option_antialias)
 				{
 					// Sample around center point
 					pixelPos.offset({ gro_sub_sample_size, gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel);
+					trace(gtl_camera.fp, pixelPos, pixel, glow);
 
 					pixelPos.offset({ 0, 2 * gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel);
+					trace(gtl_camera.fp, pixelPos, pixel, glow);
 
 					pixelPos.offset({ -2 * gro_sub_sample_size, 0, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel);
+					trace(gtl_camera.fp, pixelPos, pixel, glow);
 
 					pixelPos.offset({ 0, -2 * gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel);
+					trace(gtl_camera.fp, pixelPos, pixel, glow);
 					pixel /= 5;
+					glow /= 5;
 				}
 
 				// The trace function sets alpha (not really used for transparency) 
@@ -404,6 +408,10 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					if(l > luminance_max) luminance_max = l;
 					pixel.limit_rgba();
 				}
+				// Highlights clip to white (limit_rgba() above turns anything too bright pink).
+				pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
+				pixel.g = std::min(pixel.g + glow.g * exposure, 1.0f);
+				pixel.b = std::min(pixel.b + glow.b * exposure, 1.0f);
 
 				//int sd = gro_screen_divisor;
 				z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
@@ -769,10 +777,92 @@ static inline bool shadowed(const Light* MyLS, z_size_t li, const Vec3& r, float
 	return trace_light_opt(MyLS->s, r, len, MyFace, li);
 }
 
-void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
+// x to the power n, by repeated squaring.
+static inline float ipow(float x, int n)
+{
+	float p = 1;
+	for (; n; n >>= 1, x *= x) if (n & 1) p *= x;
+	return p;
+}
+
+// Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
+// shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
+// there would darken the whole room whenever a highlight came into view.
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, Colour<float>& pixel, Colour<float>& glow)
+{
+	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
+	const Material& mat = MyFace->material;
+	const bool shiny = g_option_specular && mat.specular > 0;
+
+	if (g_option_lighting && MyFace->casts_shadows)
+	{
+		Vec3 sphere_n;
+		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
+		const Vec3& nrm = MyFace->pType == 2 ? sphere_n : MyFace->nu;
+		z_size_t li = 0;
+		for (auto* MyLS : g_lights_active)
+		{
+			Vec3 s_minus_ii = ii - MyLS->s;
+			float len = s_minus_ii.length();
+			float inv = 1.0f / len;
+			float F = 1;
+			if (MyLS->Type == 2)
+			{
+				Vec3 ld = MyLS->s - MyLS->direction;
+				F = -ld.dot(s_minus_ii) * inv / ld.length();
+				if ((F >= 1 - MyLS->Cone) && (F <= 1)) {
+					if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
+						F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
+					else F = 1;
+				} else F = 0;
+			}
+			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
+			if (F > 0 && F <= 1)
+			{
+				if (!(g_option_shadows && shadowed(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV)))
+				{
+					tpixel.r += MyLS->colour.r * F;
+					tpixel.g += MyLS->colour.g * F;
+					tpixel.b += MyLS->colour.b * F;
+					if (shiny) {
+						// Blinn-Phong: brightest where the normal lies halfway between the light and the eye.
+						// nrm, r and s_minus_ii all point away from the viewer's side, so the signs cancel.
+						Vec3 h = s_minus_ii * inv + r;
+						float nh = nrm.dot(h);
+						if (nh > 0) {
+							float k = mat.specular * F * ipow(nh / h.length(), mat.shininess);
+							glow.r += MyLS->colour.r * k;
+							glow.g += MyLS->colour.g * k;
+							glow.b += MyLS->colour.b * k;
+						}
+					}
+				}
+			}
+			li++;
+		}
+	}
+	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
+
+	if (MyFace->SurfaceTexture != -1 && g_option_textures)
+	{
+		Texture& T = g_textures[MyFace->SurfaceTexture];
+		Colour<BYTE> pXColor = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+		const float k = 1.0f / 255;
+		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
+		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
+		pixel.b += tpixel.b * (pXColor.b * k * MyFace->colour.b);
+	}
+	else {
+		pixel.r += tpixel.r * MyFace->colour.r;
+		pixel.g += tpixel.g * MyFace->colour.g;
+		pixel.b += tpixel.b * MyFace->colour.b;
+	}
+	if (!MyFace->casts_shadows) pixel.a = 1;
+}
+
+void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 {
 	Vec3 r = r_in;
-	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	float R = 10000000;
 	ZRay_Object* MyFace = nullptr;
 	float bestU = 0, bestV = 0;
@@ -845,58 +935,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel)
 		bestV = std::acos(qy) / Pi;
 	}
 
-	if (g_option_lighting && MyFace->casts_shadows)
-	{
-		Vec3 sphere_n;
-		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
-		const Vec3& nrm = MyFace->pType == 2 ? sphere_n : MyFace->nu;
-		z_size_t li = 0;
-		for (auto* MyLS : g_lights_active)
-		{
-			Vec3 s_minus_ii = ii - MyLS->s;
-			float len = s_minus_ii.length();
-			float inv = 1.0f / len;
-			float F = 1;
-			if (MyLS->Type == 2)
-			{
-				Vec3 ld = MyLS->s - MyLS->direction;
-				F = -ld.dot(s_minus_ii) * inv / ld.length();
-				if ((F >= 1 - MyLS->Cone) && (F <= 1)) {
-					if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
-						F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
-					else F = 1;
-				} else F = 0;
-			}
-			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
-			if (F > 0 && F <= 1)
-			{
-				if (!(g_option_shadows && shadowed(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV)))
-				{
-					tpixel.r += MyLS->colour.r * F;
-					tpixel.g += MyLS->colour.g * F;
-					tpixel.b += MyLS->colour.b * F;
-				}
-			}
-			li++;
-		}
-	}
-	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
-
-	if (MyFace->SurfaceTexture != -1 && g_option_textures)
-	{
-		Texture& T = g_textures[MyFace->SurfaceTexture];
-		Colour<BYTE> pXColor = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
-		const float k = 1.0f / 255;
-		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
-		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
-		pixel.b += tpixel.b * (pXColor.b * k * MyFace->colour.b);
-	}
-	else {
-		pixel.r += tpixel.r * MyFace->colour.r;
-		pixel.g += tpixel.g * MyFace->colour.g;
-		pixel.b += tpixel.b * MyFace->colour.b;
-	}
-	if (!MyFace->casts_shadows) pixel.a = 1;
+	shade(r, ii, MyFace, bestU, bestV, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1055,7 +1094,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
 	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
-	debug_buffer = std::format("cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
+	debug_buffer = std::format("Materials: (G)loss={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
 	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
 
 }
@@ -1185,6 +1224,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
+	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
 	if (key_get_clear(SDL_SCANCODE_X) && g_screen_divisor < 11) g_screen_divisor++;

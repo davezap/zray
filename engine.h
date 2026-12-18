@@ -16,6 +16,7 @@ void trace(Vec3& o, Vec3& r, Colour<float>& pixel, Colour<float>& glow);
 // Material features; each has an on/off key.
 #define ZRAY_SPECULAR 1
 #define ZRAY_BUMP 1
+#define ZRAY_REFLECT 1
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ);
 void threads_clear();
 void render_text_overlay(SDL_Renderer* renderer);

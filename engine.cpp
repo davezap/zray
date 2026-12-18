@@ -145,6 +145,7 @@ bool g_option_antialias;
 bool g_option_textures;
 bool g_option_specular = true;
 bool g_option_bump = true;
+int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections off
 
 
 
@@ -540,6 +541,12 @@ struct ShadowPlanesSoA {
 	std::vector<int> id;
 	std::vector<ZRay_Object*> obj;
 };
+struct AnyPlanesSoA {	// plain geometry, for rays that start anywhere (reflections)
+	int n = 0, padded = 0;
+	std::vector<float> nx, ny, nz, sx, sy, sz, ax, ay, az, bx, by, bz;
+	std::vector<ZRay_Object*> obj;
+};
+AnyPlanesSoA g_asoa;
 ViewPlanesSoA g_vsoa;
 std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
 std::vector<ShadowPlanesSoA> g_lsoa_static;	// per active light, static casters only (OPT 10)
@@ -789,7 +796,10 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, Colour<float>& pixel, Colour<float>& glow)
+static void trace_reflection(const Vec3& o, const Vec3& r, int depth, Colour<float>& pixel, Colour<float>& glow);
+
+// `depth` is how many more bounces are allowed.
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, int depth, Colour<float>& pixel, Colour<float>& glow)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
@@ -856,6 +866,21 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	}
 	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
 
+	// Reflection: mix in what a ray bounced off the surface sees. The surface's own colour fades to make
+	// room, so a perfect mirror has none left.
+	if (mat.reflect > 0 && depth > 0)
+	{
+		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
+		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+		trace_reflection(ii, r - n * (2 * r.dot(n)), depth - 1, seen, shine);
+		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
+		Colour<float>& into = seen.a != 0 ? glow : pixel;
+		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
+		glow.r += shine.r * mat.reflect; glow.g += shine.g * mat.reflect; glow.b += shine.b * mat.reflect;
+		const float keep = 1 - mat.reflect;
+		tpixel.r *= keep; tpixel.g *= keep; tpixel.b *= keep;
+	}
+
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
 		Texture& T = g_textures[MyFace->SurfaceTexture];
@@ -871,6 +896,88 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		pixel.b += tpixel.b * MyFace->colour.b;
 	}
 	if (!MyFace->casts_shadows) pixel.a = 1;
+}
+
+// u, v on a sphere. Only worked out for the nearest hit.
+static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, float& v)
+{
+	Vec3 q = (ii - ball->s).unitary();
+	float qx, qy, qz;
+	worldToLocal(q.x, q.y, q.z, 0.5f * g_camera_angle.y * 0.0174533f, qx, qy, qz);
+	u = (std::atan2(qz, qx) + Pi) / (2.0f * Pi);
+	v = std::acos(qy) / Pi;
+}
+
+// Follow a ray that starts anywhere. trace() can't do this: its plane list is culled and precomputed for
+// rays from the camera. Here every plane is tested the long way: s-o, then a cross product per ray.
+//
+// No "nudge off the surface" is needed. A plane is only hit from its front, and a ray leaving a plane
+// always heads away from that front; a ray leaving a sphere has the sphere's centre behind it.
+static void trace_reflection(const Vec3& o, const Vec3& r, int depth, Colour<float>& pixel, Colour<float>& glow)
+{
+	float R = 10000000, bestU = 0, bestV = 0;
+	ZRay_Object* MyFace = nullptr;
+#ifdef ZRAY_SIMD
+	{
+		const AnyPlanesSoA& S = g_asoa;
+		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), zero = vset(0.0f);
+		alignas(64) float Da[ZRAY_SIMD], Ta[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
+		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+			vf sx = vsub(vld(S.sx.data() + k), ox), sy = vsub(vld(S.sy.data() + k), oy), sz = vsub(vld(S.sz.data() + k), oz);
+			vf tD = vdot(sx, sy, sz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+			vm m = vand(vand(vgt(D, zero), vgt(tD, zero)), vlt(tD, vmul(vset(R), D)));
+			if (!vbits(m)) continue;
+			vf cx = vsub(vmul(sy, rz), vmul(sz, ry)), cy = vsub(vmul(sz, rx), vmul(sx, rz)), cz = vsub(vmul(sx, ry), vmul(sy, rx));
+			vf D2 = vdot(cx, cy, cz, S.bx.data(), S.by.data(), S.bz.data(), k);
+			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+			vf D3 = vsub(zero, vdot(cx, cy, cz, S.ax.data(), S.ay.data(), S.az.data(), k));
+			m = vand(m, vand(vge(D3, zero), vle(D3, D)));
+			unsigned bits = vbits(m);
+			if (!bits) continue;
+			vst(Da, D); vst(Ta, tD); vst(D2a, D2); vst(D3a, D3);
+			while (bits) {
+				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
+				if (Ta[lane] >= R * Da[lane]) continue;
+				float invD = 1.0f / Da[lane];
+				R = Ta[lane] * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
+			}
+		}
+	}
+#else
+	for (auto* P : g_objects_in_view)
+	{
+		if (P->pType != 1) continue;
+		float D = r.dot(P->n);
+		if (D <= 0) continue;
+		Vec3 sr = P->s - o;
+		float tD = sr.dot(P->n);
+		if (tD <= 0 || tD >= R * D) continue;
+		Vec3 c = { sr.y * r.z - sr.z * r.y, sr.z * r.x - sr.x * r.z, sr.x * r.y - sr.y * r.x };
+		float D2 = P->dB.dot(c);
+		if (D2 < 0 || D2 > D) continue;
+		float D3 = -P->dA.dot(c);
+		if (D3 < 0 || D3 > D) continue;
+		float invD = 1.0f / D;
+		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P;
+	}
+#endif
+	for (auto* tob : g_view_spheres)
+	{
+		Vec3 Lv = tob->s - o;
+		float b = r.dot(Lv);
+		if (b < 0) continue;
+		float disc = b * b - (Lv.dot(Lv) - tob->radius_squared);
+		if (disc < 0) continue;
+		float t0 = b - std::sqrt(disc);
+		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
+	}
+
+	if (!MyFace) { pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f; return; }	// sky, as in trace()
+
+	Vec3 ii = o + r * R;
+	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
+	shade(r, ii, MyFace, bestU, bestV, depth, pixel, glow);
 }
 
 void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
@@ -940,15 +1047,9 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 	}
 
 	Vec3 ii = o + r * R;
-	if (MyFace->pType == 2) {	// sphere uv only for the winning hit
-		Vec3 q = (ii - MyFace->s).unitary();
-		float qx, qy, qz;
-		worldToLocal(q.x, q.y, q.z, 0.5f * g_camera_angle.y * 0.0174533f, qx, qy, qz);
-		bestU = (std::atan2(qz, qx) + Pi) / (2.0f * Pi);
-		bestV = std::acos(qy) / Pi;
-	}
+	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
-	shade(r, ii, MyFace, bestU, bestV, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, g_reflect_depth, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1025,6 +1126,21 @@ void build_opt_lists()
 		g_vplanes.push_back(P);
 	}
 #ifdef ZRAY_SIMD
+	{	// every plane, whichever way it faces: a reflection can see what the camera can't
+		AnyPlanesSoA& S = g_asoa;
+		S.obj.clear();
+		for (auto* o : g_objects_in_view) if (o->pType == 1) S.obj.push_back(o);
+		S.n = static_cast<int>(S.obj.size()); S.padded = pad_to_simd(S.n);
+		S.obj.resize(S.padded, nullptr);
+		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.sx, &S.sy, &S.sz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz }) v->assign(S.padded, 0.0f);
+		for (int k = 0; k < S.n; k++) {
+			const ZRay_Object& P = *S.obj[k];
+			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
+			S.sx[k] = P.s.x; S.sy[k] = P.s.y; S.sz[k] = P.s.z;
+			S.ax[k] = P.dA.x; S.ay[k] = P.dA.y; S.az[k] = P.dA.z;
+			S.bx[k] = P.dB.x; S.by[k] = P.dB.y; S.bz[k] = P.dB.z;
+		}
+	}
 	{
 		ViewPlanesSoA& S = g_vsoa;
 		S.n = static_cast<int>(g_vplanes.size()); S.padded = pad_to_simd(S.n);
@@ -1107,7 +1223,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
 	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
-	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
+	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} (V)Reflections={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_reflect_depth, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
 	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
 
 }
@@ -1237,6 +1353,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
+	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 4;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;

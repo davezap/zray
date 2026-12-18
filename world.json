@@ -10,10 +10,10 @@
 	],
 	"materials": {
 		"stone":         { "bump": -0.8 },
-		"polished wood": { "specular": 0.25, "shininess": 40 },
-		"glossy":        { "specular": 0.7, "shininess": 60 },
+		"polished wood": { "specular": 0.25, "shininess": 40, "reflect": 0.2 },
+		"glossy":        { "specular": 0.7, "shininess": 60, "reflect": 0.15 },
 		"gift wrap":     { "specular": 0.5, "shininess": 24 },
-		"vending glass": { "specular": 0.9, "shininess": 120 },
+		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2 },
 		"poster":        { "specular": 0.3, "shininess": 30 },
 		"marble":        { "specular": 0.2, "shininess": 50 }
 	},

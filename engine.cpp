@@ -317,6 +317,20 @@ void main_loop(Colour<BYTE>* src_pixels)
 
 
 
+struct ReflNode {
+	unsigned tile = 0;					// which tile this was traced for (see ReflGrid::tile)
+	const ZRay_Object* mirror = nullptr;
+	const ZRay_Object* hit = nullptr;	// what the reflection shows here
+	bool ok = false;
+	Colour<float> seen, shine;
+};
+struct ReflGrid {
+	ReflNode node[21][21];				// the even pixels of a 40 x 40 tile, and one more row and column
+	unsigned tile = 0;					// goes up by one per tile, so old nodes needn't be cleared
+	float x0 = 0, y0 = 0;				// screen position of node 0,0
+};
+struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in full
+
 void render_thread(BYTE thread_num, uint32_t start_gen)
 {
 	dbg(L"[%d] Thread Start\n", thread_num);
@@ -341,12 +355,14 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		// Define out fixed FP in space
 		gtl_camera = g_camera;
 
+		const auto grid = std::make_unique<ReflGrid>();
 		const int TILE = 40, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
 		for (;;) {
 		int t = gatm_next_tile.fetch_add(1, std::memory_order_relaxed);
 		if (t >= tilesX * tilesY) break;
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
+		grid->tile++; grid->x0 = static_cast<float>(Xmin); grid->y0 = static_cast<float>(Ymin);
 		for (float Yr = static_cast <float>(Ymin); Yr < Ymax; Yr += gro_screen_divisor)	// tsDefRenderStp
 		{
 
@@ -360,6 +376,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				// Reset our Point colour..
 				pixel = { 0,0,0,0 };
 				glow = { 0,0,0,0 };
+				const PixelPos at = { gro_screen_divisor == 1 ? grid.get() : nullptr, static_cast<int>(Xr) - Xmin, static_cast<int>(Yr) - Ymin };
 				
 				//if (Xr == Xmin && Yr == Ymin)
 				if (Xr == 0 && Yr == 0)
@@ -381,23 +398,23 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				pixel /= n;
 				*/
 
-				trace(gtl_camera.fp, pixelPos, pixel, glow);
+				trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 
 				if (g_option_antialias)
 				{
 					// Sample around center point
 					pixelPos.offset({ gro_sub_sample_size, gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel, glow);
+					trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 					pixelPos.offset({ 0, 2 * gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel, glow);
+					trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 					pixelPos.offset({ -2 * gro_sub_sample_size, 0, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel, glow);
+					trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 					pixelPos.offset({ 0, -2 * gro_sub_sample_size, 0 });
-					trace(gtl_camera.fp, pixelPos, pixel, glow);
+					trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 					pixel /= 5;
 					glow /= 5;
 				}
@@ -808,13 +825,55 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow);
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow);
+
+// ---- Half-detail reflections ----
+// A faint reflection (a polished floor, not a mirror) doesn't need a ray for every pixel. It's traced at
+// every second pixel each way, and the pixels between take the average of their neighbours. That's only done
+// where the neighbours all see the same object; anywhere else the pixel gets its own ray, so edges stay sharp.
+bool g_option_reflect_full = false;
+static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)
+{
+	ReflNode& N = G.node[j][i];
+	if (N.tile == G.tile && N.mirror == M) return N;
+	N.tile = G.tile; N.mirror = M; N.ok = false;
+	// The ray through that pixel, carried on to the mirror's plane. It doesn't matter if something else is in
+	// front there, or if it's just past the mirror's edge: this is only what the mirror would show.
+	const Camera& C = gtl_camera;
+	Vec3 r = ((C.screen.s - C.fp) + (C.screen.dA * (G.x0 + 2 * i)) + (C.screen.dB * (G.y0 + 2 * j))).unitary();
+	float D = r.dot(M->nu);
+	if (D < 1e-4f) return N;		// misses the plane
+	float R = (M->s - C.fp).dot(M->nu) / D;
+	N.seen = { 0,0,0,0 }; N.shine = { 0,0,0,0 };
+	N.hit = trace_reflection(C.fp + r * R, r - M->nu * (2 * D), &V, R, depth, weight, N.seen, N.shine);
+	N.ok = true;
+	return N;
+}
+
+static bool blend_reflection(const PixelPos& P, const ZRay_Object* M, const PlaneView& V, int depth, float weight, Colour<float>& seen, Colour<float>& shine)
+{
+	const int i = P.x / 2, j = P.y / 2, di = P.x & 1, dj = P.y & 1;
+	const ReflNode* n[4]; int count = 0;
+	for (int b = 0; b <= dj; b++) for (int a = 0; a <= di; a++) {
+		n[count] = &reflection_node(*P.grid, i + a, j + b, M, V, depth, weight);
+		if (!n[count]->ok || n[count]->hit != n[0]->hit) return false;
+		count++;
+	}
+	const float k = 1.0f / count;
+	for (int c = 0; c < count; c++) {
+		seen.r += n[c]->seen.r * k; seen.g += n[c]->seen.g * k; seen.b += n[c]->seen.b * k;
+		shine.r += n[c]->shine.r * k; shine.g += n[c]->shine.g * k; shine.b += n[c]->shine.b * k;
+	}
+	seen.a = n[0]->seen.a;
+	return true;
+}
 
 float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
-// allowed, `weight` how much of the final pixel this point makes up.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
+// allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
+// the ray came straight from the eye, or null.
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
@@ -891,8 +950,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	{
 		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-		const int v = from_eye ? g_mirror_view_of[obj_id(MyFace)] : -1;
-		trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
+		const int v = px ? g_mirror_view_of[obj_id(MyFace)] : -1;
+		const bool faint = v >= 0 && px->grid && mat.reflect < 0.5f && !g_option_reflect_full;
+		if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
+			trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
@@ -981,7 +1042,8 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 // always heads away from that front; a ray leaving a sphere has the sphere's centre behind it.
 //
 // `view` is set for the first bounce of a camera ray off a plane: then the planes come from the mirrored eye.
-static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
+// Returns what it hit (null = sky).
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
@@ -1047,14 +1109,15 @@ static void trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
-	if (!MyFace) { pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f; return; }	// sky, as in trace()
+	if (!MyFace) { pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f; return nullptr; }	// sky, as in trace()
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
-	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, false, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, nullptr, pixel, glow);
+	return MyFace;
 }
 
-void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
+void trace(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
 {
 	Vec3 r = r_in;
 	float R = 10000000;
@@ -1085,7 +1148,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
-	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, true, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1286,7 +1349,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
 	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
-	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} (V)Reflections={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_reflect_depth, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
+	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} (V)Reflections={} (F)ull detail={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_reflect_depth, g_option_reflect_full, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
 	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
 
 }
@@ -1416,6 +1479,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
+	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;

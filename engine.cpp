@@ -5,6 +5,7 @@
 #include <memory>
 #include <chrono>
 #include <algorithm>
+#include <map>
 //#define _CRT_SECURE_NO_WARNINGS
 #include <cstdlib>
 #include <string>
@@ -1353,12 +1354,27 @@ void load_world(void)
 	
 	// Done.
 
-	// Objects
+	// Materials: an optional table of named finishes that objects refer to.
+	std::map<std::string, Material> materials;
+	if (world.hasKey("materials"))
+		for (auto& m : world["materials"].ObjectRange()) materials[m.first].fromJSON(m.second);
 
-	
+	// "material" is a name from that table or an inline { ... }. Missing or unknown means plain matte.
+	auto read_material = [&](json::JSON& j, const char* key) {
+		Material m;
+		if (!j.hasKey(key)) return m;
+		if (j[key].JSONType() == json::JSON::Class::Object) { m.fromJSON(j[key]); return m; }
+		auto it = materials.find(j[key].ToString());
+		if (it != materials.end()) return it->second;
+		SDL_Log("world.json: unknown material \"%s\"", j[key].ToString().c_str());
+		return m;
+	};
+
+	// Objects
 
 	for (auto& j : world.at("objects").ArrayRange())
 	{
+		const z_size_t first = g_objects_cnt;
 		int t =j["type"].ToInt();
 		if (t == 1) {			// Plane
 			Vec3 s, da, db;
@@ -1409,6 +1425,10 @@ void load_world(void)
 			}
 
 		}
+
+		// A box is six planes sharing one material; its front face can have its own.
+		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
+		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
 	}
 	
 

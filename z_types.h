@@ -377,6 +377,30 @@ struct Colour {
 
 
 
+// How a surface finish responds to light, on top of its colour and texture. The defaults are plain matte.
+// Set per object in world.json: "material": "name" (from the "materials" table) or an inline { ... }.
+struct Material
+{
+	float specular = 0;		// highlight strength, 0 = none
+	int shininess = 32;		// highlight size: higher is smaller and sharper
+	float reflect = 0;		// 0 = none, 1 = perfect mirror
+	float bump = 0;			// surface relief from the texture's normal map, 0 = flat
+
+	void fromJSON(json::JSON& j)
+	{
+		auto num = [&](const char* key, float def) {
+			if (!j.hasKey(key)) return def;
+			json::JSON& v = j[key];		// ToFloat() returns 0 for a number written without a decimal point
+			return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat());
+		};
+		specular = num("specular", specular);
+		shininess = std::max(1, static_cast<int>(num("shininess", static_cast<float>(shininess))));
+		reflect = std::min(std::max(num("reflect", reflect), 0.0f), 1.0f);
+		bump = num("bump", bump);
+	}
+};
+
+
 // Our object structure defined either a plane or sphere. 
 struct ZRay_Object
 {
@@ -398,6 +422,7 @@ struct ZRay_Object
 	float radius_squared;
 	bool casts_shadows = true;
 	z_size_t linked_light = 0;
+	Material material;
 
 	inline void pre_compute() {
 		dA_len = dA.length();

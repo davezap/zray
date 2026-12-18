@@ -21,6 +21,7 @@ A box can also have a `"front_material"`. No material means plain matte, as befo
 | `specular` | highlight strength | 0 |
 | `shininess` | highlight size; higher is smaller and sharper | 32 |
 | `bump` | surface relief; negative turns it inside out | 0 |
+| `joints` | how deep to sink thin pale lines (mortar), when the relief is worked out from the colours | 0 |
 | `reflect` | 0 = none, 1 = perfect mirror | 0 |
 
 Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 3).
@@ -76,11 +77,9 @@ one, and shine clips to white.
 reflections still use the true flat surface, so outlines and shadows don't change. Normals are packed into 4 bytes
 instead of 12, so more fit in the CPU cache.
 
-None of the textures here has an `_NRM_` file, so the map is worked out from the colour texture: blur, treat brightness
-as height, and take the slope. That's a guess. This stone's mortar is *lighter* than the stones, so the joints stood
-out until `bump` was made negative. If a matching `_NRM_` file of the same size is put next to the `_COL_` one, it's
-used instead. That path is untested, and assumes the OpenGL convention (green points up); if joints look inside out,
-flip the sign of green in `load_texture()`.
+None of the textures here has an `_NRM_` file, so the map is worked out from the colour texture (see change 5). If a
+matching `_NRM_` file of the same size is put next to the `_COL_` one, it's used instead. That path is untested, and
+assumes the OpenGL convention (green points up); if joints look inside out, flip the sign of green in `load_texture()`.
 
 > **Lesson:** the eye reads shape from shading. Changing only the brightness is enough to make a flat wall look rough.
 
@@ -107,8 +106,41 @@ another reflective surface, which is rare in this room.
 Ray tracers usually nudge a new ray off the surface so it doesn't hit the surface it just left. It isn't needed here:
 planes can only be hit from the front, and a ray leaving a plane always heads away from that front.
 
+### 5. Natural-looking stone (David spotted this one)
+
+**Before:** height was simply brightness. This stone's mortar is paler than the stones, so the joints stuck out. The
+first fix was to turn everything inside out with a negative `bump`. That sank the joints, but it also turned every
+crack into a ridge and sank the pale orange stones. Far walls broke up into speckle.
+
+**Why:** brightness means different things in different places. The tilt maths was right: a test with a bump on walls
+facing six ways, lit from four sides each (`perf\bump-test.cpp`), passes all 192 checks. The guess at the height was wrong.
+
+**After:** two separate rules.
+
+* *Detail:* darker than its surroundings is deeper. Only compared with its surroundings, so a whole dark stone isn't
+  lower than a pale one.
+* *Joints:* thin pale lines are sunk. A "top hat" filter finds them: shrink the pale areas until thin ones vanish,
+  grow them back, and see what's missing. It uses the darkest of red, green and blue, which tells grey mortar from
+  orange stone.
+
+For the speckle, the normal map now has half-size copies (*mipmaps*). Far away, one pixel covers many texels. Reading
+one of them at random gives noise; reading a smaller copy gives their average.
+
+**Measured on the laptop** (ms/frame, 2 bounces, best of 3, interleaved):
+
+| Lights | Threads | Before | After |
+|---|---|---|---|
+| 1 | 1 | 247.0 | 265.3 |
+| 1 | 16 | 28.1 | 29.1 |
+| 10 | 1 | 585.1 | 604.3 |
+| 10 | 16 | 77.9 | 79.5 |
+
+> **Lesson:** height worked out from colour is a guess, and flipping the sign of a wrong guess gives a different wrong
+> guess. A real normal map avoids all this.
+
 ## Not done
 
+* Mipmaps for the colour textures, which still shimmer a little far away.
 * Normal maps on spheres: the panda ball ignores `bump`.
 * Transparency and glass, blurry reflections, and stronger reflections at shallow angles (Fresnel).
 * Speeding reflections up, for example by skipping shadows in faint reflections or tracing them at half resolution.

@@ -377,6 +377,7 @@ struct Material
 	int shininess = 32;		// highlight size: higher is smaller and sharper
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
+	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
 
 	void fromJSON(json::JSON& j)
 	{
@@ -389,6 +390,7 @@ struct Material
 		shininess = std::max(1, static_cast<int>(num("shininess", static_cast<float>(shininess))));
 		reflect = std::min(std::max(num("reflect", reflect), 0.0f), 1.0f);
 		bump = num("bump", bump);
+		joints = num("joints", joints);
 	}
 };
 
@@ -617,11 +619,14 @@ struct Poly
 // A third of the size of a Vec3, so three times as many fit in the CPU cache.
 struct PackedNormal { int8_t x = 0, y = 0, z = 127, pad = 0; };
 
+struct NormalMip { int W, H; std::vector<PackedNormal> n; };
+
 struct Texture
 {
 	std::string filename;
 	Colour<BYTE>* pixels_colour = NULL;
-	PackedNormal* pixels_normal = NULL;
+	PackedNormal* pixels_normal = NULL;		// only while loading: build_normal_mips() moves it into normal_mips
+	std::vector<NormalMip> normal_mips;		// [0] is full size, each one after it is half as big
 
 	unsigned char bmBitsPixel = 0;
 	unsigned char bmBytesPixel = 0;
@@ -639,14 +644,23 @@ struct Texture
 		return pixels_colour[x + y * bmWidth];
 	}
 
-	inline Vec3 get_normal(z_screen_t x, z_screen_t y)
+	// Lean of the surface at u, v (in repeats of the texture). `texels` is how many texels of the full-size map
+	// one screen pixel covers; it picks the copy to read, and blends between two so no edge shows.
+	inline Vec3 get_normal(float u, float v, float texels) const
 	{
-		if (pixels_normal == NULL) return { 0,0,1 };
-		x %= bmWidth;
-		y %= bmHeight;
-		const PackedNormal& n = pixels_normal[x + y * bmWidth];
-		const float k = 1.0f / 127;
-		return { n.x * k, n.y * k, n.z * k };
+		float level = texels > 1 ? std::log2(texels) : 0.0f;
+		const int last = static_cast<int>(normal_mips.size()) - 1;
+		int l = std::min(static_cast<int>(level), last);
+		u -= std::floor(u); v -= std::floor(v);
+		auto read = [&](int k) {
+			const NormalMip& M = normal_mips[k];
+			const PackedNormal& n = M.n[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)];
+			return Vec3{ n.x / 127.0f, n.y / 127.0f, n.z / 127.0f };
+		};
+		Vec3 a = read(l);
+		float f = level - l;
+		if (f <= 0 || l == last) return a;
+		return a * (1 - f) + read(l + 1) * f;
 	}
 };
 

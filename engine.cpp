@@ -202,6 +202,7 @@ void deinit_world()
 
 	for (z_size_t i = 0; i < g_textures_cnt; i++) {
 		if (g_textures[i].pixels_normal) SDL_free(g_textures[i].pixels_normal);
+		g_textures[i].pixels_normal = NULL;
 		
 	}
 }
@@ -796,10 +797,10 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static void trace_reflection(const Vec3& o, const Vec3& r, int depth, Colour<float>& pixel, Colour<float>& glow);
+static void trace_reflection(const Vec3& o, const Vec3& r, float dist, int depth, Colour<float>& pixel, Colour<float>& glow);
 
-// `depth` is how many more bounces are allowed.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, int depth, Colour<float>& pixel, Colour<float>& glow)
+// `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are allowed.
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
@@ -813,10 +814,14 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
 		// and everything to do with the real shape keep the true normal.
 		Vec3 nrm = face_n;
-		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && g_textures[MyFace->SurfaceTexture].pixels_normal;
+		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture].normal_mips.empty();
 		if (bumpy) {
 			Texture& T = g_textures[MyFace->SurfaceTexture];
-			Vec3 t = T.get_normal(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+			// Texels per screen pixel: the pixel's width out at this distance, stretched when the wall is seen at
+			// a shallow angle (square root: a compromise, as it's only stretched one way).
+			float slant = std::max(std::fabs(r.dot(face_n)), 0.02f);
+			float texels = dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant);
+			Vec3 t = T.get_normal(bestU * MyFace->SurfaceMultW, bestV * MyFace->SurfaceMultH, texels);
 			float a = mat.bump * (MyFace->SurfaceMultW < 0 ? -t.x : t.x), b = mat.bump * (MyFace->SurfaceMultH < 0 ? -t.y : t.y);
 			// face_n points into the surface (see the light test below), so the tilt is subtracted.
 			nrm = (face_n * t.z - MyFace->dAu * a - MyFace->dBu * b).unitary();
@@ -872,7 +877,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	{
 		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-		trace_reflection(ii, r - n * (2 * r.dot(n)), depth - 1, seen, shine);
+		trace_reflection(ii, r - n * (2 * r.dot(n)), dist, depth - 1, seen, shine);
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
@@ -913,7 +918,7 @@ static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, 
 //
 // No "nudge off the surface" is needed. A plane is only hit from its front, and a ray leaving a plane
 // always heads away from that front; a ray leaving a sphere has the sphere's centre behind it.
-static void trace_reflection(const Vec3& o, const Vec3& r, int depth, Colour<float>& pixel, Colour<float>& glow)
+static void trace_reflection(const Vec3& o, const Vec3& r, float dist, int depth, Colour<float>& pixel, Colour<float>& glow)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
@@ -977,7 +982,7 @@ static void trace_reflection(const Vec3& o, const Vec3& r, int depth, Colour<flo
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
-	shade(r, ii, MyFace, bestU, bestV, depth, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, pixel, glow);
 }
 
 void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
@@ -1049,7 +1054,7 @@ void trace(Vec3& o, Vec3& r_in, Colour<float>& pixel, Colour<float>& glow)
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
-	shade(r, ii, MyFace, bestU, bestV, g_reflect_depth, pixel, glow);
+	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, pixel, glow);
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1634,7 +1639,10 @@ void load_world(void)
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
 	for (auto& o : g_objects)
 		if (o.material.bump != 0 && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<long>(g_textures_cnt))
-			derive_normals(g_textures[o.SurfaceTexture]);
+		{
+			derive_normals(g_textures[o.SurfaceTexture], o.material.joints);
+			build_normal_mips(g_textures[o.SurfaceTexture]);
+		}
 	
 
 }

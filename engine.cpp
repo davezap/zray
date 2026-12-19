@@ -1033,20 +1033,25 @@ static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, floa
 	return std::min(sum, 1.0f);
 }
 
-Vec3 g_dyn_centre; float g_dyn_radius = 0, g_dyn_radius2 = -1;	// bounding sphere around every moving caster, per frame
+Vec3 g_dyn_centre; float g_dyn_radius = 0, g_dyn_radius2 = -1;	// a sphere round the spinning box, per frame; -1 = no box
 
-static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+// Does the line from the lamp to the point pass near the spinning box? Mostly not, and then its sides needn't be
+// tested. (The ball needs no such check: its own test starts with one.)
+static inline bool near_box(const Vec3& o, const Vec3& r, float r_len, float lamp)
 {
-	const LightLists& L = g_light_shadowers[li];
-	// Cheap reject: if the light-to-point segment misses the bounding sphere of all moving casters,
-	// none of them can block it. Most shadow rays end here after a few multiplies.
 	if (g_dyn_radius2 < 0) return false;
 	Vec3 oc = g_dyn_centre - o;
 	float t = oc.dot(r) / (r_len * r_len);
 	t = std::min(std::max(t, 0.0f), 1.0f);
 	Vec3 d = r * t - oc;
-	if (d.dot(d) > g_dyn_radius2) return false;
-	for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
+	const float reach = g_dyn_radius + lamp;
+	return d.dot(d) <= reach * reach;
+}
+
+static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+{
+	const LightLists& L = g_light_shadowers[li];
+	if (near_box(o, r, r_len, 0)) for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
 	for (auto* sp : L.dyn_spheres) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
 	return false;
 }
@@ -1056,15 +1061,8 @@ static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, fl
 static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
 {
 	const LightLists& L = g_light_shadowers[li];
-	if (g_dyn_radius2 < 0) return 1;
-	Vec3 oc = g_dyn_centre - o;
-	float t = oc.dot(r) / (r_len * r_len);
-	t = std::min(std::max(t, 0.0f), 1.0f);
-	Vec3 d = r * t - oc;
-	float reach = g_dyn_radius + L.lamp;
-	if (d.dot(d) > reach * reach) return 1;
 	float box = 0, vis = 1;
-	for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self) box += plane_cover(P, r, L.lamp);
+	if (near_box(o, r, r_len, L.lamp)) for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self) box += plane_cover(P, r, L.lamp);
 	if (box >= 1) return 0;
 	for (auto* sp : L.dyn_spheres) if (sp != self) vis *= 1 - sphere_cover(sp, o, r, r_len, L.lamp);
 	return vis * (1 - box);
@@ -2283,12 +2281,11 @@ void build_opt_lists()
 		g_mask_light_pos.assign(g_lights.size(), Vec3{ 1e30f, 1e30f, 1e30f });
 		g_mask_wait.assign(g_lights.size(), 0);
 	}
-	{	// bounding sphere of the moving casters (box corners, ball)
-		std::vector<Vec3> pts; std::vector<float> rad;
+	{	// a sphere round the spinning box
+		std::vector<Vec3> pts;
 		for (auto* o : g_objects_shadowers) {
-			if (!is_dynamic_object(o)) continue;
-			if (o->pType == 1) for (Vec3 c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) { pts.push_back(c); rad.push_back(0); }
-			else { pts.push_back(o->s); rad.push_back(std::sqrt(o->radius_squared)); }
+			if (o->pType != 1 || !is_dynamic_object(o)) continue;
+			for (Vec3 c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) pts.push_back(c);
 		}
 		g_dyn_radius2 = -1;
 		if (!pts.empty()) {
@@ -2296,7 +2293,7 @@ void build_opt_lists()
 			for (auto& q : pts) c = c + q;
 			c = c * (1.0f / pts.size());
 			float R = 0;
-			for (size_t k = 0; k < pts.size(); k++) { Vec3 d = pts[k] - c; R = std::max(R, std::sqrt(d.dot(d)) + rad[k]); }
+			for (size_t k = 0; k < pts.size(); k++) { Vec3 d = pts[k] - c; R = std::max(R, std::sqrt(d.dot(d))); }
 			R += 1.0f;	// margin for rounding
 			g_dyn_centre = c; g_dyn_radius = R; g_dyn_radius2 = R * R;
 		}

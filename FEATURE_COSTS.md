@@ -47,6 +47,8 @@ and [OPTIMIZATIONS.md](OPTIMIZATIONS.md):
 | Two wall mirrors | 27.1 | 29.0 |
 | Cheaper reflections (mirrored eye, cutoff, half detail) | 28.7 | 24.2 |
 | Soft shadows | 23.9 | 29.1 |
+| One program for any processor (lights 5 and 6) | 34.1 | 35.5 |
+| Pixel order and no spinning between frames | no measurable change | |
 
 To re-measure everything: close zray, then run `C:\Claude\zt\perf\feature-costs.sh <bench exe>` in Git Bash. It takes
 about 15 minutes.

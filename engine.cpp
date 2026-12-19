@@ -2240,6 +2240,36 @@ static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector
 		}
 	}
 }
+// A polished floor seen in a mirror: a reflection of a reflection. Traced at every second pixel each way, and the ones
+// between get the average if their neighbours are on the same floor and reflect the same thing (like blend_reflection).
+static void faint_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, int depth, float weight)
+{
+	seen.resize(hits.size());
+	const Vec3& n = w.face->nu;
+	const int H = static_cast<int>(hits.size()) / W;
+	auto exact = [&](int k) {
+		const EyeHit& e = hits[k]; FogPixel& p = seen[k];
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 };
+		p.hit = trace_reflection(e.p, e.r - n * (2 * e.r.dot(n)), nullptr, e.dist, depth, weight, p.pixel, p.glow);
+	};
+	for (int k = w.first; k >= 0; k = hits[k].next) if (!(k % W & 1) && !(k / W & 1)) exact(k);
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const int x = k % W, y = k / W, dx = x & 1, dy = y & 1;
+		if (!dx && !dy) continue;
+		const int c[4] = { k - dx - dy * W, k + dx - dy * W, k - dx + dy * W, k + dx + dy * W };
+		bool same = x + dx < W && y + dy < H;
+		for (int q = 0; q < 4 && same; q++) same = hits[c[q]].face == w.face && seen[c[q]].hit == seen[c[0]].hit;
+		if (!same) { exact(k); continue; }
+		FogPixel& p = seen[k];
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.hit = seen[c[0]].hit;
+		for (int q : c) {
+			const FogPixel& f = seen[q];
+			p.pixel.r += f.pixel.r * 0.25f; p.pixel.g += f.pixel.g * 0.25f; p.pixel.b += f.pixel.b * 0.25f;
+			p.glow.r += f.glow.r * 0.25f; p.glow.g += f.glow.g * 0.25f; p.glow.b += f.glow.b * 0.25f;
+		}
+		p.pixel.a = seen[c[0]].pixel.a;
+	}
+}
 // What the pixels of a mirror see in it, done as a picture of its own: find everything, light it wall by wall, then
 // fog it. Pixels that aren't in the mirror, or that see a ball or the sky in it, are left out of the last two.
 static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, const PlaneView& view, int depth, float weight)
@@ -2258,7 +2288,14 @@ static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std
 		if (far_[k].face) { p.hit = far_[k].face; p.r = far_[k].r; p.T = far_[k].R; }
 	}
 	sort_by_wall(far_, walls);
-	for (const TileWall& q : walls) light_wall(q, far_, seen, W, nullptr, depth, weight, nullptr);
+	static thread_local std::vector<FogPixel> again;
+	for (const TileWall& q : walls) {
+		const Material& m = q.face->material;
+		const bool faint = m.reflect > 0 && m.reflect < 0.5f && !g_option_reflect_full && depth > 0 && weight * m.reflect >= g_reflect_cutoff
+			&& g_option_lighting && q.face->casts_shadows && m.upright == 0;
+		if (faint) faint_layer(q, far_, again, W, depth - 1, weight * m.reflect);
+		light_wall(q, far_, seen, W, nullptr, depth, weight, faint ? &again : nullptr);
+	}
 	if (g_fog_sigma > 0) fog_layer(seen, hits, W, view);
 }
 #endif

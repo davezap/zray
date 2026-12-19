@@ -296,7 +296,11 @@ slower than for the earlier tables. Side by side, the room is about 2 ms slower 
 Loading takes about 0.14 s longer, to build the hill.
 
 **Not done:** the mist in the tunnel doesn't catch the sunlight coming in. Pillars, the stone front and the lawn get a hard-edged
-shadow from the hill. Inside, you can still walk through walls, as before.
+shadow from the hill. 
+**Fixed afterwards: walls you could walk through.** Nothing but the stone front used to stop you. Now every wall, box and ball does.
+Seen from above you're a circle 22 units in radius, pushed straight out of anything upright that you touch, so you slide
+along a wall you walk into at an angle. Moves are split into steps of at most 10 units, so you can't skip past a wall in
+one go. Checked with 20,000 random walks inside: nobody got out except through the tunnel mouth.
 
 > **Lesson:** look for the narrow place. Inside and outside only meet at one rectangle, so almost every question about light or
 > rays passing between them can be answered by looking at that rectangle.

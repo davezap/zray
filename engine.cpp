@@ -2593,14 +2593,68 @@ inline void transform_camera()
 struct CameraSpot { Vec3 s; float turn = 0, tilt = 0; };
 CameraSpot g_spot_in, g_spot_out;		// where key F1 goes
 
+// Keep `now` out of the walls, boxes and balls. Seen from above you're a circle, and anything upright between your
+// knees and the top of your head is in the way. You're pushed straight out of whatever you touch, so walking into a
+// wall at an angle slides you along it.
+static void keep_out_of_walls(Vec3& now)
+{
+	const float YOU = 22, head = now.y - 10, knees = now.y + 80;
+	for (int pass = 0; pass < 3; pass++) {		// more than once, for corners
+		bool touched = false;
+		for (const ZRay_Object& q : g_objects) {
+			if (q.pType == 3 || !q.casts_shadows || (q.material.glass > 0 && !g_option_glass)) continue;
+			float x, z, keep = YOU;		// the nearest point of it, seen from above
+			if (q.pType == 2) {
+				const float R = std::sqrt(q.radius_squared);
+				if (q.s.y - R > knees || q.s.y + R < head) continue;
+				x = q.s.x; z = q.s.z; keep += R;
+			}
+			else {
+				if (std::fabs(q.nu.y) > 0.5f || is_dynamic_object(&q)) continue;		// a floor or ceiling, or the spinning box
+				const float y0 = q.s.y + std::min(q.dA.y, 0.0f) + std::min(q.dB.y, 0.0f), y1 = q.s.y + std::max(q.dA.y, 0.0f) + std::max(q.dB.y, 0.0f);
+				if (y0 > knees || y1 < head) continue;
+				const Vec3& along = std::fabs(q.dA.y) < std::fabs(q.dB.y) ? q.dA : q.dB;
+				const float len2 = along.x * along.x + along.z * along.z, t = std::min(std::max(((now.x - q.s.x) * along.x + (now.z - q.s.z) * along.z) / len2, 0.0f), 1.0f);
+				x = q.s.x + along.x * t; z = q.s.z + along.z * t;
+			}
+			const float dx = now.x - x, dz = now.z - z, d = std::sqrt(dx * dx + dz * dz);
+			if (d >= keep || d < 1e-4f) continue;
+			now.x = x + dx * (keep / d); now.z = z + dz * (keep / d);
+			touched = true;
+		}
+		if (!touched) break;
+	}
+}
+
 // Outside, your feet stay on the ground, 100 below your eyes. The tunnel mouth is the only way in or out.
 static void walk_on_ground(const Vec3& was, Vec3& now)
 {
 	const Ground& G = g_ground;
 	const bool in = G.inside(was), doorway = now.x > G.mouth_x0 + 10 && now.x < G.mouth_x1 - 10;
 	if (in ? now.z > G.mouth_z : doorway && now.z > G.mouth_z && was.z <= G.mouth_z) { now.y = in ? was.y : 0; return; }
-	if (!in && now.z > G.mouth_z - 15 && was.z <= G.mouth_z && !doorway && G.y_at(now.x, G.mouth_z + 2) < G.level - 20) now.z = std::min(was.z, G.mouth_z - 15);	// the stone front
 	now.y = G.y_at(now.x, now.z) - 100;
+}
+
+// For the benchmark: walk about at random inside. Nobody should get out except through the tunnel mouth.
+void bench_hits(int walks)
+{
+	struct Room { float x0, x1, z0, z1; } rooms[5] = { { -400,400,-400,400 }, { -100,100,-1000,-400 }, { -400,600,-1200,-1000 }, { 400,600,-2800,-1200 }, { 400,600,-3400,-2800 } };
+	unsigned seed = 7; auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0f; };
+	int out = 0, mouth = 0;
+	for (int k = 0; k < walks; k++) {
+		const Room& R = rooms[k % 5];
+		Vec3 p = { R.x0 + 30 + rnd() * (R.x1 - R.x0 - 60), 0, R.z0 + 30 + rnd() * (R.z1 - R.z0 - 60) };
+		keep_out_of_walls(p);
+		for (int turn = 0; turn < 8; turn++) {
+			const float a = rnd() * 6.2831853f;
+			for (int n = 0; n < 150; n++) { const Vec3 was = p; p.x += 10 * std::sin(a); p.z += 10 * std::cos(a); keep_out_of_walls(p); if (g_ground.on) walk_on_ground(was, p); if (p.z < g_ground.mouth_z) break; }
+			if (p.z < g_ground.mouth_z) break;
+		}
+		bool in = false;
+		for (const Room& q : rooms) in |= p.x > q.x0 && p.x < q.x1 && p.z > q.z0 - 1 && p.z < q.z1 + 1;
+		if (p.z < g_ground.mouth_z) mouth++; else if (!in) { if (out++ < 5) printf("got out at %.0f %.0f %.0f\n", p.x, p.y, p.z); }
+	}
+	printf("walks: %d, left by the mouth: %d, through a wall: %d\n", walks, mouth, out);
 }
 
 void process_inputs(void)
@@ -2642,10 +2696,14 @@ void process_inputs(void)
 		float step = 200.0f * g_movement_multiplier * dt;	// world units
 		if (fwd != 0 && side != 0) step *= 0.7071f;			// no faster diagonally
 		float sn = static_cast<float>(MySin(g_camera_angle.y)), cs = static_cast<float>(MyCos(g_camera_angle.y));
-		const Vec3 was = g_camera_position;
-		g_camera_position.x += (fwd * sn + side * cs) * step;
-		g_camera_position.z += (fwd * cs - side * sn) * step;
-		if (g_ground.on) walk_on_ground(was, g_camera_position);
+		const int steps = static_cast<int>(step / 10) + 1;		// short ones, so you can't step right through a wall
+		for (int k = 0; k < steps; k++) {
+			const Vec3 was = g_camera_position;
+			g_camera_position.x += (fwd * sn + side * cs) * step / steps;
+			g_camera_position.z += (fwd * cs - side * sn) * step / steps;
+			keep_out_of_walls(g_camera_position);
+			if (g_ground.on) walk_on_ground(was, g_camera_position);
+		}
 	}
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;

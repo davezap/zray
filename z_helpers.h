@@ -164,6 +164,25 @@ inline void build_normal_mips(Texture& T)
 	}
 }
 
+inline void build_colour_mips(Texture& T)
+{
+	if (!T.colour_mips.empty() || !T.pixels_colour) return;
+	int W = T.bmWidth, H = T.bmHeight;
+	T.colour_mips.push_back({ W, H, std::vector<Colour<BYTE>>(T.pixels_colour, T.pixels_colour + static_cast<size_t>(W) * H) });
+	while (W > 1 && H > 1) {
+		Texture::ColourMip N{ W / 2, H / 2, {} };
+		const Texture::ColourMip& P = T.colour_mips.back();
+		N.c.resize(static_cast<size_t>(N.W) * N.H);
+		for (int y = 0; y < N.H; y++) for (int x = 0; x < N.W; x++) {
+			const Colour<BYTE>* p = &P.c[static_cast<size_t>(2 * y) * P.W + 2 * x], * q = p + P.W;
+			auto avg = [](int a, int b, int c, int d) { return static_cast<BYTE>((a + b + c + d + 2) / 4); };
+			N.c[static_cast<size_t>(y) * N.W + x] = { 255, avg(p[0].b, p[1].b, q[0].b, q[1].b), avg(p[0].g, p[1].g, q[0].g, q[1].g), avg(p[0].r, p[1].r, q[0].r, q[1].r) };
+		}
+		W = N.W; H = N.H;
+		T.colour_mips.push_back(std::move(N));
+	}
+}
+
 inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 {
 	std::string file = ASSETS_PATH;

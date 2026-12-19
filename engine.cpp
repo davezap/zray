@@ -157,10 +157,12 @@ int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections 
 
 // Demo specific variables..///////
  
+std::string g_world_file = "world.json";	// or the one named on the command line; key F1 swaps indoors and outdoors
 z_size_t g_sky_texture_idx;		// Skybox texture, if any.
 extern bool g_use_simd;
 Vec3 box_angle = { 0,0,0 };
-z_size_t g_box_idx = 0;		// spinning cube!! 
+const z_size_t NONE = static_cast<z_size_t>(-1);
+z_size_t g_box_idx = NONE;		// spinning cube!! 
 z_size_t g_box_texture = -1;
 z_size_t g_panda_ball_idx = -1;
 
@@ -189,8 +191,6 @@ bool init_world()
 #endif
 
 	g_sky_texture_idx = 0;
-
-	g_camera_position.x = 0; g_camera_position.y = 0; g_camera_position.z = -300;
 
 
 	g_eye = -600;//TMS = -300;
@@ -257,8 +257,8 @@ void main_loop(ScreenPixel* src_pixels)
 	Matrix44 mtrx;
 	mtrx.rotate(box_angle);
 
-	rebuild_box(g_box_idx, { -25, -25, -25 }, { 50, 50, 50 });
-	for (a = g_box_idx; a < g_box_idx + 6; a++)
+	if (g_box_idx != NONE) rebuild_box(g_box_idx, { -25, -25, -25 }, { 50, 50, 50 });
+	if (g_box_idx != NONE) for (a = g_box_idx; a < g_box_idx + 6; a++)
 	{
 		mtrx.transform(g_objects[a].s);
 		mtrx.transform(g_objects[a].dA);
@@ -329,6 +329,92 @@ void main_loop(ScreenPixel* src_pixels)
 
 
 
+// ---- Sky ------------------------------------------------------------------------------------------
+// The sky is blue because air scatters blue light more than red. Looking straight up you see through little
+// air; near the horizon you look through a lot, so every colour has been scattered and it goes pale. At sunset
+// the sunlight itself has crossed a lot of air, and has lost its blue on the way. Mist scatters all colours
+// alike, mostly straight ahead, which makes the glow round the sun.
+// That's two terms, air and mist. How strong each is depends only on how high you look, so it's worked out
+// once for 257 heights whenever the sun moves. How they spread depends only on the angle to the sun.
+bool g_sky_on = false;
+const float SKY_ALPHA = 0.001f;		// marks a sky pixel: it counts towards the exposure, but clips to white, not pink
+float g_sky_time = 12;					// hour of the day: the sun is up from 6 to 18
+float g_sky_mist = 0.03f;
+Colour<float> g_sky_ground = { 0,0.2f,0.25f,0.25f };	// what's below the horizon where there's nothing else
+Vec3 g_sun = { 0,-1,0 };				// towards the sun
+Colour<float> g_sun_light = { 0,0,0,0 };
+static float g_sky_air[257][3], g_sky_glow[257][3];	// r, g, b by height: index = 256 * sqrt(height)
+static float g_sky_up = 0;				// how strong the sun is, 0 at night
+const float SUN_FAR = 100000;			// the sun is a lamp this far off, so everything that works for lamps works for it
+
+static inline Colour<float> sky_colour(const Vec3& d)
+{
+	const float h = std::sqrt(std::max(-d.y, 0.0f)) * 256;
+	const int i = std::min(static_cast<int>(h), 255); const float f = std::min(h - i, 1.0f);
+	const float mu = d.dot(g_sun), air = 0.75f * (1 + mu * mu), q = 1.5776f - 1.52f * mu, glow = 0.4224f / (q * std::sqrt(q));	// q: the mist sends light ahead, g = 0.76
+	float c[3];
+	for (int k = 0; k < 3; k++) {
+		const float x = (g_sky_air[i][k] + (g_sky_air[i + 1][k] - g_sky_air[i][k]) * f) * air + (g_sky_glow[i][k] + (g_sky_glow[i + 1][k] - g_sky_glow[i][k]) * f) * glow;
+		c[k] = x / (1 + x);		// ease off as it gets bright, as film does
+	}
+	return { 0, c[2], c[1], c[0] };		// a, b, g, r
+}
+
+// What a ray that hits nothing sees. The sun itself goes in `glow`, so it doesn't darken everything else.
+static inline void add_sky(const Vec3& d, Colour<float>& pixel, Colour<float>& glow)
+{
+	Colour<float> c = sky_colour(d);
+	if (d.y > 0) {
+		const float k = std::min(d.y * 8, 1.0f);
+		c.r += (g_sky_ground.r * (g_sun_light.r + c.r) * 0.6f - c.r) * k; c.g += (g_sky_ground.g * (g_sun_light.g + c.g) * 0.6f - c.g) * k; c.b += (g_sky_ground.b * (g_sun_light.b + c.b) * 0.6f - c.b) * k;
+	}
+	else {
+		const float s = (d.dot(g_sun) - 0.99985f) * (1 / 0.00006f);		// about twice its real size, with a soft edge
+		if (s > 0) { const float k = std::min(s, 1.0f) * 8; glow.r += g_sun_light.r * k; glow.g += g_sun_light.g * k; glow.b += g_sun_light.b * k; }
+	}
+	pixel.r += c.r; pixel.g += c.g; pixel.b += c.b;
+}
+
+// Put the sun where it is at g_sky_time, and work out everything that follows from it.
+extern Colour<float> g_ambient_above, g_ambient_below;
+static void set_sun()
+{
+	const float a = (g_sky_time - 6) / 12 * 3.14159265f, tilt = 0.6f;		// rises in +x, sets in -x, leans to -z at noon
+	g_sun = Vec3{ std::cos(a), -std::sin(a) * std::cos(tilt), -std::sin(a) * std::sin(tilt) }.unitary();
+	const float high = -g_sun.y, air[3] = { 0.06f, 0.14f, 0.33f }, way[3] = { 0.05f, 0.19f, 0.40f };	// scattered by air; lost from sunlight on its way here
+	auto ramp = [](float x) { x = std::min(std::max(x, 0.0f), 1.0f); return x * x * (3 - 2 * x); };
+	g_sky_up = 0.06f + 0.94f * ramp((high + 0.25f) / 0.35f);
+	const float to_sun = 1 / (std::max(high, 0.0f) + 0.08f);
+	for (int i = 0; i <= 256; i++) {
+		const float h = (i / 256.0f) * (i / 256.0f), thick = 1 / (h + 0.12f);
+		for (int k = 0; k < 3; k++) {
+			const float loss = air[k] + g_sky_mist, caught = g_sky_up * 3 * (1 - std::exp(-loss * thick)) / loss * std::exp(-way[k] * to_sun * (0.12f + 0.9f * std::exp(-h * 5)));
+			g_sky_air[i][k] = air[k] * caught; g_sky_glow[i][k] = g_sky_mist * caught;
+		}
+	}
+	const float shine = 1.15f * ramp(high / 0.06f);
+	g_sun_light = { 0, shine * std::exp(-0.5f * way[2] * to_sun), shine * std::exp(-0.5f * way[1] * to_sun), shine * std::exp(-0.5f * way[0] * to_sun) };
+	for (auto& L : g_lights) if (L.Type == 3) { L.s = g_sun * SUN_FAR; L.colour = g_sun_light; }
+
+	// The soft light from all round is the sky's own colour from above, and lit ground from below.
+	Colour<float> sum = { 0,0,0,0 }; float total = 0;
+	for (int j = 0; j < 8; j++) for (int i = 0; i < 16; i++) {
+		const float y = (j + 0.5f) / 8, q = std::sqrt(1 - y * y), t = i * 0.3926991f;
+		const Colour<float> c = sky_colour({ q * std::cos(t), -y, q * std::sin(t) });
+		sum.r += c.r * y; sum.g += c.g * y; sum.b += c.b * y; total += y;
+	}
+	const float k = 0.55f / total, b = 0.35f;
+	g_ambient_above = { 0, sum.b * k, sum.g * k, sum.r * k };
+	g_ambient_below = { 0, g_sky_ground.b * b * (g_sun_light.b * high + g_ambient_above.b), g_sky_ground.g * b * (g_sun_light.g * high + g_ambient_above.g), g_sky_ground.r * b * (g_sun_light.r * high + g_ambient_above.r) };
+}
+// For the benchmark.
+void bench_time(float t) { g_sky_time = t; set_sun(); }
+void bench_key(SDL_Scancode k, bool down) { if (down) handle_key_event_down(k); else handle_key_event_up(k); }
+// Rounding leaves hairline cracks where two walls meet. In a closed room the sky would shine through them, so
+// there a ray that hits nothing gets two more tries, a hair to each side.
+static inline Vec3 nudged(const Vec3& r, int tries) { const float k = tries ? -3e-4f : 1e-4f; return Vec3{ r.x + 1.3f * k, r.y + 0.9f * k, r.z - 1.1f * k }.unitary(); }
+static bool has_sun() { for (auto& L : g_lights) if (L.Type == 3) return true; return false; }
+
 struct ReflNode {
 	unsigned tile = 0;					// which tile this was traced for (see ReflGrid::tile)
 	const ZRay_Object* mirror = nullptr;
@@ -347,7 +433,7 @@ struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in f
 struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; };
 static void fog_tile(std::vector<FogPixel>& px, int W, int H);
 static void fog_start_tile(int x0, int y0, int size);
-static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr);
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0);
 extern float g_fog_sigma;
 
 void render_thread(BYTE thread_num, uint32_t start_gen)
@@ -384,12 +470,12 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow) {
 			// The trace function sets alpha (not really used for transparency) 
 			// to indicate if the pixel contributes to our overall scene luminance.
-			if(pixel.a == 0)
+			if(pixel.a < 0.01f)
 			{
 				pixel *= exposure;
 				l = pixel.luminance();
 				if(l > luminance_max) luminance_max = l;
-				pixel.limit_rgba();
+				if (pixel.a == 0) pixel.limit_rgba();
 			}
 			// Highlights clip to white (limit_rgba() above turns anything too bright pink).
 			pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
@@ -698,6 +784,7 @@ static inline bool shadow_sphere_hit(const ZRay_Object* MyObb, const Vec3& o, co
 	if (b < 0) return false;
 	float c = Lv.dot(Lv) - MyObb->radius_squared;
 	float disc = b * b - c;
+	if (r_len > 10000) { Vec3 d = Lv - dir * b; disc = MyObb->radius_squared - d.dot(d); }	// the sun: those squares are too big to subtract
 	if (disc < 0) return false;
 	float sq = std::sqrt(disc);
 	float t0 = b - sq; if (t0 < 0) t0 = b + sq;
@@ -770,6 +857,8 @@ struct ShadowMask {
 	std::vector<uint64_t> edge;		// 1 bit per cell: some neighbouring cell disagrees, so trace exactly here
 };
 std::vector<std::unique_ptr<ShadowMask>> g_masks;	// [light index * object count + object index]
+const float BIG_PLANE = 4000;						// planes this long get no masks and no corner shading grid
+std::vector<int> g_mask_wait;						// per light: frames until it has been still long enough to be worth a mask
 std::vector<Vec3> g_mask_light_pos;					// per light: position its masks were baked for
 int g_mask_soft = -1;								// and the softness
 std::atomic<long long> gatm_bake_us(0), gatm_bake_cells(0);
@@ -777,6 +866,7 @@ std::atomic<long long> gatm_bake_us(0), gatm_bake_cells(0);
 static inline bool is_dynamic_object(const ZRay_Object* o)
 {
 	int id = obj_id(o);
+	if (g_box_idx == NONE) return id == static_cast<int>(g_panda_ball_idx) && g_panda_ball_idx != NONE;
 	return (id >= static_cast<int>(g_box_idx) && id < static_cast<int>(g_box_idx) + 6) || id == static_cast<int>(g_panda_ball_idx);
 }
 
@@ -1047,7 +1137,7 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 #ifdef ZRAY_SOFT_REFERENCE
 	if (soft && g_soft_samples) return reference_visible(MyLS, g_light_shadowers[li].lamp, r, len, MyFace);
 #endif
-	if (g_option_shadow_cache && Lidx != 0 && MyFace->pType == 1 && !is_dynamic_object(MyFace)) {
+	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && MyFace->pType == 1 && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace)) {
 		ShadowMask& M = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(MyFace)];
 		int st = M.state.load(std::memory_order_acquire);
 		if (st == 0) {
@@ -1148,6 +1238,7 @@ static void bake_ao()
 	struct Job { const ZRay_Object* w; int row; };
 	std::vector<Job> jobs;
 	for (auto* w : walls) {
+		if (w->dA_len > BIG_PLANE || w->dB_len > BIG_PLANE) continue;
 		AoGrid& G = g_ao[obj_id(w)];
 		G.W = std::max(2, static_cast<int>(std::ceil(w->dA_len / AO_CELL))); G.H = std::max(2, static_cast<int>(std::ceil(w->dB_len / AO_CELL)));
 		G.open.assign(static_cast<size_t>(G.W) * G.H, 255);
@@ -1210,8 +1301,9 @@ AoMover g_ao_ball, g_ao_box;
 
 static void find_ao_movers()
 {
+	g_ao_ball.R2 = g_ao_box.R2 = 0;
 	if (g_panda_ball_idx < g_objects.size()) { g_ao_ball.c = g_objects[g_panda_ball_idx].s; g_ao_ball.R2 = g_objects[g_panda_ball_idx].radius_squared; }
-	if (g_box_idx + 6 <= g_objects.size() && is_dynamic_object(&g_objects[g_box_idx])) {
+	if (g_box_idx != NONE && g_box_idx + 6 <= g_objects.size() && is_dynamic_object(&g_objects[g_box_idx])) {
 		Vec3 c = { 0,0,0 };
 		for (z_size_t k = g_box_idx; k < g_box_idx + 6; k++) { const ZRay_Object& f = g_objects[k]; c = c + f.s + f.dA * 0.5f + f.dB * 0.5f; }
 		float R = g_objects[g_box_idx].dA_len * 0.69f;	// a ball that looks the same size as the cube, on average
@@ -1250,6 +1342,7 @@ static inline float openness(const ZRay_Object* face, const Vec3& p, const Vec3&
 		float open = ((a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (b[0] * (1 - fx) + b[1] * fx) * fy) * (1.0f / 255);
 		return open * (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));
 	}
+	if (!is_dynamic_object(face)) return (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));	// no grid: a huge plane, or a ball
 	// A moving thing: the big planes near it, and the other moving thing.
 	const bool ball = face->pType == 2;
 	float open = 1 - ball_blocks(ball ? g_ao_box : g_ao_ball, p, out);
@@ -1271,7 +1364,7 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow);
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries = 0);
 
 // ---- Half-detail reflections ----
 // A faint reflection (a polished floor, not a mirror) doesn't need a ray for every pixel. It's traced at
@@ -1294,6 +1387,7 @@ float g_fog_density = 0;				// from world.json: share of the light lost per unit
 float g_fog_light = 1;					// how brightly the mist shows up the lamps
 float g_fog_reach = 120;				// how far from a lamp its light is half as strong in the air
 Colour<float> g_fog_colour = { 0,1,1,1 };
+bool g_fog_sun = false;					// the sun is shining on it
 struct FogLight {
 	int n = 0, padded = 0;
 	std::vector<float> x[5], y[5], z[5], eye[5];	// inside the shadow: dot(side, point - lamp) >= near, for all five sides
@@ -1310,6 +1404,8 @@ static void build_fog()
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
+	g_fog_sun = false;
+	for (auto* L : g_lights_active) g_fog_sun |= L->Type == 3 && g_sky_on;
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		FogLight& F = g_fog_lights[i]; const Light& L = *g_lights_active[i];
 		// Biggest first. Walls are ruled out by their first side alone, but only if the whole group of 8 is.
@@ -1336,7 +1432,7 @@ static void build_fog()
 	}
 }
 
-const float FOG_FAR = 5000;
+const float FOG_FAR = 40000;
 struct FogSpan { float a, b; };
 
 // Where a ray is inside a cone with its tip at the lamp. q = from the lamp to the start of the ray.
@@ -1408,7 +1504,7 @@ static inline float quick_angle(float y, float x)
 static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& o, const Vec3& r, float T, bool from_eye)
 {
 	T = std::min(T, FOG_FAR);
-	float R = 0, G = 0, B = 0;
+	float R = 0, G = 0, B = 0, sunlit = 0;	// sunlit: how much of the ray the sun reaches
 #ifdef ZRAY_FOG_REFERENCE
 	// The slow way, to check the formulas against: many small steps, asking at each if the lamp can be seen.
 	for (size_t li = 0; li < lights.size(); li++) {
@@ -1427,19 +1523,23 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 				for (const ShadowPlane& P : g_light_shadowers[li].planes) if ((hit = shadow_plane_hit(P, q))) break;
 				if (!hit) for (auto* b : g_light_shadowers[li].spheres) if ((hit = shadow_sphere_hit(b, L.s, q, len))) break;
 			}
-			if (!hit) sum += F * g_fog_reach * g_fog_reach / (len * len + g_fog_reach * g_fog_reach);
+			if (!hit && L.Type == 3) sum += 1;
+			else if (!hit) sum += F * g_fog_reach * g_fog_reach / (len * len + g_fog_reach * g_fog_reach);
 		}
 		const float k = static_cast<float>(sum * T / STEPS);
+		if (L.Type == 3) { sunlit += k; continue; }
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
 	}
-	return { 0, B, G, R };
+	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_fog_sigma * T)) / T;
+	return { sunlit, B, G, R };
 #endif
 	for (size_t li = 0; li < lights.size(); li++) {
 		const FogLight& F = lights[li]; const Light& L = *g_lights_active[li];
 		const Vec3 q = o - L.s;
 		// The light caught between a and b is an angle: the one that stretch covers, seen from H to the side.
 		const float tp = -q.dot(r), H2 = std::max(q.dot(q) - tp * tp, 0.0f) + g_fog_reach * g_fog_reach, H = std::sqrt(H2);
-		auto caught = [&](float a, float b) { return quick_angle(H * (b - a), H2 + (a - tp) * (b - tp)); };
+		const bool sun = L.Type == 3;		// its light is as strong everywhere, so what's caught is just the length
+		auto caught = [&](float a, float b) { return sun ? b - a : quick_angle(H * (b - a), H2 + (a - tp) * (b - tp)); };
 
 		FogSpan cone[4] = { { 0, T } }; int cones = 1;
 		if (F.cones) {
@@ -1457,6 +1557,17 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 		for (const auto& b : F.balls) {
 			if (n >= 96) break;
 			// Behind the ball is a cone that just touches it, from where it touches onwards, plus the ball itself.
+			if (sun) {	// so far off that the cone is a tube
+				const Vec3 axis = g_sun * -1, c = b.c - q;		// c = from the start of the ray to the ball
+				const float ra = r.dot(axis), ca = c.dot(axis), A = 1 - ra * ra;
+				const Vec3 u = r - axis * ra, w = c - axis * ca;
+				const float m = u.dot(w), disc = m * m - A * (w.dot(w) - b.R2);
+				if (disc <= 0 || A < 1e-9f) continue;
+				const float sq = std::sqrt(disc); float lo = std::max((m - sq) / A, 0.0f), hi = std::min((m + sq) / A, T);
+				if (ra > 0) lo = std::max(lo, ca / ra); else if (ra < 0) hi = std::min(hi, ca / ra);	// only behind its middle
+				if (lo + 0.01f < hi) s[n++] = { lo, hi };
+				continue;
+			}
 			const float D = std::sqrt(b.D2); const Vec3 axis = b.c * (1 / D);
 			float lo = 0, hi = T, a = 1e30f, z = -1e30f;
 			if (cone_span(q, r, axis, 1 - b.R2 / b.D2, lo, hi)) {
@@ -1478,19 +1589,31 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 			sum += caught(cone[c].a, cone[c].b);
 			for (int i = 0; i < m; i++) { float a = std::max(s[i].a, cone[c].a), b = std::min(s[i].b, cone[c].b); if (a < b) sum -= caught(a, b); }
 		}
+		if (sun) { sunlit += std::max(sum, 0.0f); continue; }
 		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H;
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
 	}
-	return { 0, B, G, R };
+	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_fog_sigma * T)) / T;
+	return { sunlit, B, G, R };
 }
 
 // Put that fog in front of what a ray hit, T away.
-static inline void put_fog(const Colour<float>& caught, float T, Colour<float>& pixel, Colour<float>& glow)
+static inline void put_fog(const Colour<float>& caught, const Vec3& r, float T, Colour<float>& pixel, Colour<float>& glow)
 {
+	if (g_sky_on && T >= 1e6f) return;		// the sky's colour already has its own haze in it
 	T = std::min(T, FOG_FAR);
 	if (T <= 0) return;
 	const float clear = std::exp(-g_fog_sigma * T), fade = (1 - clear) / (g_fog_sigma * T);	// what gets through from the far end, and on average
 	const float R = caught.r, G = caught.g, B = caught.b;
+	if (g_fog_sun) {	// outdoors things fade into the colour of the sky behind them, less where the sun can't get in
+		const Colour<float> h = sky_colour(Vec3{ r.x, 0, r.z }.unitary());
+		const float in = g_fog_light * g_fog_sigma * fade;
+		pixel.r *= clear; pixel.g *= clear; pixel.b *= clear;
+		glow.r = glow.r * clear + h.r * (0.4f * (1 - clear) + caught.a) + g_fog_colour.r * R * in;
+		glow.g = glow.g * clear + h.g * (0.4f * (1 - clear) + caught.a) + g_fog_colour.g * G * in;
+		glow.b = glow.b * clear + h.b * (0.4f * (1 - clear) + caught.a) + g_fog_colour.b * B * in;
+		return;
+	}
 	const float in = g_fog_light * g_fog_sigma * fade, all = g_option_ambient ? 0.25f * (1 - clear) : 0;		// `all`: the ambient light it catches
 	pixel.r *= clear; pixel.g *= clear; pixel.b *= clear;
 	glow.r = glow.r * clear + g_fog_colour.r * (R * in + all * (g_ambient_above.r + g_ambient_below.r));
@@ -1500,7 +1623,7 @@ static inline void put_fog(const Colour<float>& caught, float T, Colour<float>& 
 
 static inline void add_fog(const Vec3& o, const Vec3& r, float T, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
 {
-	put_fog(fog_light(g_fog_lights, o, r, T, from_eye), T, pixel, glow);
+	put_fog(fog_light(g_fog_lights, o, r, T, from_eye), r, T, pixel, glow);
 }
 
 // Most shadows are nowhere near a given tile of the screen, and one look at its corners rules them out. The same
@@ -1563,7 +1686,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	auto is_node = [](int x, int size) { return (x & 1) == 0 || x == size - 1; };
 #ifdef ZRAY_FOG_REFERENCE
 	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
-	for (auto& p : px) put_fog(p.caught, p.T, p.pixel, p.glow);
+	for (auto& p : px) put_fog(p.caught, p.r, p.T, p.pixel, p.glow);
 	return;
 #endif
 	for (int y = 0; y < H; y++) if (is_node(y, H)) for (int x = 0; x < W; x++) if (is_node(x, W)) exact(x, y);
@@ -1573,9 +1696,9 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 		FogPixel& p = px[y * W + x];
 		const FogPixel* n[4] = { &px[(y - dy) * W + x - dx], &px[(y - dy) * W + x + dx], &px[(y + dy) * W + x - dx], &px[(y + dy) * W + x + dx] };
 		if (n[0]->hit != p.hit || n[1]->hit != p.hit || n[2]->hit != p.hit || n[3]->hit != p.hit) { exact(x, y); continue; }
-		p.caught = { 0, (n[0]->caught.b + n[1]->caught.b + n[2]->caught.b + n[3]->caught.b) * 0.25f, (n[0]->caught.g + n[1]->caught.g + n[2]->caught.g + n[3]->caught.g) * 0.25f, (n[0]->caught.r + n[1]->caught.r + n[2]->caught.r + n[3]->caught.r) * 0.25f };	// a, b, g, r
+		p.caught = { (n[0]->caught.a + n[1]->caught.a + n[2]->caught.a + n[3]->caught.a) * 0.25f, (n[0]->caught.b + n[1]->caught.b + n[2]->caught.b + n[3]->caught.b) * 0.25f, (n[0]->caught.g + n[1]->caught.g + n[2]->caught.g + n[3]->caught.g) * 0.25f, (n[0]->caught.r + n[1]->caught.r + n[2]->caught.r + n[3]->caught.r) * 0.25f };	// a, b, g, r
 	}
-	for (auto& p : px) put_fog(p.caught, p.T, p.pixel, p.glow);
+	for (auto& p : px) put_fog(p.caught, p.r, p.T, p.pixel, p.glow);
 }
 
 static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)
@@ -1750,7 +1873,16 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
 		Texture& T = g_textures[MyFace->SurfaceTexture];
-		Colour<BYTE> pXColor = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+		Colour<float> pXColor;
+		if (mat.blend && !T.colour_mips.empty()) {
+			const Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
+			const float slant = std::max(std::fabs(r.dot(n)), 0.0005f);
+			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW, bestV * MyFace->SurfaceMultH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
+		}
+		else {
+			const Colour<BYTE> c = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
+		}
 		const float k = 1.0f / 255;
 		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
 		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
@@ -1870,7 +2002,7 @@ ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float
 //
 // `view` is set for the first bounce of a camera ray off a plane: then the planes come from the mirrored eye.
 // Returns what it hit (null = sky).
-static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
@@ -1912,6 +2044,8 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 
 	if (!MyFace) {	// sky, as in trace()
+		if (g_sky_on && !has_sun() && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1);
+		if (g_sky_on) { add_sky(r, pixel, glow); pixel.a = SKY_ALPHA; return nullptr; }
 		pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f;
 		if (g_fog_sigma > 0) add_fog(o, r, R, false, pixel, glow);
 		return nullptr;
@@ -1920,7 +2054,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, nullptr, pixel, glow);
-	if (g_fog_sigma > 0) put_fog(fog_light(view ? fog_near(view, FOG_FAR) : g_fog_lights, o, r, R, false), R, pixel, glow);	// both start at 0 in every caller
+	if (g_fog_sigma > 0) put_fog(fog_light(view ? fog_near(view, FOG_FAR) : g_fog_lights, o, r, R, false), r, R, pixel, glow);	// both start at 0 in every caller
 	return MyFace;
 }
 
@@ -1934,7 +2068,7 @@ void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<fl
 }
 
 // Returns how far away the thing it hit is.
-static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit)
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit, int tries)
 {
 	Vec3 r = r_in;
 	float R = 10000000;
@@ -1959,6 +2093,8 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
+		if (g_sky_on && !has_sun() && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1); }
+		if (g_sky_on) { add_sky(r, pixel, glow); pixel.a += SKY_ALPHA; return R; }
 		pixel.g += r.z * 0.5f; pixel.r += r.x * 0.5f; pixel.b += r.y * 0.5f;
 		return R;
 	}
@@ -2029,6 +2165,7 @@ void build_opt_lists()
 		g_masks.clear();
 		for (size_t k = 0; k < g_lights.size() * g_objects.size(); k++) g_masks.push_back(std::make_unique<ShadowMask>());
 		g_mask_light_pos.assign(g_lights.size(), Vec3{ 1e30f, 1e30f, 1e30f });
+		g_mask_wait.assign(g_lights.size(), 0);
 	}
 	{	// bounding sphere of the moving casters (box corners, ball)
 		std::vector<Vec3> pts; std::vector<float> rad;
@@ -2050,11 +2187,13 @@ void build_opt_lists()
 	}
 	for (size_t l = 0; l < g_lights.size(); l++) {
 		const Vec3& p = g_lights[l].s, & q = g_mask_light_pos[l];
+		if (g_mask_wait[l] > 0) g_mask_wait[l]--;
 		if (p.x == q.x && p.y == q.y && p.z == q.z && g_mask_soft == g_soft_shadows) continue;
 		for (size_t k = 0; k < g_objects.size(); k++) {
 			ShadowMask& M = *g_masks[l * g_objects.size() + k];
 			M.state.store(0); M.lit.clear(); M.lit.shrink_to_fit(); M.edge.clear(); M.edge.shrink_to_fit();
 		}
+		if (q.x < 1e29f) g_mask_wait[l] = 10;
 		g_mask_light_pos[l] = p;
 	}
 
@@ -2180,6 +2319,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num("0-9", "Lights", ""),		// drawn below
+		num("Q / W", "Time of day", g_sky_on ? std::format("{:02}:{:02}", static_cast<int>(g_sky_time), static_cast<int>(g_sky_time * 60) % 60) : "no sky", g_sky_on),
 		{ "", "MATERIALS" },
 		flag("T", "Textures", g_option_textures),
 		flag("G", "Shiny highlights", g_option_specular),
@@ -2194,6 +2334,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("C", "Shadow cache", g_option_shadow_cache),
 		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
 		{ "", "CAMERA" },
+		num("F1", "Indoors / outdoors", g_world_file),
 		num("Arrows", "Move", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
 		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
@@ -2385,19 +2526,15 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_X) && g_screen_divisor < 11) g_screen_divisor++;
 	if (key_get_clear(SDL_SCANCODE_N) && g_threads_requested > 1) g_threads_requested -= 1;
 	if (key_get_clear(SDL_SCANCODE_M) && g_threads_requested < MAX_THREADS) g_threads_requested += 1;
-	if (key_get_clear(SDL_SCANCODE_1)) g_lights[0].Enabled = !g_lights[0].Enabled;
-	if (key_get_clear(SDL_SCANCODE_2)) g_lights[1].Enabled = !g_lights[1].Enabled;
-	if (key_get_clear(SDL_SCANCODE_3)) g_lights[2].Enabled = !g_lights[2].Enabled;
-	if (key_get_clear(SDL_SCANCODE_4)) g_lights[3].Enabled = !g_lights[3].Enabled;
-	if (key_get_clear(SDL_SCANCODE_5)) g_lights[4].Enabled = !g_lights[4].Enabled;
-	if (key_get_clear(SDL_SCANCODE_6)) g_lights[5].Enabled = !g_lights[5].Enabled;
-	if (key_get_clear(SDL_SCANCODE_7)) g_lights[6].Enabled = !g_lights[6].Enabled;
-	if (key_get_clear(SDL_SCANCODE_8)) g_lights[7].Enabled = !g_lights[7].Enabled;
-	if (key_get_clear(SDL_SCANCODE_9)) g_lights[8].Enabled = !g_lights[8].Enabled;
-	if (key_get_clear(SDL_SCANCODE_0)) g_lights[9].Enabled = !g_lights[9].Enabled;
+	const SDL_Scancode number[10] = { SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6, SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9, SDL_SCANCODE_0 };
+	for (size_t k = 0; k < 10; k++) if (key_get_clear(number[k]) && k < g_lights.size()) g_lights[k].Enabled = !g_lights[k].Enabled;
 
-	if (key_get(SDL_SCANCODE_Q)) lv.x -= 1;
-	if (key_get(SDL_SCANCODE_W)) lv.x += 1;
+	// Time of day: hold to move the sun.
+	const float hours = (key_get(SDL_SCANCODE_W) ? dt : 0) - (key_get(SDL_SCANCODE_Q) ? dt : 0);
+	if (g_sky_on && hours != 0) { g_sky_time = std::min(std::max(g_sky_time + hours, 5.0f), 19.0f); const Colour<float> above = g_ambient_above, below = g_ambient_below; set_sun(); if (!has_sun()) { g_ambient_above = above; g_ambient_below = below; } }
+
+	// The next world: indoors or outdoors.
+	if (key_get_clear(SDL_SCANCODE_F1)) { g_world_file = g_world_file == "world.json" ? "outdoor.json" : "world.json"; load_world(); }
 
 	if (key_get_clear(SDL_SCANCODE_R)) g_render_timer_lowest = 10000;
 
@@ -2488,16 +2625,25 @@ inline void rebuild_box(z_size_t mesh_idx, Vec3 s, Vec3 e)
 }
 
 
+std::map<std::string, Texture> g_texture_cache;		// so changing worlds doesn't load them again
 void load_world(void)
 {
 	z_size_t a = 0;
 	g_lights_cnt = 0;
-	std::string file = "world.json";
-
-	std::ifstream t("world.json");
+	std::ifstream t(g_world_file);
+	if (!t) { SDL_Log("can't open %s", g_world_file.c_str()); if (!g_objects.empty()) return; }
 	std::string str((std::istreambuf_iterator<char>(t)),
 		std::istreambuf_iterator<char>());
 	json::JSON world = json::JSON::Load(str);
+
+	g_masks.clear(); g_mask_light_pos.clear();
+	g_box_idx = g_panda_ball_idx = NONE;
+	g_camera_position = { 0, 0, -300 }; g_camera_angle.x = g_camera_angle.y = 0;
+	if (world.hasKey("camera")) {
+		json::JSON& c = world["camera"];
+		g_camera_position.fromJSON(c["s"]);
+		g_camera_angle.y = static_cast<float>(c["turn"].ToFloat()); g_camera_angle.x = static_cast<float>(c["tilt"].ToFloat());
+	}
 
 	g_objects.clear();
 	g_objects_cnt = 0;
@@ -2511,6 +2657,11 @@ void load_world(void)
 		
 		light.Type = j["type"].ToInt();
 		light.Enabled = j["enabled"].ToBool();
+		if (light.Type == 3) {	// the sun: set_sun() fills in where it is and its colour
+			light.size = SUN_FAR * (j.hasKey("size") ? static_cast<float>(j["size"].ToFloat()) : 0.5f) * 0.5f * 0.0174533f;	// size = degrees across
+			g_lights.push_back(light); g_lights_cnt++;
+			continue;
+		}
 		light.s.fromJSON(j["s"]);
 		light.colour.fromJSON(j["colour"]);
 		if (light.Type == 2) {
@@ -2630,7 +2781,9 @@ void load_world(void)
 	g_textures_cnt = 0;
 	for (auto& j : world.at("textures").ArrayRange())
 	{
-		if (!load_texture(g_textures[g_textures_cnt], j.ToString()))
+		const auto known = g_texture_cache.find(j.ToString());
+		if (known != g_texture_cache.end()) g_textures[g_textures_cnt++] = known->second;
+		else if (!load_texture(g_textures[g_textures_cnt] = Texture(), j.ToString()))
 		{
 			if (g_textures_cnt == g_box_texture) {
 				g_box_texture = -1;
@@ -2661,6 +2814,16 @@ void load_world(void)
 		if (f.hasKey("reach")) g_fog_reach = std::max(static_cast<float>(f["reach"].ToFloat()), 1.0f);
 		if (f.hasKey("colour")) g_fog_colour.fromJSON(f["colour"]);
 	}
+	g_sky_on = world.hasKey("sky");
+	if (g_sky_on) {
+		json::JSON& k = world["sky"];
+		g_sky_time = static_cast<float>(k["time"].ToFloat());
+		if (k.hasKey("mist")) g_sky_mist = static_cast<float>(k["mist"].ToFloat());
+		if (k.hasKey("ground")) g_sky_ground.fromJSON(k["ground"]);
+		const Colour<float> above = g_ambient_above, below = g_ambient_below;
+		set_sun();
+		if (!has_sun()) { g_ambient_above = above; g_ambient_below = below; }	// indoors: the sky is only what you see outside
+	}
 	bake_ao();
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
@@ -2670,6 +2833,8 @@ void load_world(void)
 			derive_normals(g_textures[o.SurfaceTexture], o.material.joints);
 			build_normal_mips(g_textures[o.SurfaceTexture]);
 		}
+	for (auto& o : g_objects) if (o.material.blend && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) build_colour_mips(g_textures[o.SurfaceTexture]);
+	for (z_size_t k = 0; k < g_textures_cnt; k++) g_texture_cache[g_textures[k].filename] = g_textures[k];
 	
 
 }

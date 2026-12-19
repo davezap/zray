@@ -36,6 +36,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 
     t1 = SDL_GetTicks();
 
+    if (argc > 1) g_world_file = argv[1];	// a world file to start in
     init_world();
 
     return SDL_APP_CONTINUE;  /* carry on with the program! */

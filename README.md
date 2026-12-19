@@ -52,6 +52,8 @@ example, neither of which I have really looked at much.
 | J | Corner shading |
 | U | Glass ball |
 | I | Fog: x1, x2, x4, off |
+| F1 | Swap indoors and outdoors |
+| Q / W | Hold to move the time of day back / on (needs a sky) |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |

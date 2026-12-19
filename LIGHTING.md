@@ -176,3 +176,55 @@ leaves no shaft. Light bounces once in the mist, not many times.
 
 > **Lesson:** before taking a thousand small steps, check whether the answer has a formula. And a check that shares code
 > or assumptions with what it checks can agree with it and still be wrong.
+
+### 6. Sky, sun and an outdoor scene
+
+**Before:** a ray that hit nothing got a colour made straight from its direction: x became red, y blue and z green.
+
+**After:** a sky with a horizon, a sun you can move, and ground that runs out to meet it. `outdoor.json` is a small scene
+to try it in. Key **F1** swaps indoors and outdoors, and holding **Q** or **W** moves the time of day. A world file can also be
+named on the command line.
+
+**The sky's colour** comes from why skies look the way they do. Air scatters blue more than red, so the thin air overhead
+is blue, and the long path near the horizon goes pale. At sunset the sunlight has lost its blue on the way. Mist scatters
+all colours forwards, which makes the glow round the sun. It's a simplified model, tuned by eye, not a measured one.
+How strong each part is depends only on how high you look, so it's worked out for 257 heights when the sun moves.
+
+**The sun is a lamp 100,000 units away**, and half a degree or so across. That's the whole trick: soft shadows, shadow
+masks, highlights, the bright spot behind the glass ball and shafts in the fog all worked at once. Only two things needed
+their own version, because squares of numbers that big lose their small digits: hard-edged ball shadows, and ball shadows
+in the fog, which become a tube instead of a cone.
+
+**Other parts:**
+
+* The soft light from all round now takes its colours from the sky and the sunlit ground, and changes with the hour.
+* Distant things fade into the colour of the sky behind them, so the ground meets the horizon smoothly.
+* The shadow masks wait until the sun has been still for 10 frames. Working them out again for every frame of a moving
+  sun would cost far more than they save.
+* The grass uses smaller copies of its texture far away, or it would sparkle. Only materials with `"blend"` do this.
+* The ground is five flat panels. The four big ones reach 30,000 units and get no shadow masks or corner shading grid.
+
+**Checked:** AVX2 and plain loops agree, indoors and out. Shadow masks on or off differ by at most 1 level in 255, and so
+do the sun's shafts against 1,000 steps a ray. Indoors, two of three views are bit-identical to before. In the third, about 200
+pixels changed: hairline cracks where walls meet used to show as dark specks, and a ray that slips through one now gets
+two more tries a hair to each side.
+
+**Cost** (ms per frame, best of 3 at 16 threads, one run at 1):
+
+| | Start | Facing the mirror | Mostly sky |
+|---|---|---|---|
+| 16 threads, no haze | 23.5 | 32.1 | 12.8 |
+| 16 threads, haze | 30.5 | 45.8 | 16.5 |
+| 1 thread, no haze | 226.4 | 257.4 | 98.6 |
+| 1 thread, haze | 289.1 | 341.0 | 117.0 |
+
+Outdoors is about twice as fast as the room (59 ms at its start with fog): there's one lamp instead of two, and a ray that
+reaches the sky is finished.
+
+**Not done:** no clouds, moon or stars. The sun reaches things straight or through glass, but a mirror doesn't throw a
+patch of sunlight. The outdoor soft light isn't blocked by anything further than 100 units away.
+
+> **Lesson:** look for a way to make the new thing a special case of something you already have. A sun could have been a
+> new kind of light with its own shadows. As a far-off lamp it needed about 20 lines.
+
+`textures/` isn't in git, except for `grass.bmp`, which was made for this scene.

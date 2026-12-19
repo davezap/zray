@@ -391,6 +391,7 @@ struct Material
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
+	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
 
 	void fromJSON(json::JSON& j)
@@ -406,6 +407,7 @@ struct Material
 		bump = num("bump", bump);
 		joints = num("joints", joints);
 		glass = num("glass", glass);
+		blend = num("blend", 0) != 0;
 		if (glass != 0) glass = std::max(glass, 1.01f);
 	}
 };
@@ -645,6 +647,9 @@ struct Texture
 	PackedNormal* pixels_normal = NULL;		// only while loading: build_normal_mips() moves it into normal_mips
 	std::vector<NormalMip> normal_mips;		// [0] is full size, each one after it is half as big
 
+	struct ColourMip { int W, H; std::vector<Colour<BYTE>> c; };
+	std::vector<ColourMip> colour_mips;		// the same for the colours, only for materials that ask for it ("blend")
+
 	unsigned char bmBitsPixel = 0;
 	unsigned char bmBytesPixel = 0;
 	uint16_t bmHeight = 0;
@@ -659,6 +664,18 @@ struct Texture
 		x %= bmWidth;
 		y %= bmHeight;
 		return pixels_colour[x + y * bmWidth];
+	}
+
+	// Colour at u, v, 0..255, averaged over about `texels` texels.
+	inline Colour<float> get_blended(float u, float v, float texels) const
+	{
+		const int last = static_cast<int>(colour_mips.size()) - 1;
+		const float level = std::min(texels > 1 ? std::log2(texels) : 0.0f, static_cast<float>(last));
+		const int l = std::min(static_cast<int>(level), last); const float f = level - l;
+		u -= std::floor(u); v -= std::floor(v);
+		auto read = [&](int k) { const ColourMip& M = colour_mips[k]; return M.c[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)]; };
+		const Colour<BYTE> a = read(l), b = f > 0 ? read(l + 1) : a;
+		return { 0, a.b + (b.b - a.b) * f, a.g + (b.g - a.g) * f, a.r + (b.r - a.r) * f };
 	}
 
 	// Lean of the surface at u, v (in repeats of the texture). `texels` is how many texels of the full-size map

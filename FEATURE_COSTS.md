@@ -36,6 +36,13 @@ per frame, best of 3:
 The glass ball costs more the more of the view it fills: +20.3 ms (+44%) when it covers about a fifth of it.
 Corner shading also adds about 0.6 seconds to start-up.
 
+**Outdoors** (`outdoor.json`, sun only, ms per frame):
+
+| | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |
+|---|---|---|---|---|
+| Everything but haze | 23.5 | 32.1 | 12.8 | 226.4 |
+| Haze (I) | +7.0 (+30%) | +13.7 (+43%) | +3.7 (+29%) | +62.8 (+28%) |
+
 The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the panel, 0.02 ms with only the top bar
 (19 Dec 2026, time to hand the drawing to the graphics card).
 

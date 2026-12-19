@@ -391,6 +391,7 @@ struct Material
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
+	float upright = 0;		// 0 = a flat sheet, 1 = covered in upright blades, like grass: they catch a low sun that skims a flat sheet
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
 
@@ -408,6 +409,7 @@ struct Material
 		joints = num("joints", joints);
 		glass = num("glass", glass);
 		blend = num("blend", 0) != 0;
+		upright = num("upright", upright);
 		if (glass != 0) glass = std::max(glass, 1.01f);
 	}
 };

@@ -221,6 +221,11 @@ two more tries a hair to each side.
 Outdoors is about twice as fast as the room (59 ms at its start with fog): there's one lamp instead of two, and a ray that
 reaches the sky is finished.
 
+**Fixed afterwards: shadows that faded out towards sunset.** They were always worked out, but the ground was lit as a flat
+sheet, and a low sun only skims a flat sheet. So sunlit grass was hardly brighter than grass in shade. Real grass stands up
+and catches a low sun. A material can now say how much it does (`"upright"`), and the soft light from the sky is weaker.
+The timings above were taken before this, from the old starting view; the change adds one square root per grass pixel.
+
 **Not done:** no clouds, moon or stars. The sun reaches things straight or through glass, but a mirror doesn't throw a
 patch of sunlight. The outdoor soft light isn't blocked by anything further than 100 units away.
 

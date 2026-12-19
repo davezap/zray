@@ -403,7 +403,7 @@ static void set_sun()
 		const Colour<float> c = sky_colour({ q * std::cos(t), -y, q * std::sin(t) });
 		sum.r += c.r * y; sum.g += c.g * y; sum.b += c.b * y; total += y;
 	}
-	const float k = 0.55f / total, b = 0.35f;
+	const float k = 0.38f / total, b = 0.35f;
 	g_ambient_above = { 0, sum.b * k, sum.g * k, sum.r * k };
 	g_ambient_below = { 0, g_sky_ground.b * b * (g_sun_light.b * high + g_ambient_above.b), g_sky_ground.g * b * (g_sun_light.g * high + g_ambient_above.g), g_sky_ground.r * b * (g_sun_light.r * high + g_ambient_above.r) };
 }
@@ -1787,7 +1787,11 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 				} else F = 0;
 			}
 			if (bumpy && face_n.dot(s_minus_ii) <= 0) F = 0;	// light is behind the surface, however it's tilted
-			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
+			if (F > 0) {
+				float facing = nrm.dot(s_minus_ii) * inv;	// nrm is unit length
+				if (mat.upright > 0 && facing > 0) facing += (std::sqrt(facing) - facing) * mat.upright;
+				F *= facing;
+			}
 			if (F > 0 && F <= 1)
 			{
 				if (g_option_shadows) {
@@ -2379,6 +2383,9 @@ void render_text_overlay(SDL_Renderer* renderer)
 	SDL_FRect bar = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 18 };
 	SDL_RenderFillRect(renderer, &bar);
 	text(renderer, 8, 5, { 90, 255, 90, 255 }, std::format("{:.1f} fps   {} ms a frame (best {})   {} threads   {}x{}", fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, SCREEN_WIDTH, SCREEN_HEIGHT));
+	const bool indoors = g_world_file == "world.json";
+	const std::string scene = indoors ? "Indoors (F1: go outdoors)" : g_world_file == "outdoor.json" ? "Outdoors (F1: go indoors)" : g_world_file + " (F1: go indoors)";
+	text(renderer, (SCREEN_WIDTH + 80 - scene.size() * 8.0f) / 2, 5, { 255, 210, 90, 255 }, scene);
 	const std::string hint = std::format("{}   Tab: {} settings", g_mouse_captured ? "Esc: let go of the mouse" : "Click: look with the mouse", g_show_panel ? "hide" : "show");
 	text(renderer, SCREEN_WIDTH - 8 - hint.size() * 8.0f, 5, { 130, 200, 255, 255 }, hint);
 

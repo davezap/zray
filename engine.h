@@ -22,6 +22,7 @@ void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<fl
 #define ZRAY_REFLECT_HALF 1
 #define ZRAY_SOFT 1
 #define ZRAY_AMBIENT 1
+#define ZRAY_GLASS 1
 #define ZRAY_SCREEN_PIXEL 1
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ);
 void threads_clear();

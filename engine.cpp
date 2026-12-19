@@ -509,6 +509,7 @@ struct LightLists {
 	float lamp = 0;		// lamp radius this frame, 0 = hard shadows
 	std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres;			// every shadow caster
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
+	std::vector<ZRay_Object*> glass;	// see-through balls: in none of the other lists
 	std::vector<ShadowPlane> dyn_planes; std::vector<ZRay_Object*> dyn_spheres;	// OPT 10: the ones that do (box, panda ball)
 };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
@@ -967,7 +968,7 @@ static float reference_visible(const Light* LS, float lamp, const Vec3& r, float
 		Vec3 o = LS->s + a * (q * std::cos(th)) + b * (q * std::sin(th)), rr = p - o;
 		float rl = rr.length(); bool hit = false;
 		for (auto* O : g_objects_shadowers) {
-			if (O == self) continue;
+			if (O == self || O->material.glass > 0) continue;
 			if (O->pType == 2) hit = shadow_sphere_hit(O, o, rr, rl);
 			else {
 				Vec3 sr = O->s - o; float D1 = sr.dot(O->nu);
@@ -981,8 +982,31 @@ static float reference_visible(const Light* LS, float lamp, const Vec3& r, float
 }
 #endif
 
-// How much of a light reaches a point on MyFace (u,v = where on the plane): 0 = full shadow, 1 = all of it.
-static inline float light_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
+// ---- Light through glass --------------------------------------------------------------------------
+// A glass ball is a lens, so its shadow has a bright spot where the light it caught is squeezed together.
+// Tracing that properly means following light out from the lamps. This is the lens formula instead:
+// 1/image = 1/focal - 1/lamp distance gives where the light comes to a point, and so how wide the beam is
+// when it gets to the surface. The same light in a smaller circle is brighter. Can be more than 1.
+bool g_option_glass = true;
+static inline float glass_light(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
+{
+	const float hidden = sphere_cover(ball, o, r, r_len, lamp);
+	if (hidden <= 0) return 1;
+	Vec3 oc = ball->s - o;
+	const float t = oc.dot(r) / (r_len * r_len);
+	Vec3 d = r * t - oc;
+	const float R2 = ball->radius_squared, R = std::sqrt(R2), n = ball->material.glass;
+	const float before = t * r_len, after = (1 - t) * r_len;			// lamp to ball, ball to surface
+	const float bend = 2 * (n - 1) / (n * R) - 1 / before;				// 1 / image distance
+	const float beam = std::max(std::fabs(1 - after * bend) * t, 0.2f);	// width of the beam against the width of the shadow
+	const float x2 = d.dot(d) / R2 / (2.25f * beam * beam);				// how far from its middle we are, squared
+	const float spot = x2 < 1 ? (1 - x2) * (1 - x2) * std::min(1 / (beam * beam), 6.0f) : 0;
+	return 1 - hidden + hidden * (0.12f + 0.85f * spot);
+}
+
+// How much of a light gets past the solid things to a point on MyFace (u,v = where on the plane):
+// 0 = full shadow, 1 = all of it.
+static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
 {
 	const int Lidx = static_cast<int>(MyLS - g_lights.data());
 	const bool soft = g_light_shadowers[li].lamp > 0;
@@ -1016,6 +1040,26 @@ static inline float light_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 		return vis > 0 ? vis * (1 - static_cover(li, MyLS->s, r, len, MyFace)) : 0;
 	}
 	return trace_light_opt(MyLS->s, r, len, MyFace, li) ? 0.0f : 1.0f;
+}
+
+static inline float light_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
+{
+	float vis = solid_visible(MyLS, li, r, len, MyFace, u, v);
+	if (vis > 0) for (auto* ball : g_light_shadowers[li].glass) if (ball != MyFace) vis *= glass_light(ball, MyLS->s, r, len, g_light_shadowers[li].lamp);
+	return vis;
+}
+
+// Follow a ray through a glass ball. It bends going in and again coming out; the second bend mirrors the first,
+// so there's nothing to search for. r comes in unit length; `out` is the unit outward normal where it hits.
+// Returns how far it went inside.
+static inline float through_glass(const Vec3& r, const Vec3& out, float R, float n, const ZRay_Object* ball, const Vec3& p, Vec3& exit_p, Vec3& exit_r)
+{
+	const float ci = std::max(-r.dot(out), 0.0f), ct = std::sqrt(1 - (1 - ci * ci) / (n * n));	// Snell's law, as cosines
+	Vec3 in = r * (1 / n) + out * (ci / n - ct);
+	exit_p = p + in * (2 * R * ct);
+	Vec3 out2 = (exit_p - ball->s) * (1 / R);
+	exit_r = (in * n - out2 * (n * ct - ci)).unitary();
+	return 2 * R * ct;
 }
 
 // ---- Ambient light and corner shading (ambient occlusion) -------------------------------------------
@@ -1245,7 +1289,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
-	const bool shiny = g_option_specular && mat.specular > 0;
+	const bool shiny = g_option_specular && mat.specular > 0, glass = mat.glass > 0 && MyFace->pType == 2;
+	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
 	if (g_option_lighting && MyFace->casts_shadows)
 	{
@@ -1288,7 +1333,15 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
 			if (F > 0 && F <= 1)
 			{
-				if (g_option_shadows) F *= light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
+				if (g_option_shadows) {
+					float vis = light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
+					if (vis > 1) {
+						const float k = F * (vis - 1);
+						focused.r += MyLS->colour.r * k; focused.g += MyLS->colour.g * k; focused.b += MyLS->colour.b * k;
+						vis = 1;
+					}
+					F *= vis;
+				}
 				if (F > 0)
 				{
 					tpixel.r += MyLS->colour.r * F;
@@ -1310,7 +1363,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			}
 			li++;
 		}
-		if (g_option_ambient) {
+		if (g_option_ambient && !glass) {
 			float above = 0.5f + 0.5f * nrm.y, k = g_option_ao ? openness(MyFace, ii, -face_n, bestU, bestV) : 1.0f;	// y points down, and nrm into the surface
 			tpixel.r += k * (g_ambient_below.r + (g_ambient_above.r - g_ambient_below.r) * above);
 			tpixel.g += k * (g_ambient_below.g + (g_ambient_above.g - g_ambient_below.g) * above);
@@ -1318,6 +1371,29 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		}
 	}
 	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
+
+	// Glass: see through it, plus a reflection that's faint face on and strong at the rim (Fresnel, by
+	// Schlick's formula). Looking through doesn't use up a bounce. What it costs is `weight`, which always shrinks.
+	if (glass)
+	{
+		const Vec3 out = (ii - MyFace->s).unitary();
+		const float f0 = (mat.glass - 1) / (mat.glass + 1), e = 1 - std::min(std::max(-r.dot(out), 0.0f), 1.0f);
+		const float mirror = f0 * f0 + (1 - f0 * f0) * e * e * e * e * e, clear = (1 - mirror) * 0.97f;
+		auto add = [&](const Vec3& p, const Vec3& dir, float d, int left, float share, const Colour<float>& tint) {
+			Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+			trace_reflection(p, dir, nullptr, d, left, weight * share, seen, shine);
+			Colour<float>& into = seen.a != 0 ? glow : pixel;
+			into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
+			glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
+		};
+		if (weight * clear >= g_reflect_cutoff) {
+			Vec3 p, dir;
+			const float inside = through_glass(r, out, std::sqrt(MyFace->radius_squared), mat.glass, MyFace, ii, p, dir);
+			add(p, dir, dist + inside, depth, clear, MyFace->colour);
+		}
+		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r + out * (-2 * r.dot(out)), dist, depth - 1, mirror, { 1,1,1,1 });
+		return;
+	}
 
 	// Reflection: mix in what a ray bounced off the surface sees. The surface's own colour fades to make
 	// room, so a perfect mirror has none left.
@@ -1345,11 +1421,18 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
 		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
 		pixel.b += tpixel.b * (pXColor.b * k * MyFace->colour.b);
+		const float lit = k * (1 - mat.reflect);
+		glow.r += focused.r * pXColor.r * lit * MyFace->colour.r;
+		glow.g += focused.g * pXColor.g * lit * MyFace->colour.g;
+		glow.b += focused.b * pXColor.b * lit * MyFace->colour.b;
 	}
 	else {
 		pixel.r += tpixel.r * MyFace->colour.r;
 		pixel.g += tpixel.g * MyFace->colour.g;
 		pixel.b += tpixel.b * MyFace->colour.b;
+		glow.r += focused.r * MyFace->colour.r;
+		glow.g += focused.g * MyFace->colour.g;
+		glow.b += focused.b * MyFace->colour.b;
 	}
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
@@ -1672,7 +1755,7 @@ void build_opt_lists()
 	g_light_shadowers.resize(g_lights_active.size());
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		auto& LL = g_light_shadowers[i];
-		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear();
+		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear(); LL.glass.clear();
 		Vec3 ls = g_lights_active[i]->s;
 		LL.lamp = g_lights_active[i]->size * g_soft_shadows;
 		for (auto* o : g_objects_shadowers) {
@@ -1683,6 +1766,7 @@ void build_opt_lists()
 				LL.planes.push_back({ o->nu, o->dAu, o->dBu, D1, sr.dot(o->dAu), sr.dot(o->dBu), o->dA_len, o->dB_len, o });
 				(is_dynamic_object(o) ? LL.dyn_planes : LL.st_planes).push_back(LL.planes.back());
 			}
+			else if (o->material.glass > 0) LL.glass.push_back(o);
 			else {
 				LL.spheres.push_back(o);
 				(is_dynamic_object(o) ? LL.dyn_spheres : LL.st_spheres).push_back(o);
@@ -1747,6 +1831,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("G", "Shiny highlights", g_option_specular),
 		flag("B", "Bumps", g_option_bump),
 		num("V", "Reflection bounces", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
+		flag("U", "Glass ball", g_option_glass),
 		flag("F", "Full-detail reflections", g_option_reflect_full),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
@@ -1849,6 +1934,7 @@ inline void transform_camera()
 
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
 	{
+		if (g_objects[a].material.glass > 0 && !g_option_glass) continue;
 		if (g_objects[a].casts_shadows) {
 			g_objects_shadowers.push_back(&g_objects[a]);
 			b++;
@@ -1927,6 +2013,7 @@ void process_inputs(void)
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
+	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
 	if (key_get_clear(SDL_SCANCODE_S)) g_option_shadows = !g_option_shadows;

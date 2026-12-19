@@ -390,6 +390,7 @@ struct Material
 	int shininess = 32;		// highlight size: higher is smaller and sharper
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
+	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
 
 	void fromJSON(json::JSON& j)
@@ -404,6 +405,8 @@ struct Material
 		reflect = std::min(std::max(num("reflect", reflect), 0.0f), 1.0f);
 		bump = num("bump", bump);
 		joints = num("joints", joints);
+		glass = num("glass", glass);
+		if (glass != 0) glass = std::max(glass, 1.01f);
 	}
 };
 

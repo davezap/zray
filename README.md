@@ -50,6 +50,7 @@ example, neither of which I have really looked at much.
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |
+| U | Glass ball |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |

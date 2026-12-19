@@ -79,3 +79,50 @@ life. The plinth and the vending machine don't shade the moving box or ball.
 
 > **Lesson:** split a problem into the part that never changes and the part that does. The first can be slow and
 > careful, because it's only done once. The second can be a rough guess, because it's small and moving.
+
+### 4. A glass ball
+
+**Before:** everything was solid. A ray stopped at the first thing it hit, or bounced off it.
+
+**After:** a ball whose material has `"glass"` lets rays through and bends them. The number says how strongly: 1.33 is
+water, 1.5 glass, 2.4 diamond. Key **U** switches the ball off and on. There's one by the poster.
+
+* **Bending.** A ray bends going in and again coming out (Snell's law). In a ball the second bend mirrors the first, so
+  the way out is a formula and nothing has to be searched for. That's why the room appears upside down in it.
+* **Reflection.** Glass reflects about 4% face on and nearly everything at a glancing angle, so the rim is brighter
+  (the Fresnel effect, by Schlick's formula). Too faint to see means not traced, as with other reflections.
+* **Its shadow.** The ball is a lens, so the light it catches is squeezed into a bright spot inside the shadow. The
+  thin lens formula gives the width of the beam where it lands, and narrower means brighter. No extra rays.
+
+**Checked:** with the ball off, the picture is bit-identical to the version before, from three cameras. With it on,
+the AVX2 and plain loops agree.
+
+**The bright spot is an approximation.** Compared with 200,000 rays traced through a ball of radius 32 with the lamp 300
+away (brightness in the middle, 1 = no ball there):
+
+| Surface behind the ball's centre | Traced | Formula |
+|---|---|---|
+| 33 | 19 | 5.2 |
+| 50 (about where it focuses) | 191 | 5.1 |
+| 100 | 3.1 | 2.8 |
+| 200 | 0.4 | 0.5 |
+
+So it's close at a distance, and much too dim near the focus. The brightness is capped at about 5 on purpose, because
+anything brighter would only be cut off by the screen. The thin ring a real ball throws is missing.
+
+**Cost** (ms per frame, lights 5 and 6, best of 4 at 16 threads and 2 at 1):
+
+| | Start | Facing the mirror | Near the ball | Ball fills about a fifth of the view |
+|---|---|---|---|---|
+| 16 threads, no ball | 40.8 | 43.1 | 52.1 | 46.3 |
+| 16 threads, ball | 45.1 | 46.3 | 59.3 | 66.5 |
+| 1 thread, no ball | 374.3 | 352.4 | 416.0 | 405.1 |
+| 1 thread, ball | 406.0 | 378.4 | 556.1 | 555.0 |
+
+Compare within this table only: the laptop ran a little slower than when the tables above were made.
+
+**Not done:** the edges of things seen through the ball are a bit jagged, because it squeezes a lot of room into few
+pixels. Only balls can be glass. The ball gets no corner shading under it, and light isn't split into colours.
+
+> **Lesson:** bending the light is cheap. The cost is that every pixel of glass shows another piece of the room, and
+> that has to be lit and shadowed like any other.

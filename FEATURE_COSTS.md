@@ -30,7 +30,9 @@ per frame, best of 3:
 |---|---|---|---|---|
 | Ambient light (E) | +0.4 (+1%) | -0.7 (-2%) | -3.5 (-1%) | -4.5 (-1%) |
 | Corner shading (J) | +2.1 (+6%) | +5.9 (+16%) | +36.0 (+11%) | +35.0 (+10%) |
+| Glass ball (U) | +4.4 (+11%) | +3.2 (+7%) | +31.7 (+8%) | +26.1 (+7%) |
 
+The glass ball costs more the more of the view it fills: +20.3 ms (+44%) when it covers about a fifth of it.
 Corner shading also adds about 0.6 seconds to start-up.
 
 The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the panel, 0.02 ms with only the top bar

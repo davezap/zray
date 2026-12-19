@@ -16,7 +16,8 @@
 		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2 },
 		"poster":        { "specular": 0.3, "shininess": 30 },
 		"mirror":        { "reflect": 0.92 },
-		"marble":        { "specular": 0.2, "shininess": 50 }
+		"marble":        { "specular": 0.2, "shininess": 50 },
+		"glass":         { "glass": 1.5, "specular": 0.9, "shininess": 300 }
 	},
 	"ambient": {
 		"above": [ 0.19, 0.19, 0.22, 0.0 ],
@@ -335,6 +336,15 @@
 			"da": [0, 0, -200],
 			"db": [0, 130, 0],
 			"colour": [0.1, 0.11, 0.11],
+			"texture": -1,
+			"uvm": [1, 1]
+		},{
+			"type": 2,
+			"desc": "glass ball",
+			"material": "glass",
+			"s": [315, 68, 90],
+			"r": 32.0,
+			"colour": [0.93, 1.0, 0.97, 0.0],
 			"texture": -1,
 			"uvm": [1, 1]
 		}

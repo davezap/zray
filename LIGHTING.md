@@ -38,3 +38,44 @@ thing in the way. Soft ones have to find everything that covers part of the lamp
 
 > **Lesson:** before making many samples cheaper, ask whether the average has a formula. A good approximation of the
 > exact answer can beat a noisy estimate on both speed and looks.
+
+### 2. Ambient light
+
+**Before:** a spot no lamp could reach was pure black.
+
+**Why that looks wrong:** light bounces. In a real room a little of it reaches everywhere from all directions.
+
+**After:** every surface gets a faint light from all round, one colour from above (cool) and another from below (warm, as
+if off the wooden floor). A surface facing halfway gets a mix. The colours are `"ambient"` in `world.json`; without that
+entry shadows are black, as before. Key **E** switches it. The cost is too small to measure.
+
+### 3. Corner shading (ambient occlusion)
+
+**Before:** ambient light alone is flat. Corners, and the floor under the ball, were as bright as anywhere else.
+
+**After:** each spot's ambient light is scaled by how open it is, meaning how much of its view isn't blocked by something
+within 100 units. That's two jobs:
+
+* **Things that don't move** are worked out once at start-up, on a grid with a point every 5 units over every surface:
+  341,000 points, 128 rays each. It takes about 0.6 seconds on all threads. Drawing just blends the four nearest points.
+* **The ball and the box** move, so what they block is worked out live. How much of the view a ball blocks has a short
+  formula, and the spinning box is treated as a ball of about its size, because nobody can tell.
+
+Grid points hidden under something, like the wall behind the poster, are filled in from their neighbours. Otherwise
+blending would let them show round its edges.
+
+Key **J** switches it. With ambient light off, the picture is bit-identical to the one before these two changes.
+
+**Cost** (ms per frame, lights 5 and 6, best of 4 at 16 threads and 3 at 1):
+
+| | Start, 16 threads | Start, 1 thread | Mirror, 16 threads | Mirror, 1 thread |
+|---|---|---|---|---|
+| Neither | 35.7 | 341.5 | 37.9 | 360.1 |
+| + ambient light | 36.1 | 338.0 | 37.3 | 355.6 |
+| + corner shading | 38.2 | 374.1 | 43.1 | 390.6 |
+
+**Not done:** only the ambient light is shaded, so corners in direct lamplight change little. That's also how it works in
+life. The plinth and the vending machine don't shade the moving box or ball.
+
+> **Lesson:** split a problem into the part that never changes and the part that does. The first can be slow and
+> careful, because it's only done once. The second can be a rough guess, because it's small and moving.

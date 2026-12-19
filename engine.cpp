@@ -1018,6 +1018,170 @@ static inline float light_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 	return trace_light_opt(MyLS->s, r, len, MyFace, li) ? 0.0f : 1.0f;
 }
 
+// ---- Ambient light and corner shading (ambient occlusion) -------------------------------------------
+// Light that has bounced around the room reaches everywhere a little, so real shadows aren't black. That's
+// faked with a faint light from all round: one colour from above, another from below. Corners get less of
+// it, because the surfaces next to them block some directions.
+//
+// How open each spot is never changes for things that don't move, so it's worked out once at the start, on
+// a coarse grid over every fixed plane, and blended between grid points when drawing. The ball and the box
+// move, so what they block is worked out live, treating each as a ball.
+bool g_option_ambient = true, g_option_ao = true;
+Colour<float> g_ambient_above = { 0,0,0,0 }, g_ambient_below = { 0,0,0,0 };	// from world.json; none = black shadows, as before
+const float AO_REACH = 100;		// things further away than this don't shade a corner
+const float AO_CELL = 5;		// world units per grid cell
+struct AoGrid { int W = 0, H = 0; std::vector<BYTE> open; };	// 255 = nothing in the way
+std::vector<AoGrid> g_ao;		// per object; W = 0 for the ones that move
+std::atomic<long long> gatm_ao_us(0), gatm_ao_cells(0);
+
+static void bake_ao()
+{
+	auto t0 = std::chrono::steady_clock::now();
+	std::vector<const ZRay_Object*> walls;
+	for (auto& o : g_objects) if (o.pType == 1 && o.casts_shadows && !is_dynamic_object(&o)) walls.push_back(&o);
+	g_ao.assign(g_objects.size(), AoGrid());
+
+	// Nearest thing from p along d, whichever way it faces. `back` = it was hit from behind.
+	auto nearest = [&](const Vec3& p, const Vec3& d, const ZRay_Object* self, bool fronts_only, bool& back) {
+		float best = 1e30f;
+		for (auto* w : walls) {
+			if (w == self) continue;
+			float D = d.dot(w->nu);
+			if (D == 0 || (fronts_only && D < 0)) continue;
+			float t = (w->s - p).dot(w->nu) / D;
+			if (t <= 0.01f || t >= best) continue;
+			Vec3 q = p + d * t - w->s;
+			float u = q.dot(w->dAu), v = q.dot(w->dBu);
+			if (u < 0 || v < 0 || u > w->dA_len || v > w->dB_len) continue;
+			best = t; back = D < 0;
+		}
+		return best;
+	};
+
+	// Directions spread over the half-sphere, more of them near straight up, as that's where most light comes from.
+	const int RAYS = 128;
+	struct Dir { float a, b, n; };
+	std::vector<Dir> dirs(RAYS);
+	for (int k = 0; k < RAYS; k++) {
+		float q = std::sqrt((k + 0.5f) / RAYS), th = k * 2.399963f;
+		dirs[k] = { q * std::cos(th), q * std::sin(th), std::sqrt(1 - q * q) };
+	}
+
+	struct Job { const ZRay_Object* w; int row; };
+	std::vector<Job> jobs;
+	for (auto* w : walls) {
+		AoGrid& G = g_ao[obj_id(w)];
+		G.W = std::max(2, static_cast<int>(std::ceil(w->dA_len / AO_CELL))); G.H = std::max(2, static_cast<int>(std::ceil(w->dB_len / AO_CELL)));
+		G.open.assign(static_cast<size_t>(G.W) * G.H, 255);
+		for (int j = 0; j < G.H; j++) jobs.push_back({ w, j });
+		gatm_ao_cells += static_cast<long long>(G.W) * G.H;
+	}
+	std::vector<std::vector<BYTE>> covered(g_objects.size());
+	for (auto* w : walls) covered[obj_id(w)].assign(g_ao[obj_id(w)].open.size(), 0);
+
+	std::atomic<size_t> next(0);
+	auto work = [&]() {
+		for (size_t n; (n = next.fetch_add(1)) < jobs.size();) {
+			const ZRay_Object* w = jobs[n].w; const int j = jobs[n].row;
+			AoGrid& G = g_ao[obj_id(w)];
+			const Vec3 out = -w->nu;
+			for (int i = 0; i < G.W; i++) {
+				const size_t c = static_cast<size_t>(j) * G.W + i;
+				Vec3 p = w->s + w->dA * ((i + 0.5f) / G.W) + w->dB * ((j + 0.5f) / G.H);
+				bool back = false;
+				nearest(p, out, w, false, back);
+				if (back) { covered[obj_id(w)][c] = 1; continue; }	// under something: filled in below
+				float blocked = 0;
+				for (const Dir& d : dirs) {
+					float t = nearest(p, w->dAu * d.a + w->dBu * d.b + out * d.n, w, true, back);
+					if (t < AO_REACH) { float f = 1 - t / AO_REACH; blocked += f * f; }
+				}
+				G.open[c] = static_cast<BYTE>(std::lround(255 * (1 - blocked / RAYS)));
+			}
+		}
+	};
+	std::vector<std::thread> pool;
+	for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+	for (auto& th : pool) th.join();
+
+	// A grid point hidden under something (a poster on the wall) has no real answer, but blending would let it
+	// show round the edges. Give it the average of its neighbours, working inwards.
+	for (auto* w : walls) {
+		AoGrid& G = g_ao[obj_id(w)]; auto& cov = covered[obj_id(w)];
+		for (int pass = 0; pass < 3; pass++) {
+			auto was = cov;
+			for (int j = 0; j < G.H; j++) for (int i = 0; i < G.W; i++) {
+				const size_t c = static_cast<size_t>(j) * G.W + i;
+				if (!was[c]) continue;
+				int sum = 0, cnt = 0;
+				for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+					int x = i + di, y = j + dj;
+					if (x < 0 || y < 0 || x >= G.W || y >= G.H || was[static_cast<size_t>(y) * G.W + x]) continue;
+					sum += G.open[static_cast<size_t>(y) * G.W + x]; cnt++;
+				}
+				if (cnt) { G.open[c] = static_cast<BYTE>(sum / cnt); cov[c] = 0; }
+			}
+		}
+	}
+	gatm_ao_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// For the live part: the two moving things, and the big fixed planes near each. Set once a frame.
+struct AoMover { Vec3 c = { 0,0,0 }; float R2 = 0; std::vector<const ZRay_Object*> near_planes; };
+AoMover g_ao_ball, g_ao_box;
+
+static void find_ao_movers()
+{
+	if (g_panda_ball_idx < g_objects.size()) { g_ao_ball.c = g_objects[g_panda_ball_idx].s; g_ao_ball.R2 = g_objects[g_panda_ball_idx].radius_squared; }
+	if (g_box_idx + 6 <= g_objects.size() && is_dynamic_object(&g_objects[g_box_idx])) {
+		Vec3 c = { 0,0,0 };
+		for (z_size_t k = g_box_idx; k < g_box_idx + 6; k++) { const ZRay_Object& f = g_objects[k]; c = c + f.s + f.dA * 0.5f + f.dB * 0.5f; }
+		float R = g_objects[g_box_idx].dA_len * 0.69f;	// a ball that looks the same size as the cube, on average
+		g_ao_box.c = c * (1.0f / 6); g_ao_box.R2 = R * R;
+	}
+	for (AoMover* m : { &g_ao_ball, &g_ao_box }) {
+		m->near_planes.clear();
+		for (auto* w : g_objects_shadowers) {
+			if (w->pType != 1 || is_dynamic_object(w) || w->dA_len < 150 || w->dB_len < 150) continue;
+			Vec3 q = m->c - w->s;
+			float h = -q.dot(w->nu), u = q.dot(w->dAu), v = q.dot(w->dBu);
+			if (h > 0 && h < AO_REACH + std::sqrt(m->R2) && u >= 0 && v >= 0 && u <= w->dA_len && v <= w->dB_len) m->near_planes.push_back(w);
+		}
+	}
+}
+
+// Share of the light from all round that a ball blocks, at p on a surface facing `out`.
+static inline float ball_blocks(const AoMover& m, const Vec3& p, const Vec3& out)
+{
+	Vec3 d = m.c - p;
+	float d2 = d.dot(d), up = d.dot(out);
+	if (up <= 0 || m.R2 <= 0) return 0;
+	d2 = std::max(d2, m.R2);
+	return m.R2 * up / (d2 * std::sqrt(d2));
+}
+
+// 1 = open to light from every side, 0 = none gets in. u, v are in [0, 1].
+static inline float openness(const ZRay_Object* face, const Vec3& p, const Vec3& out, float u, float v)
+{
+	const AoGrid& G = g_ao[obj_id(face)];
+	if (G.W) {
+		float x = std::min(std::max(u * G.W - 0.5f, 0.0f), G.W - 1.001f), y = std::min(std::max(v * G.H - 0.5f, 0.0f), G.H - 1.001f);
+		int i = static_cast<int>(x), j = static_cast<int>(y);
+		float fx = x - i, fy = y - j;
+		const BYTE* a = &G.open[static_cast<size_t>(j) * G.W + i], * b = a + G.W;
+		float open = ((a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (b[0] * (1 - fx) + b[1] * fx) * fy) * (1.0f / 255);
+		return open * (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));
+	}
+	// A moving thing: the big planes near it, and the other moving thing.
+	const bool ball = face->pType == 2;
+	float open = 1 - ball_blocks(ball ? g_ao_box : g_ao_ball, p, out);
+	for (auto* w : (ball ? g_ao_ball : g_ao_box).near_planes) {
+		float f = 1 - std::max((w->s - p).dot(w->nu), 0.0f) / AO_REACH;		// 1 = touching it
+		if (f > 0) open *= 1 - f * f * 0.5f * (1 + out.dot(w->nu));			// a wall fills half the view if you're side on to it
+	}
+	return open;
+}
+
 // x to the power n, by repeated squaring.
 static inline float ipow(float x, int n)
 {
@@ -1145,6 +1309,12 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 				}
 			}
 			li++;
+		}
+		if (g_option_ambient) {
+			float above = 0.5f + 0.5f * nrm.y, k = g_option_ao ? openness(MyFace, ii, -face_n, bestU, bestV) : 1.0f;	// y points down, and nrm into the surface
+			tpixel.r += k * (g_ambient_below.r + (g_ambient_above.r - g_ambient_below.r) * above);
+			tpixel.g += k * (g_ambient_below.g + (g_ambient_above.g - g_ambient_below.g) * above);
+			tpixel.b += k * (g_ambient_below.b + (g_ambient_above.b - g_ambient_below.b) * above);
 		}
 	}
 	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
@@ -1455,6 +1625,7 @@ void build_opt_lists()
 	}
 
 	g_mask_soft = g_soft_shadows;
+	find_ao_movers();
 
 	g_view_planes.clear(); g_view_spheres.clear();
 	for (auto* o : g_objects_in_view) {
@@ -1567,6 +1738,8 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("L", "Lighting", g_option_lighting),
 		flag("S", "Shadows", g_option_shadows),
 		num("D", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
+		flag("E", "Ambient light (soft, all round)", g_option_ambient),
+		flag("J", "Corner shading (needs ambient)", g_option_ao),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num("0-9", "Lights", ""),		// drawn below
 		{ "", "MATERIALS" },
@@ -1752,6 +1925,8 @@ void process_inputs(void)
 		g_camera_position.z += (fwd * cs - side * sn) * step;
 	}
 
+	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
+	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
 	if (key_get_clear(SDL_SCANCODE_S)) g_option_shadows = !g_option_shadows;
@@ -2033,6 +2208,10 @@ void load_world(void)
 			g_textures_cnt++;
 		}
 	}
+
+	g_ambient_above = g_ambient_below = { 0,0,0,0 };
+	if (world.hasKey("ambient")) { g_ambient_above.fromJSON(world["ambient"]["above"]); g_ambient_below.fromJSON(world["ambient"]["below"]); }
+	bake_ao();
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
 	for (auto& o : g_objects)

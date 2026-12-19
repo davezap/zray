@@ -24,6 +24,15 @@ per frame, best of 3:
 | Light 1 only (old) | 28.8 | 212.7 | 27.3 | 264.0 |
 | Lights 5 and 6 (new) | 33.2 | 313.2 | 35.0 | 299.2 |
 
+**Added since, with lights 5 and 6** (ms per frame, 19 Dec 2026):
+
+| Feature | Start, 16 threads | Mirror, 16 threads | Start, 1 thread | Mirror, 1 thread |
+|---|---|---|---|---|
+| Ambient light (E) | +0.4 (+1%) | -0.7 (-2%) | -3.5 (-1%) | -4.5 (-1%) |
+| Corner shading (J) | +2.1 (+6%) | +5.9 (+16%) | +36.0 (+11%) | +35.0 (+10%) |
+
+Corner shading also adds about 0.6 seconds to start-up.
+
 The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the panel, 0.02 ms with only the top bar
 (19 Dec 2026, time to hand the drawing to the graphics card).
 

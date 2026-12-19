@@ -442,6 +442,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H);
 struct EyeHit { Vec3 r; float R, u, v; struct ZRay_Object* face; int next; };
 static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
 static void fog_start_tile(int x0, int y0, int size);
+static void start_tile(int x0, int y0, int size);
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0, EyeHit* later = nullptr);
 extern float g_fog_sigma;
 
@@ -518,6 +519,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		if (t >= tilesX * tilesY) break;
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
+		start_tile(Xmin, Ymin, TILE);
 		if (g_fog_sigma > 0) fog_start_tile(Xmin, Ymin, TILE);
 		grid->tile++; grid->x0 = static_cast<float>(Xmin); grid->y0 = static_cast<float>(Ymin);
 		for (float Yr = static_cast <float>(Ymin); Yr < Ymax; Yr += gro_screen_divisor)	// tsDefRenderStp
@@ -766,6 +768,8 @@ struct PlaneView {
 #endif
 };
 PlaneView g_eye_view;
+struct TileView { PlaneView view; std::vector<ZRay_Object*> spheres; };
+thread_local TileView gtl_in_tile;			// the part of it one tile can see (see start_tile)
 std::vector<PlaneView> g_mirror_views;
 std::vector<int> g_mirror_view_of;	// per object: index into g_mirror_views, -1 = none
 thread_local int gtl_last_occluder[64];	// per light: 0 = none, k+1 = plane k of its list, -(k+1) = sphere k
@@ -2391,8 +2395,8 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 
 	// Planes: only those facing the camera (culled once per frame). Defer all point/uv maths.
 	// o is always the camera focal point, so the per-plane constants were built once in build_opt_lists().
-	nearest_plane<false>(g_eye_view, r, 0, R, bestU, bestV, MyFace);
-	for (auto* tob : g_view_spheres)
+	nearest_plane<false>(gtl_in_tile.view, r, 0, R, bestU, bestV, MyFace);
+	for (auto* tob : gtl_in_tile.spheres)
 	{
 		Vec3 Lv = tob->s - o;
 		float b = r.dot(Lv);
@@ -2444,6 +2448,23 @@ static void fill_shadow_soa(const std::vector<ShadowPlane>& V, ShadowPlanesSoA& 
 }
 #endif
 
+#ifdef ZRAY_SIMD
+static void fill_view_soa(PlaneView& V)
+{
+	ViewPlanesSoA& S = V.soa;
+	S.n = static_cast<int>(V.planes.size()); S.padded = pad_to_simd(S.n);
+	for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
+	S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
+	for (int k = 0; k < S.n; k++) {
+		const ViewPlane& P = V.planes[k];
+		S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
+		S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
+		S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
+		S.tD[k] = P.tD; S.obj[k] = P.obj;
+	}
+}
+#endif
+
 static void build_plane_view(PlaneView& V, const Vec3& eye, const std::vector<ZRay_Object*>& list)
 {
 	V.eye = eye;
@@ -2459,20 +2480,47 @@ static void build_plane_view(PlaneView& V, const Vec3& eye, const std::vector<ZR
 		if (P.tD > 0) V.planes.push_back(P);	// facing the eye
 	}
 #ifdef ZRAY_SIMD
-	{
-		ViewPlanesSoA& S = V.soa;
-		S.n = static_cast<int>(V.planes.size()); S.padded = pad_to_simd(S.n);
-		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
-		S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
-		for (int k = 0; k < S.n; k++) {
-			const ViewPlane& P = V.planes[k];
-			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
-			S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
-			S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
-			S.tD[k] = P.tD; S.obj[k] = P.obj;
-		}
-	}
+	fill_view_soa(V);
 #endif
+}
+
+// Of everything the camera can see, what could show in this tile? Usually two or three walls out of forty. Each test
+// nearest_plane() makes is which side of a flat boundary the ray is on, so if all four corners of the tile are on the
+// wrong side of one, every ray between them is too. The tile is taken 2 pixels bigger all round, for rounding.
+static void start_tile(int x0, int y0, int size)
+{
+	TileView& t = gtl_in_tile;
+	const Camera& C = gtl_camera;
+	Vec3 c[4];
+	for (int k = 0; k < 4; k++) {
+		const float x = static_cast<float>(k == 1 || k == 2 ? x0 + size + 2 : x0 - 2), y = static_cast<float>(k >= 2 ? y0 + size + 2 : y0 - 2);	// in order round the edge
+		c[k] = (C.screen.s - C.fp) + (C.screen.dA * x) + (C.screen.dB * y);
+	}
+	t.view.eye = g_eye_view.eye;
+	t.view.planes.clear();
+	for (const ViewPlane& P : g_eye_view.planes) {
+		int out[5] = { 0,0,0,0,0 };
+		for (const Vec3& r : c) {
+			const float D = r.dot(P.n), D2 = r.dot(P.P), D3 = r.dot(P.Q);
+			out[0] += D <= 0; out[1] += D2 < 0; out[2] += D2 > D; out[3] += D3 < 0; out[4] += D3 > D;
+		}
+		if (out[0] < 4 && out[1] < 4 && out[2] < 4 && out[3] < 4 && out[4] < 4) t.view.planes.push_back(P);
+	}
+#ifdef ZRAY_SIMD
+	fill_view_soa(t.view);
+#endif
+	t.spheres.clear();
+	const Vec3 middle = c[0] + c[2];
+	for (auto* b : g_view_spheres) {
+		const Vec3 q = b->s - C.fp; const float R = std::sqrt(b->radius_squared);
+		bool in = true;
+		for (int k = 0; k < 4 && in; k++) {
+			Vec3 n = c[k].cross_product(c[(k + 1) & 3]).unitary();
+			if (n.dot(middle) < 0) n = n * -1;		// pointing into the tile
+			in = q.dot(n) > -R;
+		}
+		if (in) t.spheres.push_back(b);
+	}
 }
 
 void build_opt_lists()

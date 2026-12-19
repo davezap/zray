@@ -33,7 +33,7 @@ ARM has its own version of these instructions, NEON, which zray doesn't use yet.
 |---|---|
 | Windows x64, Visual Studio project | Builds and runs |
 | Windows x64, CMake | Builds |
-| Windows ARM64 | Builds; not run, as there's no ARM machine here |
+| Windows ARM64 | Compiles, so the non-Intel path is sound. Not linked or run: the ARM libraries and an ARM machine are missing here |
 | Linux, macOS | **Not tried yet**: no compiler for them on this laptop |
 
 ## Putting the frame on screen

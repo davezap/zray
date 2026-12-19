@@ -1,7 +1,13 @@
 #include <condition_variable>
+#include <bit>
+#include <cmath>
+#include <cstdarg>
 #include <cstring>
+#include <cwchar>
+#if !defined(ZRAY_NO_SIMD) && (defined(_M_X64) || defined(__x86_64__))
+#define ZRAY_X86 1
 #include <immintrin.h>
-#include <intrin.h>
+#endif
 #include <memory>
 #include <chrono>
 #include <algorithm>
@@ -54,7 +60,7 @@ thread_local float gtl_matrix[4][4];
 // pointer to our display surface. Note that all threads
 // activly write to this buffer, but if we're careful they will 
 // never write to the same address.
-Colour<BYTE>* g_pixels = NULL;
+ScreenPixel* g_pixels = NULL;
 
 int gro_screen_divisor; // ... All other pixels are made the same colour.
 
@@ -88,7 +94,7 @@ std::atomic<int> gatm_next_tile(0);
 
 // Double buffering (OPT 7): threads render frame N+1 into one buffer while the caller of main_loop()
 // copies frame N (the other buffer) to the window, draws the overlay and presents.
-std::vector<Colour<BYTE>> g_frame_buf[2];
+std::vector<ScreenPixel> g_frame_buf[2];
 int g_frame_back = 0;				// buffer the threads are (or were last) rendering into
 bool g_frame_in_flight = false;		// a frame was started and main_loop() hasn't collected it yet
 bool g_frame_have_prev = false;		// g_frame_buf[g_frame_back] holds a finished frame
@@ -152,6 +158,7 @@ int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections 
 // Demo specific variables..///////
  
 z_size_t g_sky_texture_idx;		// Skybox texture, if any.
+extern bool g_use_simd;
 Vec3 box_angle = { 0,0,0 };
 z_size_t g_box_idx = 0;		// spinning cube!! 
 z_size_t g_box_texture = -1;
@@ -165,7 +172,7 @@ void dbg(const wchar_t* szFormat, ...)
 	wchar_t  szBuff[1024];
 	va_list arg;
 	va_start(arg, szFormat);
-	_vsnwprintf_s(szBuff, sizeof(szBuff), szFormat, arg);
+	std::vswprintf(szBuff, 1024, szFormat, arg);
 	va_end(arg);
 	std::wcout << szBuff;
 #endif
@@ -175,6 +182,11 @@ void dbg(const wchar_t* szFormat, ...)
 // called once by SDL_AppInit()
 bool init_world()
 {
+#if defined(__AVX512F__) && defined(ZRAY_X86)
+	g_use_simd = SDL_HasAVX512F();
+#elif defined(ZRAY_X86)
+	g_use_simd = SDL_HasAVX2();
+#endif
 
 	g_sky_texture_idx = 0;
 
@@ -209,7 +221,7 @@ void deinit_world()
 
 
 // called by SDL_AppIterate() and capped to max SCREEN_FPS_MAX
-void main_loop(Colour<BYTE>* src_pixels)
+void main_loop(ScreenPixel* src_pixels)
 {
 	bool offscreen = false;
 
@@ -220,7 +232,7 @@ void main_loop(Colour<BYTE>* src_pixels)
 		g_frame_buf[0].resize(gro_screen_len);
 		g_frame_buf[1].resize(gro_screen_len);
 	}
-	const Colour<BYTE>* finished = g_frame_have_prev ? g_frame_buf[g_frame_back].data() : nullptr;
+	const ScreenPixel* finished = g_frame_have_prev ? g_frame_buf[g_frame_back].data() : nullptr;
 
 	process_inputs();
 
@@ -309,7 +321,7 @@ void main_loop(Colour<BYTE>* src_pixels)
 
 	// While the threads work, hand the previous frame to the caller. The caller then uploads,
 	// draws the overlay and presents, all overlapped with rendering. Costs one frame of latency.
-	if (finished) std::memcpy(src_pixels, finished, gro_screen_len * sizeof(Colour<BYTE>));
+	if (finished) std::memcpy(src_pixels, finished, gro_screen_len * sizeof(ScreenPixel));
 	g_frame_have_prev = true;
 
 }
@@ -441,13 +453,13 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				{
 					g_pixels[YrH * SCREEN_WIDTH + XrW].fromFloatC(pixel);
 				} else {
-					Colour<BYTE> pixel_final;
+					ScreenPixel pixel_final;
 					pixel_final.fromFloatC(pixel);
 					for (z_size_t x = XrW; x < XrW + gro_screen_divisor; x++)
 					{
 						for (z_size_t y = YrH; y < YrH + gro_screen_divisor; y++)
 						{
-							Colour<BYTE>* p = &g_pixels[(y * SCREEN_WIDTH  +  x) % gro_screen_len];
+							ScreenPixel* p = &g_pixels[(y * SCREEN_WIDTH  +  x) % gro_screen_len];
 							*p = pixel_final;
 						}
 					}
@@ -506,50 +518,64 @@ std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that
 // multiple of the SIMD width with planes that can never be hit (normal = 0 so D = 0 fails "D > 0").
 // One instruction then tests the same ray against 8 (AVX2) or 16 (AVX-512) planes. The arithmetic is the
 // same as the scalar code, op for op (multiply then add, no FMA), so the image is bit-identical.
+//
+// The program has to start on any processor, so it can't just be compiled for AVX2. Only the functions marked
+// ZRAY_FN use it, and they're only called if the processor has it (g_use_simd). Everywhere else, including ARM,
+// the plain loops run instead. Both give the same picture.
+bool g_use_simd = false;	// set in init_world()
+#if defined(__GNUC__) && defined(ZRAY_X86)	// GCC and Clang must be told per function; MSVC needn't be
 #if defined(__AVX512F__)
+#define ZRAY_FN __attribute__((target("avx512f")))
+#else
+#define ZRAY_FN __attribute__((target("avx2")))
+#endif
+#else
+#define ZRAY_FN
+#endif
+#if defined(__AVX512F__) && defined(ZRAY_X86)
 #define ZRAY_SIMD 16
 typedef __m512 vf; typedef __m512i vi; typedef __mmask16 vm;
-static inline vf vset(float a) { return _mm512_set1_ps(a); }
-static inline vf vld(const float* p) { return _mm512_loadu_ps(p); }
-static inline vf vadd(vf a, vf b) { return _mm512_add_ps(a, b); }
-static inline vf vsub(vf a, vf b) { return _mm512_sub_ps(a, b); }
-static inline vf vmul(vf a, vf b) { return _mm512_mul_ps(a, b); }
-static inline vf vdiv(vf a, vf b) { return _mm512_div_ps(a, b); }
-static inline vf vsqrt(vf a) { return _mm512_sqrt_ps(a); }
-static inline vm vgt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GT_OQ); }
-static inline vm vge(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GE_OQ); }
-static inline vm vlt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LT_OQ); }
-static inline vm vle(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LE_OQ); }
-static inline vm vand(vm a, vm b) { return a & b; }
-static inline unsigned vbits(vm m) { return m; }
-static inline vm vexclude(vm m, const int* ids, int id) { return m & _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(ids), _mm512_set1_epi32(id)); }
-static inline void vst(float* p, vf a) { _mm512_storeu_ps(p, a); }
-#elif defined(__AVX2__)
+ZRAY_FN static inline vf vset(float a) { return _mm512_set1_ps(a); }
+ZRAY_FN static inline vf vld(const float* p) { return _mm512_loadu_ps(p); }
+ZRAY_FN static inline vf vadd(vf a, vf b) { return _mm512_add_ps(a, b); }
+ZRAY_FN static inline vf vsub(vf a, vf b) { return _mm512_sub_ps(a, b); }
+ZRAY_FN static inline vf vmul(vf a, vf b) { return _mm512_mul_ps(a, b); }
+ZRAY_FN static inline vf vdiv(vf a, vf b) { return _mm512_div_ps(a, b); }
+ZRAY_FN static inline vf vsqrt(vf a) { return _mm512_sqrt_ps(a); }
+ZRAY_FN static inline vm vgt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GT_OQ); }
+ZRAY_FN static inline vm vge(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GE_OQ); }
+ZRAY_FN static inline vm vlt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LT_OQ); }
+ZRAY_FN static inline vm vle(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LE_OQ); }
+ZRAY_FN static inline vm vand(vm a, vm b) { return a & b; }
+ZRAY_FN static inline unsigned vbits(vm m) { return m; }
+ZRAY_FN static inline vm vexclude(vm m, const int* ids, int id) { return m & _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(ids), _mm512_set1_epi32(id)); }
+ZRAY_FN static inline void vst(float* p, vf a) { _mm512_storeu_ps(p, a); }
+#elif defined(ZRAY_X86)
 #define ZRAY_SIMD 8
 typedef __m256 vf; typedef __m256 vm;
-static inline vf vset(float a) { return _mm256_set1_ps(a); }
-static inline vf vld(const float* p) { return _mm256_loadu_ps(p); }
-static inline vf vadd(vf a, vf b) { return _mm256_add_ps(a, b); }
-static inline vf vsub(vf a, vf b) { return _mm256_sub_ps(a, b); }
-static inline vf vmul(vf a, vf b) { return _mm256_mul_ps(a, b); }
-static inline vf vdiv(vf a, vf b) { return _mm256_div_ps(a, b); }
-static inline vf vsqrt(vf a) { return _mm256_sqrt_ps(a); }
-static inline vm vgt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GT_OQ); }
-static inline vm vge(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
-static inline vm vlt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
-static inline vm vle(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LE_OQ); }
-static inline vm vand(vm a, vm b) { return _mm256_and_ps(a, b); }
-static inline unsigned vbits(vm m) { return static_cast<unsigned>(_mm256_movemask_ps(m)); }
-static inline vm vexclude(vm m, const int* ids, int id) {
+ZRAY_FN static inline vf vset(float a) { return _mm256_set1_ps(a); }
+ZRAY_FN static inline vf vld(const float* p) { return _mm256_loadu_ps(p); }
+ZRAY_FN static inline vf vadd(vf a, vf b) { return _mm256_add_ps(a, b); }
+ZRAY_FN static inline vf vsub(vf a, vf b) { return _mm256_sub_ps(a, b); }
+ZRAY_FN static inline vf vmul(vf a, vf b) { return _mm256_mul_ps(a, b); }
+ZRAY_FN static inline vf vdiv(vf a, vf b) { return _mm256_div_ps(a, b); }
+ZRAY_FN static inline vf vsqrt(vf a) { return _mm256_sqrt_ps(a); }
+ZRAY_FN static inline vm vgt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GT_OQ); }
+ZRAY_FN static inline vm vge(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
+ZRAY_FN static inline vm vlt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
+ZRAY_FN static inline vm vle(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LE_OQ); }
+ZRAY_FN static inline vm vand(vm a, vm b) { return _mm256_and_ps(a, b); }
+ZRAY_FN static inline unsigned vbits(vm m) { return static_cast<unsigned>(_mm256_movemask_ps(m)); }
+ZRAY_FN static inline vm vexclude(vm m, const int* ids, int id) {
 	__m256i eq = _mm256_cmpeq_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(ids)), _mm256_set1_epi32(id));
 	return _mm256_andnot_ps(_mm256_castsi256_ps(eq), m);
 }
-static inline void vst(float* p, vf a) { _mm256_storeu_ps(p, a); }
+ZRAY_FN static inline void vst(float* p, vf a) { _mm256_storeu_ps(p, a); }
 #endif
 
 #ifdef ZRAY_SIMD
 // dot(r, (x,y,z)) for W planes, in the same order as Vec3::dot: (x*X + y*Y) + z*Z
-static inline vf vdot(vf rx, vf ry, vf rz, const float* X, const float* Y, const float* Z, int k) {
+ZRAY_FN static inline vf vdot(vf rx, vf ry, vf rz, const float* X, const float* Y, const float* Z, int k) {
 	return vadd(vadd(vmul(rx, vld(X + k)), vmul(ry, vld(Y + k))), vmul(rz, vld(Z + k)));
 }
 struct ViewPlanesSoA {
@@ -604,7 +630,7 @@ static inline bool shadow_plane_hit(const ShadowPlane& P, const Vec3& r)
 
 #ifdef ZRAY_SIMD
 // Index of the first plane in S (list order) that blocks r, ignoring object `self`; -1 if none.
-static inline int soa_first_hit(const ShadowPlanesSoA& S, const Vec3& r, int self)
+ZRAY_FN static inline int soa_first_hit(const ShadowPlanesSoA& S, const Vec3& r, int self)
 {
 	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f);
 	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
@@ -620,8 +646,8 @@ static inline int soa_first_hit(const ShadowPlanesSoA& S, const Vec3& r, int sel
 		m = vexclude(m, S.id.data() + k, self);
 		unsigned bits = vbits(m);
 		if (bits) {	// lowest lane = first in list order, as in the scalar loop
-			unsigned long lane; _BitScanForward(&lane, bits);
-			return k + static_cast<int>(lane);
+			const int lane = std::countr_zero(bits);
+			return k + lane;
 		}
 	}
 	return -1;
@@ -665,18 +691,18 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 
 	// 2) The rest of the list. Any hit will do: a shadow ray only needs to know *whether* it's blocked.
 #ifdef ZRAY_SIMD
-	{
+	if (g_use_simd) {
 		// The cached plane is not excluded: it was just tested and missed, so it misses again.
 		int k = soa_first_hit(g_lsoa[li], r, obj_id(OBJ));
 		if (k >= 0) { if (cache) *cache = k + 1; return true; }
 	}
-#else
+	else
+#endif
 	for (int k = 0; k < nP; k++) {
 		const ShadowPlane& P = L.planes[k];
 		if (k == lastP || P.obj == OBJ) continue;
 		if (shadow_plane_hit(P, r)) { if (cache) *cache = k + 1; return true; }
 	}
-#endif
 	for (int k = 0; k < nS; k++) {
 		if (k == lastS || L.spheres[k] == OBJ) continue;
 		if (test_sphere(L.spheres[k])) { if (cache) *cache = -(k + 1); return true; }
@@ -724,10 +750,10 @@ static inline bool static_blocked(z_size_t li, const Vec3& o, const Vec3& r, flo
 {
 	const LightLists& L = g_light_shadowers[li];
 #ifdef ZRAY_SIMD
-	if (soa_first_hit(g_lsoa_static[li], r, obj_id(self)) >= 0) return true;
-#else
-	for (const ShadowPlane& P : L.st_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
+	if (g_use_simd) { if (soa_first_hit(g_lsoa_static[li], r, obj_id(self)) >= 0) return true; }
+	else
 #endif
+	for (const ShadowPlane& P : L.st_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
 	for (auto* sp : L.st_spheres) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
 	return false;
 }
@@ -782,20 +808,12 @@ static inline float sphere_cover(const ZRay_Object* ball, const Vec3& o, const V
 
 thread_local int gtl_last_static[64];	// per light: static plane that last hid the whole lamp, + 1
 
-// Share of the lamp hidden by things that never move. Their shares are added: the sides of one thing, or
-// two walls that meet, sit next to each other in front of the lamp and don't overlap.
-static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
-{
-	const LightLists& L = g_light_shadowers[li];
-	int* last = li < 64 ? &gtl_last_static[li] : nullptr;
-	if (last && *last > 0 && *last <= static_cast<int>(L.st_planes.size())) {
-		const ShadowPlane& P = L.st_planes[*last - 1];
-		if (P.obj != self && plane_cover(P, r, L.lamp) >= 1) return 1;
-	}
-	float sum = 0;
 #ifdef ZRAY_SIMD
-	// Find the few planes that could touch the disc, then work those out one at a time.
+// The planes' part of static_cover(): find the few that could touch the disc, then work those out one at a time.
+ZRAY_FN static float static_planes_cover_simd(const LightLists& L, z_size_t li, const Vec3& r, const ZRay_Object* self, int* last)
+{
 	const ShadowPlanesSoA& S = g_lsoa_static[li];
+	float sum = 0;
 	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f), lamp = vset(L.lamp);
 	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
 		vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
@@ -812,19 +830,40 @@ static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, floa
 		m = vand(m, vand(vge(vadd(vD, hv), zero), vle(vsub(vD, hv), vmul(vld(S.lenB.data() + k), D))));
 		m = vexclude(m, S.id.data() + k, obj_id(self));
 		for (unsigned bits = vbits(m); bits; bits &= bits - 1) {
-			unsigned long lane; _BitScanForward(&lane, bits);
-			const int i = k + static_cast<int>(lane);
-#else
-	{
-		for (int i = 0; i < static_cast<int>(L.st_planes.size()); i++) {
-			if (L.st_planes[i].obj == self) continue;
-#endif
+			const int lane = std::countr_zero(bits);
+			const int i = k + lane;
 			float c = plane_cover(L.st_planes[i], r, L.lamp);
 			if (c >= 1) { if (last) *last = i + 1; return 1; }
 			sum += c;
 			if (sum >= 1) return 1;
 		}
 	}
+	return sum;
+}
+#endif
+
+// Share of the lamp hidden by things that never move. Their shares are added: the sides of one thing, or
+// two walls that meet, sit next to each other in front of the lamp and don't overlap.
+static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+{
+	const LightLists& L = g_light_shadowers[li];
+	int* last = li < 64 ? &gtl_last_static[li] : nullptr;
+	if (last && *last > 0 && *last <= static_cast<int>(L.st_planes.size())) {
+		const ShadowPlane& P = L.st_planes[*last - 1];
+		if (P.obj != self && plane_cover(P, r, L.lamp) >= 1) return 1;
+	}
+	float sum = 0;
+#ifdef ZRAY_SIMD
+	if (g_use_simd) sum = static_planes_cover_simd(L, li, r, self, last);
+	else
+#endif
+	for (int i = 0; i < static_cast<int>(L.st_planes.size()) && sum < 1; i++) {
+		if (L.st_planes[i].obj == self) continue;
+		float c = plane_cover(L.st_planes[i], r, L.lamp);
+		if (c >= 1 && last) *last = i + 1;
+		sum += c;
+	}
+	if (sum >= 1) return 1;
 	for (auto* sp : L.st_spheres) if (sp != self) sum += sphere_cover(sp, o, r, r_len, L.lamp);
 	return std::min(sum, 1.0f);
 }
@@ -1155,36 +1194,41 @@ static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, 
 	v = std::acos(qy) / Pi;
 }
 
+#ifdef ZRAY_SIMD
+template<bool CLIP> ZRAY_FN static inline void nearest_plane_simd(const PlaneView& V, const Vec3& r, float Rmin, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
+{
+	const ViewPlanesSoA& S = V.soa;
+	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f), tmin = vset(Rmin);
+	alignas(64) float Da[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
+	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+		vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+		vm m = vand(vgt(D, zero), vlt(vld(S.tD.data() + k), vmul(vset(R), D)));
+		if constexpr (CLIP) m = vand(m, vgt(vld(S.tD.data() + k), vmul(tmin, D)));
+		if (!vbits(m)) continue;
+		vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
+		m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+		vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
+		m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
+		unsigned bits = vbits(m);
+		if (!bits) continue;
+		vst(Da, D); vst(D2a, D2); vst(D3a, D3);
+		while (bits) {	// usually one lane; take them in list order like the scalar loop
+			const int lane = std::countr_zero(bits); bits &= bits - 1;
+			float tD = S.tD[k + lane];
+			if (tD >= R * Da[lane]) continue;	// R may have shrunk since the block test
+			float invD = 1.0f / Da[lane];
+			R = tD * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
+		}
+	}
+}
+#endif
+
 // Nearest plane along r from V's eye, closer than R. CLIP: and further than Rmin (the mirror's distance).
 template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const Vec3& r, float Rmin, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
 {
 #ifdef ZRAY_SIMD
-	{
-		const ViewPlanesSoA& S = V.soa;
-		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f), tmin = vset(Rmin);
-		alignas(64) float Da[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
-		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
-			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
-			vm m = vand(vgt(D, zero), vlt(vld(S.tD.data() + k), vmul(vset(R), D)));
-			if constexpr (CLIP) m = vand(m, vgt(vld(S.tD.data() + k), vmul(tmin, D)));
-			if (!vbits(m)) continue;
-			vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
-			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
-			vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
-			m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
-			unsigned bits = vbits(m);
-			if (!bits) continue;
-			vst(Da, D); vst(D2a, D2); vst(D3a, D3);
-			while (bits) {	// usually one lane; take them in list order like the scalar loop
-				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
-				float tD = S.tD[k + lane];
-				if (tD >= R * Da[lane]) continue;	// R may have shrunk since the block test
-				float invD = 1.0f / Da[lane];
-				R = tD * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
-			}
-		}
-	}
-#else
+	if (g_use_simd) { nearest_plane_simd<CLIP>(V, r, Rmin, R, bestU, bestV, MyFace); return; }
+#endif
 	for (const ViewPlane& P : V.planes)
 	{
 		float D = r.dot(P.n);
@@ -1198,8 +1242,38 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 		float invD = 1.0f / D;
 		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
 	}
-#endif
 }
+
+#ifdef ZRAY_SIMD
+// Nearest of every plane, for a ray that starts at o.
+ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
+{
+	const AnyPlanesSoA& S = g_asoa;
+	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), zero = vset(0.0f);
+	alignas(64) float Da[ZRAY_SIMD], Ta[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
+	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+		vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+		vf sx = vsub(vld(S.sx.data() + k), ox), sy = vsub(vld(S.sy.data() + k), oy), sz = vsub(vld(S.sz.data() + k), oz);
+		vf tD = vdot(sx, sy, sz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+		vm m = vand(vand(vgt(D, zero), vgt(tD, zero)), vlt(tD, vmul(vset(R), D)));
+		if (!vbits(m)) continue;
+		vf cx = vsub(vmul(sy, rz), vmul(sz, ry)), cy = vsub(vmul(sz, rx), vmul(sx, rz)), cz = vsub(vmul(sx, ry), vmul(sy, rx));
+		vf D2 = vdot(cx, cy, cz, S.bx.data(), S.by.data(), S.bz.data(), k);
+		m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+		vf D3 = vsub(zero, vdot(cx, cy, cz, S.ax.data(), S.ay.data(), S.az.data(), k));
+		m = vand(m, vand(vge(D3, zero), vle(D3, D)));
+		unsigned bits = vbits(m);
+		if (!bits) continue;
+		vst(Da, D); vst(Ta, tD); vst(D2a, D2); vst(D3a, D3);
+		while (bits) {
+			const int lane = std::countr_zero(bits); bits &= bits - 1;
+			if (Ta[lane] >= R * Da[lane]) continue;
+			float invD = 1.0f / Da[lane];
+			R = Ta[lane] * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
+		}
+	}
+}
+#endif
 
 // Follow a ray that starts anywhere. trace() can't do this: its plane list is culled and precomputed for
 // rays from the camera. Here every plane is tested the long way: s-o, then a cross product per ray.
@@ -1220,33 +1294,9 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 	else
 #ifdef ZRAY_SIMD
-	{
-		const AnyPlanesSoA& S = g_asoa;
-		const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), zero = vset(0.0f);
-		alignas(64) float Da[ZRAY_SIMD], Ta[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
-		for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
-			vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
-			vf sx = vsub(vld(S.sx.data() + k), ox), sy = vsub(vld(S.sy.data() + k), oy), sz = vsub(vld(S.sz.data() + k), oz);
-			vf tD = vdot(sx, sy, sz, S.nx.data(), S.ny.data(), S.nz.data(), k);
-			vm m = vand(vand(vgt(D, zero), vgt(tD, zero)), vlt(tD, vmul(vset(R), D)));
-			if (!vbits(m)) continue;
-			vf cx = vsub(vmul(sy, rz), vmul(sz, ry)), cy = vsub(vmul(sz, rx), vmul(sx, rz)), cz = vsub(vmul(sx, ry), vmul(sy, rx));
-			vf D2 = vdot(cx, cy, cz, S.bx.data(), S.by.data(), S.bz.data(), k);
-			m = vand(m, vand(vge(D2, zero), vle(D2, D)));
-			vf D3 = vsub(zero, vdot(cx, cy, cz, S.ax.data(), S.ay.data(), S.az.data(), k));
-			m = vand(m, vand(vge(D3, zero), vle(D3, D)));
-			unsigned bits = vbits(m);
-			if (!bits) continue;
-			vst(Da, D); vst(Ta, tD); vst(D2a, D2); vst(D3a, D3);
-			while (bits) {
-				unsigned long lane; _BitScanForward(&lane, bits); bits &= bits - 1;
-				if (Ta[lane] >= R * Da[lane]) continue;
-				float invD = 1.0f / Da[lane];
-				R = Ta[lane] * invD; bestU = D2a[lane] * invD; bestV = D3a[lane] * invD; MyFace = S.obj[k + lane];
-			}
-		}
-	}
-#else
+	if (g_use_simd) any_plane_simd(o, r, R, bestU, bestV, MyFace);
+	else
+#endif
 	for (auto* P : g_objects_in_view)
 	{
 		if (P->pType != 1) continue;
@@ -1263,7 +1313,6 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		float invD = 1.0f / D;
 		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P;
 	}
-#endif
 	for (auto* tob : g_view_spheres)
 	{
 		Vec3 Lv = tob->s - o;
@@ -1755,7 +1804,7 @@ inline void set_plane(ZRay_Object& Mesh, Vec3 s, Vec3 da, Vec3 db) {
 	Mesh.pre_compute();
 }
 
-inline z_size_t create_plane(Vec3 s, Vec3 da, Vec3 db, Colour<float> c, long tx, UV tx_mult) {
+inline z_size_t create_plane(Vec3 s, Vec3 da, Vec3 db, Colour<float> c, int32_t tx, UV tx_mult) {
 
 	ZRay_Object Mesh;// = g_objects[g_objects_cnt];
 	Mesh.idx = g_objects_cnt;
@@ -1774,7 +1823,7 @@ inline z_size_t create_plane(Vec3 s, Vec3 da, Vec3 db, Colour<float> c, long tx,
 }
 
 
-inline z_size_t create_sphere(Vec3 s, float radius, Colour<float> c, long tx, UV tx_mult)
+inline z_size_t create_sphere(Vec3 s, float radius, Colour<float> c, int32_t tx, UV tx_mult)
 {
 	ZRay_Object Mesh; //' = g_objects[g_objects_cnt];
 	Mesh.idx = g_objects_cnt;
@@ -1794,7 +1843,7 @@ inline z_size_t create_sphere(Vec3 s, float radius, Colour<float> c, long tx, UV
 }
 
 
-inline z_size_t create_box(Vec3 s, Vec3 e, Colour<float> c, long tx, UV tx_mult)
+inline z_size_t create_box(Vec3 s, Vec3 e, Colour<float> c, int32_t tx, UV tx_mult)
 {
 	z_size_t StartInd = 0;
 	StartInd = create_plane({ s.x + e.x, s.y + e.y, s.z }, { -e.x, 0, 0 }, { 0, -e.y, 0 }, c, tx,tx_mult);
@@ -1987,7 +2036,7 @@ void load_world(void)
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
 	for (auto& o : g_objects)
-		if (o.material.bump != 0 && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<long>(g_textures_cnt))
+		if (o.material.bump != 0 && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt))
 		{
 			derive_normals(g_textures[o.SurfaceTexture], o.material.joints);
 			build_normal_mips(g_textures[o.SurfaceTexture]);

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <algorithm>
+#include <type_traits>
 #include <vector>
 #include <SDL3/SDL.h>
 #include "z_math.h"
@@ -367,6 +370,16 @@ struct Colour {
 	}
 };
 
+// A finished pixel, in the byte order SDL calls BGRX32. Graphics drivers generally take it as it is;
+// in the order Colour uses, SDL has to convert the whole picture every frame.
+struct ScreenPixel {
+	BYTE b, g, r, x;
+	inline void fromFloatC(const Colour<float>& c)
+	{
+		r = static_cast<BYTE>(c.r * 255); g = static_cast<BYTE>(c.g * 255); b = static_cast<BYTE>(c.b * 255); x = 255;
+	}
+};
+
 
 
 // How a surface finish responds to light, on top of its colour and texture. The defaults are plain matte.
@@ -410,7 +423,7 @@ struct ZRay_Object
 	Colour<float> colour;
 	Vec3 n;
 	Vec3 nu;
-	long SurfaceTexture;
+	int32_t SurfaceTexture;
 	float SurfaceMultW;
 	float SurfaceMultH;
 	float radius_squared;

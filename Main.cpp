@@ -32,7 +32,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 	window = SDL_CreateWindow(Z_WINDOW_TITLE, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 	renderer = SDL_CreateRenderer(window, NULL);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-	g_pixels = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBX8888, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
+	g_pixels = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_BGRX32, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
 
     t1 = SDL_GetTicks();
 
@@ -96,7 +96,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
                 SDL_memset4(data, 0, SCREEN_WIDTH * SCREEN_HEIGHT);
             #endif
 
-            main_loop((Colour<BYTE>*)data);
+            main_loop(static_cast<ScreenPixel*>(data));
             
 
         }
@@ -108,6 +108,10 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         render_text_overlay(renderer);
 
         SDL_RenderPresent(renderer);
+    }
+    else {
+        // Nothing to do until the next frame is due. Sleep, because the render threads want this core.
+        SDL_Delay(static_cast<Uint32>(SCREEN_TICKS_PER_FRAME + 1 - delta));
     }
     return SDL_APP_CONTINUE;  /* carry on with the program! */
 }

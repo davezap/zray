@@ -15,6 +15,15 @@ Each row is the full picture with the feature on, compared with the same picture
 | 8 bounces instead of 2 (V) | +1.1 (+4%) | +5.1 (+6%) | +1.1 (+4%) | +1.0 (+1%) | +17.4 (+7%) | 19 Dec 2026, `039b14d` |
 | Half-detail faint reflections (F) | -5.3 (-15%) | -21.0 (-21%) | -2.1 (-7%) | -4.7 (-5%) | -53.1 (-18%) | 19 Dec 2026, `039b14d` |
 
+**The starting lights changed on 19 Dec 2026.** The table above uses the old start, with only light 1 (the one that moves
+with you). The world now starts with lights 5 and 6 on and light 1 off. Two lights cost more than one. Full picture, ms
+per frame, best of 3:
+
+| | Start, 16 threads | Start, 1 thread | Mirror, 16 threads | Mirror, 1 thread |
+|---|---|---|---|---|
+| Light 1 only (old) | 28.8 | 212.7 | 27.3 | 264.0 |
+| Lights 5 and 6 (new) | 33.2 | 313.2 | 35.0 | 299.2 |
+
 The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the panel, 0.02 ms with only the top bar
 (19 Dec 2026, time to hand the drawing to the graphics card).
 

@@ -1875,13 +1875,8 @@ void load_world(void)
 	}
 
 
-	// It's handy to disable all but one light when debugging.
-	
-	for (a = 0; a < g_lights_cnt; a++)
-	{
-		if(a!=0) g_lights[a].Enabled = false;
-	}
-	
+	// Which lights start on is up to each light's "enabled" in world.json.
+
 	// Done.
 
 	// Materials: an optional table of named finishes that objects refer to.

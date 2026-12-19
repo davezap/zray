@@ -438,8 +438,11 @@ struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in f
 // What the fog needs to know about each pixel of a tile (see fog_tile).
 struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; };
 static void fog_tile(std::vector<FogPixel>& px, int W, int H);
+// A pixel that has found its wall but hasn't been lit yet (see light_tile).
+struct EyeHit { Vec3 r; float R, u, v; struct ZRay_Object* face; int next; };
+static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
 static void fog_start_tile(int x0, int y0, int size);
-static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0);
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0, EyeHit* later = nullptr);
 extern float g_fog_sigma;
 
 void render_thread(BYTE thread_num, uint32_t start_gen)
@@ -448,6 +451,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 	uint32_t seen_gen = start_gen;
 	std::vector<FogPixel> fog_px;
+	std::vector<EyeHit> hits;
 	for (;;)
 	{
 		// Sleep until main starts a new frame (or asks us to exit).
@@ -469,8 +473,8 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		const auto grid = std::make_unique<ReflGrid>();
 		const int TILE = 40, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
-		const bool foggy = g_fog_sigma > 0 && gro_screen_divisor == 1 && !g_option_antialias;	// fog a whole tile at once (otherwise trace() does it)
-		if (foggy) fog_px.resize(static_cast<size_t>(TILE) * TILE);
+		const bool tiled = gro_screen_divisor == 1 && !g_option_antialias;	// light and fog a whole tile at once (otherwise trace() does it)
+		if (tiled) { fog_px.resize(static_cast<size_t>(TILE) * TILE); hits.resize(fog_px.size()); }
 
 		// Exposure, then onto the screen.
 		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow) {
@@ -551,10 +555,12 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				pixel /= n;
 				*/
 
-				if (foggy) {
+				if (tiled) {
 					FogPixel& p = fog_px[static_cast<size_t>(at.y) * TILE + at.x];
 					p.pixel = pixel; p.glow = glow; p.r = pixelPos;
-					p.T = trace_eye(gtl_camera.fp, pixelPos, &at, p.pixel, p.glow, &p.hit);
+					EyeHit& h = hits[static_cast<size_t>(at.y) * TILE + at.x];
+					h.face = nullptr;
+					p.T = trace_eye(gtl_camera.fp, pixelPos, &at, p.pixel, p.glow, &p.hit, 0, g_use_simd ? &h : nullptr);
 					continue;
 				}
 
@@ -583,8 +589,9 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			}
 
 		}
-		if (foggy) {
-			fog_tile(fog_px, TILE, TILE);
+		if (tiled) {
+			if (g_use_simd) light_tile(hits, fog_px, TILE, grid.get());
+			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
 		} // OPT tile loop
@@ -1821,17 +1828,21 @@ static bool blend_reflection(const PixelPos& P, const ZRay_Object* M, const Plan
 
 float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
 
+// The light falling on a point: what shade() works out first.
+struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; };
+
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
 // the ray came straight from the eye, or null.
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Material& mat = MyFace->material;
 	const bool shiny = g_option_specular && mat.specular > 0, glass = mat.glass > 0 && MyFace->pType == 2;
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
-	if (g_option_lighting && MyFace->casts_shadows)
+	if (lit) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; }	// worked out already, 8 pixels at a time
+	else if (g_option_lighting && MyFace->casts_shadows)
 	{
 		Vec3 sphere_n;
 		float tint = 1;
@@ -2003,6 +2014,176 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.b += focused.b * MyFace->colour.b;
 	}
 	if (!MyFace->casts_shadows) pixel.a = 1;
+}
+
+#ifdef ZRAY_SIMD
+// The lighting half of shade(), for up to ZRAY_SIMD pixels that all see the same wall. Same sums in the same order,
+// so the same picture. The awkward pixels (at the edge of a shadow, or with the box or a ball near the line to the
+// lamp) are found 8 at a time, and then each is done on its own by light_visible().
+ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* out)
+{
+	const int W = ZRAY_SIMD;
+	struct Row { alignas(64) float v[ZRAY_SIMD]; };
+	const Material& mat = face->material;
+	const Vec3 fn = face->nu, eye = gtl_camera.fp;
+	const vf zero = vset(0), one = vset(1);
+	Row ax, ay, az, aR;
+	for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; ax.v[k] = e.r.x; ay.v[k] = e.r.y; az.v[k] = e.r.z; aR.v[k] = e.R; }
+	const vf rx = vld(ax.v), ry = vld(ay.v), rz = vld(az.v), R = vld(aR.v);
+	const vf px = vadd(vset(eye.x), vmul(rx, R)), py = vadd(vset(eye.y), vmul(ry, R)), pz = vadd(vset(eye.z), vmul(rz, R));
+	Row X, Y, Z; vst(X.v, px); vst(Y.v, py); vst(Z.v, pz);
+
+	vf nx = vset(fn.x), ny = vset(fn.y), nz = vset(fn.z);
+	const bool bumpy = g_option_bump && mat.bump != 0 && face->SurfaceTexture != -1 && !g_textures[face->SurfaceTexture].normal_mips.empty();
+	if (bumpy) {
+		const Texture& T = g_textures[face->SurfaceTexture];
+		const vf d = vadd(vadd(vmul(rx, nx), vmul(ry, ny)), vmul(rz, nz)), slant = vmax(vmax(d, vsub(zero, d)), vset(0.02f));
+		Row tex, ta, tb, tz;
+		vst(tex.v, vdiv(vdiv(vmul(vmul(vdiv(R, vset(std::fabs(static_cast<float>(gro_eye)))), vset(T.bmWidth)), vset(std::fabs(face->SurfaceMultW))), vset(face->dA_len)), vsqrt(slant)));
+		for (int k = 0; k < W; k++) {
+			const EyeHit& e = *h[std::min(k, n - 1)];
+			const Vec3 t = T.get_normal(e.u * face->SurfaceMultW + face->SurfaceStartW, e.v * face->SurfaceMultH + face->SurfaceStartH, tex.v[k]);
+			ta.v[k] = face->SurfaceMultW < 0 ? -t.x : t.x; tb.v[k] = face->SurfaceMultH < 0 ? -t.y : t.y; tz.v[k] = t.z;
+		}
+		const vf a = vmul(vset(mat.bump), vld(ta.v)), b = vmul(vset(mat.bump), vld(tb.v)), c = vld(tz.v);
+		const Vec3& A = face->dAu, & B = face->dBu;
+		nx = vsub(vsub(vmul(nx, c), vmul(vset(A.x), a)), vmul(vset(B.x), b));
+		ny = vsub(vsub(vmul(ny, c), vmul(vset(A.y), a)), vmul(vset(B.y), b));
+		nz = vsub(vsub(vmul(nz, c), vmul(vset(A.z), a)), vmul(vset(B.z), b));
+		const vf k = vdiv(one, vsqrt(vadd(vadd(vmul(nx, nx), vmul(ny, ny)), vmul(nz, nz))));
+		nx = vmul(nx, k); ny = vmul(ny, k); nz = vmul(nz, k);
+	}
+
+	const bool shiny = g_option_specular && mat.specular > 0;
+	vf lr = zero, lg = zero, lb = zero, gr = zero, gg = zero, gb = zero;
+	z_size_t li = 0;
+	for (auto* L : g_lights_active) {
+		const z_size_t me = li++;
+		const LightLists& Q = g_light_shadowers[me];
+		const bool sun_in = g_ground.on && face->indoors && L->Type == 3;
+		if (g_ground.on && !face->indoors && L->stays_in) continue;
+		unsigned skip = 0;
+		if (sun_in) {
+			for (int k = 0; k < n; k++) if (sun_shut_out({ X.v[k], Y.v[k], Z.v[k] }, Q.lamp / SUN_FAR)) skip |= 1u << k;
+			if (skip == (1u << n) - 1) continue;
+		}
+		const vf dx = vsub(px, vset(L->s.x)), dy = vsub(py, vset(L->s.y)), dz = vsub(pz, vset(L->s.z));
+		const vf len2 = vadd(vadd(vmul(dx, dx), vmul(dy, dy)), vmul(dz, dz)), len = vsqrt(len2), inv = vdiv(one, len);
+		vf F = one;
+		if (L->Type == 2) {
+			const Vec3 ld = L->s - L->direction;
+			const float C = L->Cone, full = 1 - (L->FuzFactor * C), edge = 1 - C;
+			const vf dot = vadd(vadd(vmul(vset(ld.x), dx), vmul(vset(ld.y), dy)), vmul(vset(ld.z), dz));
+			const vf c = vdiv(vmul(vsub(zero, dot), inv), vset(ld.length()));
+			F = vpick(vle(c, vset(full)), vdiv(vsub(c, vset(edge)), vset(full - edge)), one);
+			F = vpick(vand(vge(c, vset(edge)), vle(c, one)), F, zero);
+		}
+		if (bumpy) F = vpick(vgt(vadd(vadd(vmul(vset(fn.x), dx), vmul(vset(fn.y), dy)), vmul(vset(fn.z), dz)), zero), F, zero);	// light is behind the surface, however it's tilted
+		F = vmul(F, vmul(vadd(vadd(vmul(nx, dx), vmul(ny, dy)), vmul(nz, dz)), inv));
+		F = vpick(vand(vgt(F, zero), vle(F, one)), F, zero);
+		Row f; vst(f.v, F);
+		for (int k = 0; k < n; k++) if (skip >> k & 1) f.v[k] = 0;
+
+		if (g_option_shadows) {
+			// Which pixels' lines to the lamp pass near something that moves, or a glass ball?
+			unsigned lit = vbits(vgt(vld(f.v), zero)) & ((1u << n) - 1), near_it = 0;
+			const int Lidx = static_cast<int>(L - g_lights.data());
+			const ShadowMask* M = nullptr;
+			if (Q.lamp > 0 && g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && face->dA_len < BIG_PLANE && face->dB_len < BIG_PLANE && !is_dynamic_object(face)) {
+				const ShadowMask& m = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(face)];
+				if (m.state.load(std::memory_order_acquire) == 2) M = &m;
+			}
+			if (M && lit) {
+				auto near_ball = [&](const Vec3& c, float reach, float lamp, bool box) ZRAY_FN -> unsigned {
+					const vf ox = vset(c.x - L->s.x), oy = vset(c.y - L->s.y), oz = vset(c.z - L->s.z);
+					vf t = vdiv(vadd(vadd(vmul(ox, dx), vmul(oy, dy)), vmul(oz, dz)), vmul(len, len));
+					vm on = box ? vge(one, zero) : vand(vgt(t, zero), vlt(t, one));
+					if (box) t = vmin(vmax(t, zero), one);
+					const vf ex = vsub(vmul(dx, t), ox), ey = vsub(vmul(dy, t), oy), ez = vsub(vmul(dz, t), oz);
+					const vf far_ = box ? vset(reach + lamp) : vadd(vset(reach), vmul(vset(lamp), vsub(one, t)));
+					return vbits(vand(on, vle(vadd(vadd(vmul(ex, ex), vmul(ey, ey)), vmul(ez, ez)), vmul(far_, far_))));
+				};
+				if (g_dyn_radius2 >= 0) near_it |= near_ball(g_dyn_centre, g_dyn_radius, Q.lamp, true);
+				for (auto* sp : Q.dyn_spheres) near_it |= near_ball(sp->s, std::sqrt(sp->radius_squared) + 0.01f, Q.lamp, false);
+				for (auto* sp : Q.glass) near_it |= near_ball(sp->s, std::sqrt(sp->radius_squared) + 0.01f, Q.lamp, false);
+			}
+			Row DX, DY, DZ, LEN; bool stored = false;
+			for (int k = 0; k < n; k++) {
+				if (!(lit >> k & 1)) continue;
+				const EyeHit& e = *h[k];
+				const int m = M ? mask_lookup(*M, e.u, e.v) : -1;
+				if (m == 0) { f.v[k] = 0; continue; }
+				if (m == 1 && !(near_it >> k & 1)) continue;
+				if (!stored) { vst(DX.v, dx); vst(DY.v, dy); vst(DZ.v, dz); vst(LEN.v, len); stored = true; }
+				float vis = light_visible(L, me, { DX.v[k], DY.v[k], DZ.v[k] }, LEN.v[k], face, e.u, e.v);
+				if (vis > 1) {
+					const float q = f.v[k] * (vis - 1);
+					out[k].focused.r += L->colour.r * q; out[k].focused.g += L->colour.g * q; out[k].focused.b += L->colour.b * q;
+					vis = 1;
+				}
+				f.v[k] *= vis;
+			}
+		}
+		F = vld(f.v);
+		const vf cr = vset(L->colour.r), cg = vset(L->colour.g), cb = vset(L->colour.b);
+		lr = vadd(lr, vmul(cr, F)); lg = vadd(lg, vmul(cg, F)); lb = vadd(lb, vmul(cb, F));
+		if (shiny) {
+			const vf hx = vadd(vmul(dx, inv), rx), hy = vadd(vmul(dy, inv), ry), hz = vadd(vmul(dz, inv), rz);
+			const vf nh = vadd(vadd(vmul(nx, hx), vmul(ny, hy)), vmul(nz, hz));
+			vf x = vdiv(nh, vsqrt(vadd(vadd(vmul(hx, hx), vmul(hy, hy)), vmul(hz, hz)))), p = one;
+			for (int q = mat.shininess; q; q >>= 1, x = vmul(x, x)) if (q & 1) p = vmul(p, x);
+			const vf k = vpick(vand(vgt(nh, zero), vgt(F, zero)), vmul(vmul(vset(mat.specular), F), p), zero);
+			gr = vadd(gr, vmul(cr, k)); gg = vadd(gg, vmul(cg, k)); gb = vadd(gb, vmul(cb, k));
+		}
+	}
+
+	if (g_option_ambient) {
+		Row op, day; bool sunny = false;
+		for (int k = 0; k < W; k++) { op.v[k] = 1; day.v[k] = !g_ground.on ? 0 : face->indoors ? g_ground.daylight(Z.v[k]) : 1; sunny |= day.v[k] > 0; }
+		if (g_option_ao) for (int k = 0; k < n; k++) op.v[k] = openness(face, { X.v[k], Y.v[k], Z.v[k] }, -fn, h[k]->u, h[k]->v);
+		const vf above = vadd(vset(0.5f), vmul(vset(0.5f), ny)), k = vld(op.v), D = vld(day.v), room = vmul(k, vsub(one, D)), sky = vmul(k, D);
+		auto mix = [&](vf& to, vf part, float lo, float hi) ZRAY_FN { to = vadd(to, vmul(part, vadd(vset(lo), vmul(vset(hi - lo), above)))); };
+		mix(lr, room, g_ambient_below.r, g_ambient_above.r); mix(lg, room, g_ambient_below.g, g_ambient_above.g); mix(lb, room, g_ambient_below.b, g_ambient_above.b);
+		if (sunny) { mix(lr, sky, g_day_below.r, g_day_above.r); mix(lg, sky, g_day_below.g, g_day_above.g); mix(lb, sky, g_day_below.b, g_day_above.b); }
+	}
+	Row a[6]; vst(a[0].v, lr); vst(a[1].v, lg); vst(a[2].v, lb); vst(a[3].v, gr); vst(a[4].v, gg); vst(a[5].v, gb);
+	for (int k = 0; k < n; k++) { out[k].light = { 0, a[2].v[k], a[1].v[k], a[0].v[k] }; out[k].glow = { 0, a[5].v[k], a[4].v[k], a[3].v[k] }; }
+}
+#endif
+
+// Light and colour the pixels of a tile that hit a wall, wall by wall.
+static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid)
+{
+#ifdef ZRAY_SIMD
+	const Vec3 eye = gtl_camera.fp;
+	struct Wall { ZRay_Object* face; int first, last; };
+	static thread_local std::vector<Wall> walls;
+	walls.clear();
+	for (int k = 0; k < static_cast<int>(hits.size()); k++) {
+		EyeHit& e = hits[k];
+		if (!e.face) continue;
+		e.next = -1;
+		size_t w = walls.size();
+		while (w && walls[w - 1].face != e.face) w--;
+		if (w) { hits[walls[w - 1].last].next = k; walls[w - 1].last = k; }
+		else walls.push_back({ e.face, k, k });
+	}
+	for (const Wall& w : walls) {
+		const bool wide = g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
+		for (int k = w.first; k >= 0;) {
+			EyeHit* group[ZRAY_SIMD]; int at[ZRAY_SIMD], n = 0;
+			for (; k >= 0 && n < ZRAY_SIMD; k = hits[k].next) { group[n] = &hits[k]; at[n++] = k; }
+			Lit lit[ZRAY_SIMD];
+			if (wide) light_wide(w.face, n, group, lit);
+			for (int q = 0; q < n; q++) {
+				const EyeHit& e = *group[q];
+				FogPixel& p = px[at[q]];
+				const PixelPos pos = { grid, at[q] % W, at[q] / W };
+				shade(e.r, eye + e.r * e.R, w.face, e.u, e.v, e.R, g_reflect_depth, 1, &pos, p.pixel, p.glow, wide ? &lit[q] : nullptr);
+			}
+		}
+	}
+#endif
 }
 
 // u, v on a sphere. Only worked out for the nearest hit.
@@ -2182,7 +2363,7 @@ void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<fl
 }
 
 // Returns how far away the thing it hit is.
-static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit, int tries)
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit, int tries, EyeHit* later)
 {
 	Vec3 r = r_in;
 	float R = 10000000;
@@ -2208,13 +2389,14 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
-		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1); }
+		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1, later); }
 		if (crack && g_ground.on) return 1;
 		if (g_sky_on) { add_sky(r, pixel, glow); pixel.a += SKY_ALPHA; return R; }
 		pixel.g += r.z * 0.5f; pixel.r += r.x * 0.5f; pixel.b += r.y * 0.5f;
 		return R;
 	}
 
+	if (later && MyFace->pType == 1) { later->r = r; later->R = R; later->u = bestU; later->v = bestV; later->face = MyFace; return R; }
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }

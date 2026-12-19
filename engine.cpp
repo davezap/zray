@@ -1765,6 +1765,7 @@ static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_
 
 // Fog for one tile, done after everything in it has been traced. Fog is smooth, so it's worked out for every
 // second pixel and blended in between, except where the pixels show different things.
+const float FOG_AGREE = 0.1f;		// the four may differ by this share and still be blended
 static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 {
 	float far_ = 0;
@@ -1772,20 +1773,38 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	const std::vector<FogLight>& near_here = fog_near(nullptr, far_);
 	const Vec3& o = gtl_camera.fp;
 	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true, fog_way(o, p.r, p.T, g_eye_in, p.hit)); };
-	auto is_node = [](int x, int size) { return (x & 1) == 0 || x == size - 1; };
 #ifdef ZRAY_FOG_REFERENCE
 	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
 	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
 	return;
 #endif
-	for (int y = 0; y < H; y++) if (is_node(y, H)) for (int x = 0; x < W; x++) if (is_node(x, W)) exact(x, y);
-	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-		const int dx = is_node(x, W) ? 0 : 1, dy = is_node(y, H) ? 0 : 1;
-		if (!dx && !dy) continue;
-		FogPixel& p = px[y * W + x];
-		const FogPixel* n[4] = { &px[(y - dy) * W + x - dx], &px[(y - dy) * W + x + dx], &px[(y + dy) * W + x - dx], &px[(y + dy) * W + x + dx] };
-		if (n[0]->hit != p.hit || n[1]->hit != p.hit || n[2]->hit != p.hit || n[3]->hit != p.hit) { exact(x, y); continue; }
-		p.caught = { (n[0]->caught.a + n[1]->caught.a + n[2]->caught.a + n[3]->caught.a) * 0.25f, (n[0]->caught.b + n[1]->caught.b + n[2]->caught.b + n[3]->caught.b) * 0.25f, (n[0]->caught.g + n[1]->caught.g + n[2]->caught.g + n[3]->caught.g) * 0.25f, (n[0]->caught.r + n[1]->caught.r + n[2]->caught.r + n[3]->caught.r) * 0.25f };	// a, b, g, r
+	// Fog is smooth nearly everywhere, so work it out at every 8th pixel and then halve the gaps. A pixel in a gap gets
+	// the blend of the four round it if they all see the same thing and nearly agree; otherwise it's worked out too.
+	// The last gap, one pixel wide, is filled in without asking whether they agree.
+	const int FIRST = 8;
+	auto on = [](int x, int size, int step) { return x % step == 0 || x == size - 1; };
+	for (int y = 0; y < H; y++) if (on(y, H, FIRST)) for (int x = 0; x < W; x++) if (on(x, W, FIRST)) exact(x, y);
+	for (int step = FIRST; step > 1; step /= 2) {
+		for (int y = 0; y < H; y++) {
+			if (!on(y, H, step / 2)) continue;
+			const bool yn = on(y, H, step);
+			const int y0 = yn ? y : y - y % step, y1 = yn ? y : std::min(y0 + step, H - 1);
+			for (int x = 0; x < W; x++) {
+				const bool xn = on(x, W, step);
+				if ((xn && yn) || !on(x, W, step / 2)) continue;
+				const int x0 = xn ? x : x - x % step, x1 = xn ? x : std::min(x0 + step, W - 1);
+				FogPixel& p = px[y * W + x];
+				const FogPixel& a = px[y0 * W + x0], & b = px[y0 * W + x1], & c = px[y1 * W + x0], & d = px[y1 * W + x1];
+				if (a.hit != p.hit || b.hit != p.hit || c.hit != p.hit || d.hit != p.hit) { exact(x, y); continue; }
+				if (step > 2) {
+					auto spread = [&](float q, float r, float s, float t) { const float hi = std::max(std::max(q, r), std::max(s, t)); return hi - std::min(std::min(q, r), std::min(s, t)) > FOG_AGREE * hi; };
+					if (spread(a.caught.r, b.caught.r, c.caught.r, d.caught.r) || spread(a.caught.b, b.caught.b, c.caught.b, d.caught.b) || spread(a.caught.a, b.caught.a, c.caught.a, d.caught.a)) { exact(x, y); continue; }
+				}
+				const float u = x1 > x0 ? static_cast<float>(x - x0) / (x1 - x0) : 0, v = y1 > y0 ? static_cast<float>(y - y0) / (y1 - y0) : 0;
+				auto mix = [&](float q, float r, float s, float t) { const float up = q + (r - q) * u, down = s + (t - s) * u; return up + (down - up) * v; };
+				p.caught = { mix(a.caught.a, b.caught.a, c.caught.a, d.caught.a), mix(a.caught.b, b.caught.b, c.caught.b, d.caught.b), mix(a.caught.g, b.caught.g, c.caught.g, d.caught.g), mix(a.caught.r, b.caught.r, c.caught.r, d.caught.r) };
+			}
+		}
 	}
 	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
 }

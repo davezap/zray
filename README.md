@@ -47,6 +47,7 @@ example, neither of which I have really looked at much.
 | G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
 | V | Reflection bounces, 0 to 8 |
 | F | Full-detail reflections (slower) |
+| Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |
@@ -106,7 +107,7 @@ This project requires the Microsoft Visual C++ Redistributable [downloaded here]
 
 # Controls # 
 
-keyboard controls and current settings are printed along the top of the window.
+keyboard controls and current settings are listed in a panel (Tab shows or hides it).
 
 
 - Use arrow keys to move around.

@@ -1494,6 +1494,74 @@ void threads_clear() {
 
 
 
+bool g_show_panel = true;	// the settings panel (key Tab)
+
+// A bar that's always there, and a panel listing every key, what it does and what it's set to.
+// SDL's debug font is 8 x 8 pixels.
+static void text(SDL_Renderer* renderer, float x, float y, SDL_Color c, const std::string& s)
+{
+	SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, 255);
+	SDL_RenderDebugText(renderer, x, y, s.c_str());
+}
+
+static void render_settings_panel(SDL_Renderer* renderer)
+{
+	const SDL_Color HEAD = { 255, 210, 90, 255 }, KEY = { 130, 200, 255, 255 }, NAME = { 215, 215, 215, 255 };
+	const SDL_Color ON = { 90, 255, 90, 255 }, OFF = { 130, 130, 130, 255 };
+	const float X = 8, Y = 24, W = 392, ROW = 13;
+
+	struct Row { std::string key, name, value; bool on; };		// no key = a heading
+	auto flag = [](const char* key, const char* name, bool v) { return Row{ key, name, v ? "on" : "off", v }; };
+	auto num = [](const char* key, const char* name, std::string v, bool on = true) { return Row{ key, name, v, on }; };
+	const Row rows[] = {
+		{ "", "LIGHTING" },
+		flag("L", "Lighting", g_option_lighting),
+		flag("S", "Shadows", g_option_shadows),
+		num("D", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
+		flag("K", "Draw the lamps", g_option_render_lights),
+		num("0-9", "Lights", ""),		// drawn below
+		{ "", "MATERIALS" },
+		flag("T", "Textures", g_option_textures),
+		flag("G", "Shiny highlights", g_option_specular),
+		flag("B", "Bumps", g_option_bump),
+		num("V", "Reflection bounces", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
+		flag("F", "Full-detail reflections", g_option_reflect_full),
+		{ "", "SPEED AND QUALITY" },
+		num("N / M", "Threads", std::format("{}", g_threads_requested)),
+		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
+		flag("A", "Anti-aliasing (slow)", g_option_antialias),
+		flag("C", "Shadow cache", g_option_shadow_cache),
+		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
+		{ "", "CAMERA" },
+		num("Arrows", "Move", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
+		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
+		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
+		num("[ / ]", "Mouse speed", std::format("{:.2f}", g_mouse_sensitivity)),
+		num("O / P", "Focal length (zoom)", std::format("{}", g_eye)),
+		num("Esc", "Let go of the mouse", g_mouse_captured ? "held" : "free", g_mouse_captured),
+	};
+
+	float h = 10;
+	for (const Row& r : rows) h += r.key.empty() ? ROW + 7 : ROW;
+	SDL_SetRenderDrawColor(renderer, 0, 20, 0, 190);
+	SDL_FRect box = { .x = X, .y = Y, .w = W, .h = h };
+	SDL_RenderFillRect(renderer, &box);
+
+	float y = Y + 3;
+	for (const Row& r : rows) {
+		if (r.key.empty()) { y += 7; text(renderer, X + 8, y, HEAD, r.name); y += ROW; continue; }
+		text(renderer, X + 16, y, KEY, r.key);
+		text(renderer, X + 80, y, NAME, r.name);
+		if (r.key == "0-9") {	// each light's own number, bright if it's on; key 0 is the tenth
+			const size_t n = std::min<size_t>(g_lights.size(), 10);
+			for (size_t k = 0; k < n; k++)
+				text(renderer, X + W - 8 - (n - k) * 12.0f, y, g_lights[k].Enabled ? ON : OFF, std::string(1, "1234567890"[k]));
+		}
+		else text(renderer, X + W - 8 - r.value.size() * 8.0f, y, r.on ? ON : OFF, r.value);
+		y += ROW;
+	}
+}
+
 void render_text_overlay(SDL_Renderer* renderer)
 {
 	// FPS = frames presented over the last ~2 seconds. (The old low-pass filter mixed ms and ms*100,
@@ -1505,22 +1573,14 @@ void render_text_overlay(SDL_Renderer* renderer)
 	if (now - fps_t0 >= 2000) { fps_avg = fps_frames * 1000.0f / static_cast<float>(now - fps_t0); fps_frames = 0; fps_t0 = now; }
 	if (g_render_timer > 0 && g_render_timer < g_render_timer_lowest) g_render_timer_lowest = g_render_timer;	// 0 = no frame collected yet
 
-	SDL_SetRenderDrawColor(renderer, 0, 50, 0, 200);
-	SDL_FRect r = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 45 };
-	SDL_RenderFillRect(renderer, &r);
+	SDL_SetRenderDrawColor(renderer, 0, 20, 0, 190);
+	SDL_FRect bar = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 18 };
+	SDL_RenderFillRect(renderer, &bar);
+	text(renderer, 8, 5, { 90, 255, 90, 255 }, std::format("{:.1f} fps   {} ms a frame (best {})   {} threads   {}x{}", fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, SCREEN_WIDTH, SCREEN_HEIGHT));
+	const std::string hint = std::format("{}   Tab: {} settings", g_mouse_captured ? "Esc: let go of the mouse" : "Click: look with the mouse", g_show_panel ? "hide" : "show");
+	text(renderer, SCREEN_WIDTH - 8 - hint.size() * 8.0f, 5, { 130, 200, 255, 255 }, hint);
 
-	SDL_SetRenderDrawColor(renderer, 0, 255, 0, 200);
-
-	// The debug font is 8 pixels wide: keep each line under SCREEN_WIDTH / 8 = 160 characters.
-	std::string debug_buffer = std::format("{}x{} : {:.1f} fps, render {}/{} ms (R)eset - (N/M)Threads={} - (Z/X)Step={} - ([/])Mouse={:.2f} - {}", SCREEN_WIDTH, SCREEN_HEIGHT, fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, g_screen_divisor, g_mouse_sensitivity, g_mouse_captured ? "Esc frees the mouse" : "CLICK TO LOOK WITH THE MOUSE");
-	SDL_RenderDebugText(renderer, 0, 5, debug_buffer.c_str());
-
-	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (D)Softness={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_soft_shadows, g_option_shadow_cache, g_eye);
-	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
-
-	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} (V)Reflections={} (F)ull detail={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_reflect_depth, g_option_reflect_full, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
-	SDL_RenderDebugText(renderer, 0, 31, debug_buffer.c_str());
-
+	if (g_show_panel) render_settings_panel(renderer);
 }
 
 bool copy_obj = false;
@@ -1643,6 +1703,7 @@ void process_inputs(void)
 		g_camera_position.z += (fwd * cs - side * sn) * step;
 	}
 
+	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
 	if (key_get_clear(SDL_SCANCODE_S)) g_option_shadows = !g_option_shadows;
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;

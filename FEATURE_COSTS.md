@@ -15,6 +15,9 @@ Each row is the full picture with the feature on, compared with the same picture
 | 8 bounces instead of 2 (V) | +1.1 (+4%) | +5.1 (+6%) | +1.1 (+4%) | +1.0 (+1%) | +17.4 (+7%) | 19 Dec 2026, `039b14d` |
 | Half-detail faint reflections (F) | -5.3 (-15%) | -21.0 (-21%) | -2.1 (-7%) | -4.7 (-5%) | -53.1 (-18%) | 19 Dec 2026, `039b14d` |
 
+The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the panel, 0.02 ms with only the top bar
+(19 Dec 2026, time to hand the drawing to the graphics card).
+
 | | Start, 1 light | Start, 10 lights | Mirror, 1 light | Mirror, 10 lights | Start, 1 light, 1 thread | Measured |
 |---|---|---|---|---|---|---|
 | Full picture, ms per frame | 29.1 | 80.0 | 29.6 | 90.2 | 239.1 | 19 Dec 2026, `039b14d` |

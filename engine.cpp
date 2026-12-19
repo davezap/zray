@@ -343,11 +343,19 @@ struct ReflGrid {
 };
 struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in full
 
+// What the fog needs to know about each pixel of a tile (see fog_tile).
+struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; };
+static void fog_tile(std::vector<FogPixel>& px, int W, int H);
+static void fog_start_tile(int x0, int y0, int size);
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr);
+extern float g_fog_sigma;
+
 void render_thread(BYTE thread_num, uint32_t start_gen)
 {
 	dbg(L"[%d] Thread Start\n", thread_num);
 
 	uint32_t seen_gen = start_gen;
+	std::vector<FogPixel> fog_px;
 	for (;;)
 	{
 		// Sleep until main starts a new frame (or asks us to exit).
@@ -369,11 +377,52 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		const auto grid = std::make_unique<ReflGrid>();
 		const int TILE = 40, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
+		const bool foggy = g_fog_sigma > 0 && gro_screen_divisor == 1 && !g_option_antialias;	// fog a whole tile at once (otherwise trace() does it)
+		if (foggy) fog_px.resize(static_cast<size_t>(TILE) * TILE);
+
+		// Exposure, then onto the screen.
+		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow) {
+			// The trace function sets alpha (not really used for transparency) 
+			// to indicate if the pixel contributes to our overall scene luminance.
+			if(pixel.a == 0)
+			{
+				pixel *= exposure;
+				l = pixel.luminance();
+				if(l > luminance_max) luminance_max = l;
+				pixel.limit_rgba();
+			}
+			// Highlights clip to white (limit_rgba() above turns anything too bright pink).
+			pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
+			pixel.g = std::min(pixel.g + glow.g * exposure, 1.0f);
+			pixel.b = std::min(pixel.b + glow.b * exposure, 1.0f);
+
+			//int sd = gro_screen_divisor;
+			z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
+			z_size_t YrH = static_cast<int>(Yr) + gro_screen_height_half;
+			
+			if (gro_screen_divisor == 1)
+			{
+				g_pixels[YrH * SCREEN_WIDTH + XrW].fromFloatC(pixel);
+			} else {
+				ScreenPixel pixel_final;
+				pixel_final.fromFloatC(pixel);
+				for (z_size_t x = XrW; x < XrW + gro_screen_divisor; x++)
+				{
+					for (z_size_t y = YrH; y < YrH + gro_screen_divisor; y++)
+					{
+						ScreenPixel* p = &g_pixels[(y * SCREEN_WIDTH  +  x) % gro_screen_len];
+						*p = pixel_final;
+					}
+				}
+			}
+		};
+
 		for (;;) {
 		int t = gatm_next_tile.fetch_add(1, std::memory_order_relaxed);
 		if (t >= tilesX * tilesY) break;
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
+		if (g_fog_sigma > 0) fog_start_tile(Xmin, Ymin, TILE);
 		grid->tile++; grid->x0 = static_cast<float>(Xmin); grid->y0 = static_cast<float>(Ymin);
 		for (float Yr = static_cast <float>(Ymin); Yr < Ymax; Yr += gro_screen_divisor)	// tsDefRenderStp
 		{
@@ -410,6 +459,13 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				pixel /= n;
 				*/
 
+				if (foggy) {
+					FogPixel& p = fog_px[static_cast<size_t>(at.y) * TILE + at.x];
+					p.pixel = pixel; p.glow = glow; p.r = pixelPos;
+					p.T = trace_eye(gtl_camera.fp, pixelPos, &at, p.pixel, p.glow, &p.hit);
+					continue;
+				}
+
 				trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 
@@ -431,42 +487,13 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					glow /= 5;
 				}
 
-				// The trace function sets alpha (not really used for transparency) 
-				// to indicate if the pixel contributes to our overall scene luminance.
-				if(pixel.a == 0)
-				{
-					pixel *= exposure;
-					l = pixel.luminance();
-					if(l > luminance_max) luminance_max = l;
-					pixel.limit_rgba();
-				}
-				// Highlights clip to white (limit_rgba() above turns anything too bright pink).
-				pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
-				pixel.g = std::min(pixel.g + glow.g * exposure, 1.0f);
-				pixel.b = std::min(pixel.b + glow.b * exposure, 1.0f);
-
-				//int sd = gro_screen_divisor;
-				z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
-				z_size_t YrH = static_cast<int>(Yr) + gro_screen_height_half;
-				
-				if (gro_screen_divisor == 1)
-				{
-					g_pixels[YrH * SCREEN_WIDTH + XrW].fromFloatC(pixel);
-				} else {
-					ScreenPixel pixel_final;
-					pixel_final.fromFloatC(pixel);
-					for (z_size_t x = XrW; x < XrW + gro_screen_divisor; x++)
-					{
-						for (z_size_t y = YrH; y < YrH + gro_screen_divisor; y++)
-						{
-							ScreenPixel* p = &g_pixels[(y * SCREEN_WIDTH  +  x) % gro_screen_len];
-							*p = pixel_final;
-						}
-					}
-				}
-
+				finish(Xr, Yr, pixel, glow);
 			}
 
+		}
+		if (foggy) {
+			fog_tile(fog_px, TILE, TILE);
+			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
 		} // OPT tile loop
 		
@@ -551,6 +578,9 @@ ZRAY_FN static inline vm vand(vm a, vm b) { return a & b; }
 ZRAY_FN static inline unsigned vbits(vm m) { return m; }
 ZRAY_FN static inline vm vexclude(vm m, const int* ids, int id) { return m & _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(ids), _mm512_set1_epi32(id)); }
 ZRAY_FN static inline void vst(float* p, vf a) { _mm512_storeu_ps(p, a); }
+ZRAY_FN static inline vf vmax(vf a, vf b) { return _mm512_max_ps(a, b); }
+ZRAY_FN static inline vf vmin(vf a, vf b) { return _mm512_min_ps(a, b); }
+ZRAY_FN static inline vf vpick(vm m, vf a, vf b) { return _mm512_mask_blend_ps(m, b, a); }	// m ? a : b
 #elif defined(ZRAY_X86)
 #define ZRAY_SIMD 8
 typedef __m256 vf; typedef __m256 vm;
@@ -572,6 +602,9 @@ ZRAY_FN static inline vm vexclude(vm m, const int* ids, int id) {
 	return _mm256_andnot_ps(_mm256_castsi256_ps(eq), m);
 }
 ZRAY_FN static inline void vst(float* p, vf a) { _mm256_storeu_ps(p, a); }
+ZRAY_FN static inline vf vmax(vf a, vf b) { return _mm256_max_ps(a, b); }
+ZRAY_FN static inline vf vmin(vf a, vf b) { return _mm256_min_ps(a, b); }
+ZRAY_FN static inline vf vpick(vm m, vf a, vf b) { return _mm256_blendv_ps(b, a, m); }	// m ? a : b
 #endif
 
 #ifdef ZRAY_SIMD
@@ -605,6 +638,7 @@ static inline int pad_to_simd(int n) { return (n + ZRAY_SIMD - 1) / ZRAY_SIMD * 
 // mirrored eye, so reflections get the same once-per-frame constants as camera rays.
 struct PlaneView {
 	Vec3 eye;
+	Vec3 mirror = { 0,0,0 };	// the mirror's normal, if this is a mirrored eye
 	std::vector<ViewPlane> planes;
 #ifdef ZRAY_SIMD
 	ViewPlanesSoA soa;
@@ -1244,6 +1278,306 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 // every second pixel each way, and the pixels between take the average of their neighbours. That's only done
 // where the neighbours all see the same object; anywhere else the pixel gets its own ray, so edges stay sharp.
 bool g_option_reflect_full = false;
+// ---- Fog ------------------------------------------------------------------------------------------
+// Mist in the air does two things: it hides what's far away, and it catches light on its way past, so you see
+// the light itself, with shadows hanging in it.
+//
+// The usual way to draw that is to step along every ray and ask at each step whether each lamp can be seen,
+// which takes many steps or it looks grainy. This works it out exactly instead, with no steps:
+//  * The shadow behind a flat panel is a solid shape with flat sides: one where the panel is, and one through
+//    the lamp and each edge. A ray is inside between two distances, and each side needs one division.
+//    A ball's shadow is a cone, so that's a square root.
+//  * The light caught between two distances has a formula, an arctangent.
+// So: the light caught along the whole ray, less what would have been caught in each shadow.
+int g_fog = 1;							// how thick: 0 = none, else a multiplier
+float g_fog_density = 0;				// from world.json: share of the light lost per unit of distance; 0 = no fog
+float g_fog_light = 1;					// how brightly the mist shows up the lamps
+float g_fog_reach = 120;				// how far from a lamp its light is half as strong in the air
+Colour<float> g_fog_colour = { 0,1,1,1 };
+struct FogLight {
+	int n = 0, padded = 0;
+	std::vector<float> x[5], y[5], z[5], eye[5];	// inside the shadow: dot(side, point - lamp) >= near, for all five sides
+	std::vector<float> near_;						// only the first side (the panel itself) isn't through the lamp
+	struct Ball { Vec3 c; float R2, D2; };
+	std::vector<Ball> balls;						// c = from the lamp to the ball
+	int cones = 0; float cone[4] = {}; Vec3 axis;	// a spotlight's soft edge, as four cones inside each other
+};
+std::vector<FogLight> g_fog_lights;		// per active light, rebuilt every frame
+float g_fog_sigma = 0;					// density this frame, 0 = off
+
+static void build_fog()
+{
+	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
+	if (g_fog_sigma <= 0) return;
+	g_fog_lights.resize(g_lights_active.size());
+	for (size_t i = 0; i < g_lights_active.size(); i++) {
+		FogLight& F = g_fog_lights[i]; const Light& L = *g_lights_active[i];
+		// Biggest first. Walls are ruled out by their first side alone, but only if the whole group of 8 is.
+		std::vector<ShadowPlane> P = g_light_shadowers[i].planes;
+		std::stable_sort(P.begin(), P.end(), [](const ShadowPlane& a, const ShadowPlane& b) { return a.lenA * a.lenB > b.lenA * b.lenB; });
+		F.n = g_option_shadows ? static_cast<int>(P.size()) : 0; F.padded = (F.n + 15) / 16 * 16;
+		for (int e = 0; e < 5; e++) { for (auto* v : { &F.x[e], &F.y[e], &F.z[e] }) v->assign(F.padded, 0.0f); F.eye[e].assign(F.padded, -1.0f); }
+		F.near_.assign(F.padded, 1.0f);
+		const Vec3 eye = g_camera.fp - L.s;
+		for (int k = 0; k < F.n; k++) {
+			const ShadowPlane& p = P[k];
+			const Vec3 side[5] = { p.nu, p.dAu * p.D1 - p.nu * p.ka, p.nu * (p.ka + p.lenA) - p.dAu * p.D1, p.dBu * p.D1 - p.nu * p.kb, p.nu * (p.kb + p.lenB) - p.dBu * p.D1 };
+			F.near_[k] = p.D1;
+			for (int e = 0; e < 5; e++) { F.x[e][k] = side[e].x; F.y[e][k] = side[e].y; F.z[e][k] = side[e].z; F.eye[e][k] = side[e].dot(eye) - (e ? 0 : p.D1); }
+		}
+		F.balls.clear();
+		if (g_option_shadows) for (auto* b : g_light_shadowers[i].spheres) { Vec3 c = b->s - L.s; if (c.dot(c) > b->radius_squared) F.balls.push_back({ c, b->radius_squared, c.dot(c) }); }
+		F.cones = 0;
+		if (L.Type == 2) {
+			F.cones = 4; F.axis = (Vec3(L.direction) - L.s).unitary();
+			const float edge = 1 - L.Cone, full = 1 - L.FuzFactor * L.Cone;
+			for (int k = 0; k < 4; k++) F.cone[k] = std::max(edge + (full - edge) * (k + 0.5f) / 4, 0.001f);
+		}
+	}
+}
+
+const float FOG_FAR = 5000;
+struct FogSpan { float a, b; };
+
+// Where a ray is inside a cone with its tip at the lamp. q = from the lamp to the start of the ray.
+static inline bool cone_span(const Vec3& q, const Vec3& r, const Vec3& axis, float cos2, float& lo, float& hi)
+{
+	const float rd = r.dot(axis), qd = q.dot(axis);
+	const float a = rd * rd - cos2, b = rd * qd - cos2 * r.dot(q), c = qd * qd - cos2 * q.dot(q);
+	const float disc = b * b - a * c;
+	if (disc <= 0 || std::fabs(a) < 1e-9f) return false;
+	const float sq = std::sqrt(disc);
+	float t0 = (-b - sq) / a, t1 = (-b + sq) / a;
+	if (a < 0) { std::swap(t0, t1); if (qd + rd * (t0 + t1) * 0.5f <= 0) return false; lo = std::max(lo, t0); hi = std::min(hi, t1); }
+	else if (rd > 0) lo = std::max(lo, t1);
+	else hi = std::min(hi, t0);
+	return lo < hi;
+}
+
+// The stretches of a ray that lie in the shadow of a flat panel. `from_eye`: the ray starts at the camera.
+#ifdef ZRAY_SIMD
+ZRAY_FN static int fog_planes_simd(const FogLight& F, const Vec3& q, const Vec3& r, float T, bool from_eye, FogSpan* out, int room)
+{
+	int n = 0;
+	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), qx = vset(q.x), qy = vset(q.y), qz = vset(q.z), zero = vset(0.0f), tiny = vset(1e-12f), big = vset(1e30f), thin = vset(0.01f);
+	for (int k = 0; k < F.n; k += ZRAY_SIMD) {
+		vf lo = zero, hi = vset(T);
+		for (int e = 0; e < 5; e++) {
+			vf f0 = from_eye ? vld(F.eye[e].data() + k) : vdot(qx, qy, qz, F.x[e].data(), F.y[e].data(), F.z[e].data(), k);
+			if (!from_eye && e == 0) f0 = vsub(f0, vld(F.near_.data() + k));
+			vf f1 = vdot(rx, ry, rz, F.x[e].data(), F.y[e].data(), F.z[e].data(), k);
+			vf t = vdiv(f0, vmax(vmax(f1, vsub(zero, f1)), tiny));
+			vm in = vgt(f1, zero);
+			lo = vmax(lo, vpick(in, vsub(zero, t), zero)); hi = vmin(hi, vpick(in, big, t));
+			if (!vbits(vlt(vadd(lo, thin), hi))) break;
+		}
+		unsigned bits = vbits(vlt(vadd(lo, thin), hi));
+		if (!bits) continue;
+		float a[ZRAY_SIMD], b[ZRAY_SIMD]; vst(a, lo); vst(b, hi);
+		for (; bits && n < room; bits &= bits - 1) { int l = std::countr_zero(bits); if (k + l < F.n) out[n++] = { a[l], b[l] }; }
+	}
+	return n;
+}
+#endif
+static int fog_planes(const FogLight& F, const Vec3& q, const Vec3& r, float T, bool from_eye, FogSpan* out, int room)
+{
+	int n = 0;
+	for (int k = 0; k < F.n && n < room; k++) {
+		float lo = 0, hi = T;
+		for (int e = 0; e < 5 && lo + 0.01f < hi; e++) {
+			const Vec3 s = { F.x[e][k], F.y[e][k], F.z[e][k] };
+			const float f0 = from_eye ? F.eye[e][k] : q.dot(s) - (e ? 0 : F.near_[k]), f1 = r.dot(s);
+			const float t = f0 / std::max(std::fabs(f1), 1e-12f);
+			if (f1 > 0) lo = std::max(lo, -t); else hi = std::min(hi, t);
+		}
+		if (lo + 0.01f < hi) out[n++] = { lo, hi };
+	}
+	return n;
+}
+
+// atan2 for y >= 0, to within 0.0001.
+static inline float quick_angle(float y, float x)
+{
+	const float ax = std::fabs(x), m = std::min(ax, y) / std::max(std::max(ax, y), 1e-20f), s = m * m;
+	float a = (((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s + 1) * m;
+	if (y > ax) a = 1.57079633f - a;
+	return x < 0 ? 3.14159265f - a : a;
+}
+
+// The light from all the lamps caught along a ray, before the fog has dimmed it.
+static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& o, const Vec3& r, float T, bool from_eye)
+{
+	T = std::min(T, FOG_FAR);
+	float R = 0, G = 0, B = 0;
+#ifdef ZRAY_FOG_REFERENCE
+	// The slow way, to check the formulas against: many small steps, asking at each if the lamp can be seen.
+	for (size_t li = 0; li < lights.size(); li++) {
+		const Light& L = *g_lights_active[li]; const int STEPS = 1000;
+		double sum = 0;
+		for (int k = 0; k < STEPS; k++) {
+			Vec3 q = o + r * (T * (k + 0.5f) / STEPS) - L.s; float len = q.length(), F = 1;
+			if (L.Type == 2) {
+				F = q.dot((Vec3(L.direction) - L.s).unitary()) / len;
+				const float edge = 1 - L.Cone, full = 1 - L.FuzFactor * L.Cone;
+				F = F < edge ? 0 : F > full ? 1 : (F - edge) / (full - edge);
+			}
+			if (F <= 0) continue;
+			bool hit = false;
+			if (g_option_shadows) {
+				for (const ShadowPlane& P : g_light_shadowers[li].planes) if ((hit = shadow_plane_hit(P, q))) break;
+				if (!hit) for (auto* b : g_light_shadowers[li].spheres) if ((hit = shadow_sphere_hit(b, L.s, q, len))) break;
+			}
+			if (!hit) sum += F * g_fog_reach * g_fog_reach / (len * len + g_fog_reach * g_fog_reach);
+		}
+		const float k = static_cast<float>(sum * T / STEPS);
+		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
+	}
+	return { 0, B, G, R };
+#endif
+	for (size_t li = 0; li < lights.size(); li++) {
+		const FogLight& F = lights[li]; const Light& L = *g_lights_active[li];
+		const Vec3 q = o - L.s;
+		// The light caught between a and b is an angle: the one that stretch covers, seen from H to the side.
+		const float tp = -q.dot(r), H2 = std::max(q.dot(q) - tp * tp, 0.0f) + g_fog_reach * g_fog_reach, H = std::sqrt(H2);
+		auto caught = [&](float a, float b) { return quick_angle(H * (b - a), H2 + (a - tp) * (b - tp)); };
+
+		FogSpan cone[4] = { { 0, T } }; int cones = 1;
+		if (F.cones) {
+			cones = 0;
+			for (int k = 0; k < F.cones; k++) { float lo = 0, hi = T; if (cone_span(q, r, F.axis, F.cone[k] * F.cone[k], lo, hi)) cone[cones++] = { lo, hi }; }
+			if (!cones) continue;
+		}
+		FogSpan s[96];
+		int n;
+#ifdef ZRAY_SIMD
+		if (g_use_simd) n = fog_planes_simd(F, q, r, T, from_eye, s, 90);
+		else
+#endif
+		n = fog_planes(F, q, r, T, from_eye, s, 90);
+		for (const auto& b : F.balls) {
+			if (n >= 96) break;
+			// Behind the ball is a cone that just touches it, from where it touches onwards, plus the ball itself.
+			const float D = std::sqrt(b.D2); const Vec3 axis = b.c * (1 / D);
+			float lo = 0, hi = T, a = 1e30f, z = -1e30f;
+			if (cone_span(q, r, axis, 1 - b.R2 / b.D2, lo, hi)) {
+				const float f0 = q.dot(axis) - (D - b.R2 / D), f1 = r.dot(axis);
+				if (f1 > 0) lo = std::max(lo, -f0 / f1); else if (f1 < 0) hi = std::min(hi, -f0 / f1); else if (f0 < 0) hi = lo;
+				if (lo < hi) { a = lo; z = hi; }
+			}
+			const Vec3 qc = b.c - q; const float m = qc.dot(r), disc = m * m - qc.dot(qc) + b.R2;
+			if (disc > 0) { const float sq = std::sqrt(disc), e = std::max(m - sq, 0.0f), x = std::min(m + sq, T); if (e < x) { a = std::min(a, e); z = std::max(z, x); } }
+			if (a + 0.01f < z) s[n++] = { a, z };
+		}
+		// Join up shadows that overlap.
+		for (int i = 1; i < n; i++) { FogSpan v = s[i]; int j = i; for (; j > 0 && s[j - 1].a > v.a; j--) s[j] = s[j - 1]; s[j] = v; }
+		int m = 0;
+		for (int i = 0; i < n; i++) { if (m && s[i].a <= s[m - 1].b) s[m - 1].b = std::max(s[m - 1].b, s[i].b); else s[m++] = s[i]; }
+
+		float sum = 0;
+		for (int c = 0; c < cones; c++) {
+			sum += caught(cone[c].a, cone[c].b);
+			for (int i = 0; i < m; i++) { float a = std::max(s[i].a, cone[c].a), b = std::min(s[i].b, cone[c].b); if (a < b) sum -= caught(a, b); }
+		}
+		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H;
+		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
+	}
+	return { 0, B, G, R };
+}
+
+// Put that fog in front of what a ray hit, T away.
+static inline void put_fog(const Colour<float>& caught, float T, Colour<float>& pixel, Colour<float>& glow)
+{
+	T = std::min(T, FOG_FAR);
+	if (T <= 0) return;
+	const float clear = std::exp(-g_fog_sigma * T), fade = (1 - clear) / (g_fog_sigma * T);	// what gets through from the far end, and on average
+	const float R = caught.r, G = caught.g, B = caught.b;
+	const float in = g_fog_light * g_fog_sigma * fade, all = g_option_ambient ? 0.25f * (1 - clear) : 0;		// `all`: the ambient light it catches
+	pixel.r *= clear; pixel.g *= clear; pixel.b *= clear;
+	glow.r = glow.r * clear + g_fog_colour.r * (R * in + all * (g_ambient_above.r + g_ambient_below.r));
+	glow.g = glow.g * clear + g_fog_colour.g * (G * in + all * (g_ambient_above.g + g_ambient_below.g));
+	glow.b = glow.b * clear + g_fog_colour.b * (B * in + all * (g_ambient_above.b + g_ambient_below.b));
+}
+
+static inline void add_fog(const Vec3& o, const Vec3& r, float T, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
+{
+	put_fog(fog_light(g_fog_lights, o, r, T, from_eye), T, pixel, glow);
+}
+
+// Most shadows are nowhere near a given tile of the screen, and one look at its corners rules them out. The same
+// goes for what a flat mirror shows in that tile, looking from the mirrored eye.
+struct FogTile { unsigned tile = 0; std::vector<FogLight> lights; };
+thread_local unsigned gtl_tile = 0;		// goes up by one per tile
+thread_local Vec3 gtl_corner[4];		// rays through the tile's corners, and a pixel more
+thread_local std::vector<FogTile> gtl_fog_views;	// [0] the eye, [k + 1] mirror view k
+
+static void fog_start_tile(int x0, int y0, int size)
+{
+	const Camera& C = gtl_camera;
+	gtl_tile++;
+	for (int k = 0; k < 4; k++) gtl_corner[k] = ((C.screen.s - C.fp) + (C.screen.dA * static_cast<float>(k & 1 ? x0 + size + 1 : x0 - 1)) + (C.screen.dB * static_cast<float>(k & 2 ? y0 + size + 1 : y0 - 1))).unitary();
+	if (gtl_fog_views.size() < g_mirror_views.size() + 1) gtl_fog_views.resize(g_mirror_views.size() + 1);
+}
+
+static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_)
+{
+	FogTile& N = gtl_fog_views[mirror ? mirror - g_mirror_views.data() + 1 : 0];
+	if (N.tile == gtl_tile) return N.lights;
+	N.tile = gtl_tile;
+	N.lights.resize(g_fog_lights.size());
+	Vec3 corner[4];
+	for (int k = 0; k < 4; k++) corner[k] = mirror ? gtl_corner[k] - mirror->mirror * (2 * gtl_corner[k].dot(mirror->mirror)) : gtl_corner[k];
+	far_ = std::min(far_, FOG_FAR) * 1.01f;		// a little more: the rays between the corners
+	for (size_t li = 0; li < g_fog_lights.size(); li++) {
+		const FogLight& A = g_fog_lights[li]; FogLight& F = N.lights[li];
+		const Vec3 q = mirror ? mirror->eye - g_lights_active[li]->s : Vec3{ 0,0,0 };
+		F.balls = A.balls; F.cones = A.cones; F.axis = A.axis; for (int k = 0; k < 4; k++) F.cone[k] = A.cone[k];
+		F.near_.resize(A.padded);
+		for (int e = 0; e < 5; e++) for (auto* v : { &F.x[e], &F.y[e], &F.z[e], &F.eye[e] }) v->resize(A.padded);
+		F.n = 0;
+		for (int k = 0; k < A.n; k++) {
+			bool out = false;
+			for (int e = 0; e < 5 && !out; e++) {
+				float best = 0;
+				for (const Vec3& c : corner) best = std::max(best, c.x * A.x[e][k] + c.y * A.y[e][k] + c.z * A.z[e][k]);
+				const float start = mirror ? q.x * A.x[e][k] + q.y * A.y[e][k] + q.z * A.z[e][k] - (e ? 0 : A.near_[k]) : A.eye[e][k];
+				out = start + best * far_ <= 0;
+			}
+			if (out) continue;
+			const int n = F.n++;
+			F.near_[n] = A.near_[k];
+			for (int e = 0; e < 5; e++) { F.x[e][n] = A.x[e][k]; F.y[e][n] = A.y[e][k]; F.z[e][n] = A.z[e][k]; F.eye[e][n] = A.eye[e][k]; }
+		}
+	}
+	return N.lights;
+}
+
+// Fog for one tile, done after everything in it has been traced. Fog is smooth, so it's worked out for every
+// second pixel and blended in between, except where the pixels show different things.
+static void fog_tile(std::vector<FogPixel>& px, int W, int H)
+{
+	float far_ = 0;
+	for (const auto& p : px) far_ = std::max(far_, p.T);
+	const std::vector<FogLight>& near_here = fog_near(nullptr, far_);
+	const Vec3& o = gtl_camera.fp;
+	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true); };
+	auto is_node = [](int x, int size) { return (x & 1) == 0 || x == size - 1; };
+#ifdef ZRAY_FOG_REFERENCE
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
+	for (auto& p : px) put_fog(p.caught, p.T, p.pixel, p.glow);
+	return;
+#endif
+	for (int y = 0; y < H; y++) if (is_node(y, H)) for (int x = 0; x < W; x++) if (is_node(x, W)) exact(x, y);
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		const int dx = is_node(x, W) ? 0 : 1, dy = is_node(y, H) ? 0 : 1;
+		if (!dx && !dy) continue;
+		FogPixel& p = px[y * W + x];
+		const FogPixel* n[4] = { &px[(y - dy) * W + x - dx], &px[(y - dy) * W + x + dx], &px[(y + dy) * W + x - dx], &px[(y + dy) * W + x + dx] };
+		if (n[0]->hit != p.hit || n[1]->hit != p.hit || n[2]->hit != p.hit || n[3]->hit != p.hit) { exact(x, y); continue; }
+		p.caught = { 0, (n[0]->caught.b + n[1]->caught.b + n[2]->caught.b + n[3]->caught.b) * 0.25f, (n[0]->caught.g + n[1]->caught.g + n[2]->caught.g + n[3]->caught.g) * 0.25f, (n[0]->caught.r + n[1]->caught.r + n[2]->caught.r + n[3]->caught.r) * 0.25f };	// a, b, g, r
+	}
+	for (auto& p : px) put_fog(p.caught, p.T, p.pixel, p.glow);
+}
+
 static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)
 {
 	ReflNode& N = G.node[j][i];
@@ -1577,15 +1911,30 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
-	if (!MyFace) { pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f; return nullptr; }	// sky, as in trace()
+	if (!MyFace) {	// sky, as in trace()
+		pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f;
+		if (g_fog_sigma > 0) add_fog(o, r, R, false, pixel, glow);
+		return nullptr;
+	}
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, nullptr, pixel, glow);
+	if (g_fog_sigma > 0) put_fog(fog_light(view ? fog_near(view, FOG_FAR) : g_fog_lights, o, r, R, false), R, pixel, glow);	// both start at 0 in every caller
 	return MyFace;
 }
 
-void trace(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
+void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
+{
+	if (g_fog_sigma <= 0) { trace_eye(o, r, px, pixel, glow); return; }
+	Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+	const float T = trace_eye(o, r, px, seen, shine);
+	add_fog(o, r, T, true, seen, shine);
+	pixel += seen; glow += shine;
+}
+
+// Returns how far away the thing it hit is.
+static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit)
 {
 	Vec3 r = r_in;
 	float R = 10000000;
@@ -1608,15 +1957,17 @@ void trace(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
+	if (hit) *hit = MyFace;
 	if (!MyFace) {
 		pixel.g += r.z * 0.5f; pixel.r += r.x * 0.5f; pixel.b += r.y * 0.5f;
-		return;
+		return R;
 	}
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 
 	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);
+	return R;
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -1733,6 +2084,7 @@ void build_opt_lists()
 		if (g_mirror_views.size() <= views) g_mirror_views.emplace_back();
 		const Vec3 fp = g_camera.fp;
 		build_plane_view(g_mirror_views[views], fp + M->nu * (2 * (M->s - fp).dot(M->nu)), seen);
+		g_mirror_views[views].mirror = M->nu;
 		g_mirror_view_of[obj_id(M)] = static_cast<int>(views++);
 	}
 #ifdef ZRAY_SIMD
@@ -1778,6 +2130,7 @@ void build_opt_lists()
 		fill_shadow_soa(LL.st_planes, g_lsoa_static[i]);
 #endif
 	}
+	build_fog();
 }
 void threads_clear() {
 
@@ -1824,6 +2177,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("D", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
 		flag("E", "Ambient light (soft, all round)", g_option_ambient),
 		flag("J", "Corner shading (needs ambient)", g_option_ao),
+		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num("0-9", "Lights", ""),		// drawn below
 		{ "", "MATERIALS" },
@@ -2013,6 +2367,7 @@ void process_inputs(void)
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
+	if (key_get_clear(SDL_SCANCODE_I)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
 	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
@@ -2298,6 +2653,14 @@ void load_world(void)
 
 	g_ambient_above = g_ambient_below = { 0,0,0,0 };
 	if (world.hasKey("ambient")) { g_ambient_above.fromJSON(world["ambient"]["above"]); g_ambient_below.fromJSON(world["ambient"]["below"]); }
+	g_fog_density = 0;
+	if (world.hasKey("fog")) {
+		json::JSON& f = world["fog"];
+		g_fog_density = static_cast<float>(f["density"].ToFloat());
+		if (f.hasKey("light")) g_fog_light = static_cast<float>(f["light"].ToFloat());
+		if (f.hasKey("reach")) g_fog_reach = std::max(static_cast<float>(f["reach"].ToFloat()), 1.0f);
+		if (f.hasKey("colour")) g_fog_colour.fromJSON(f["colour"]);
+	}
 	bake_ao();
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.

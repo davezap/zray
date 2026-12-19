@@ -126,3 +126,53 @@ pixels. Only balls can be glass. The ball gets no corner shading under it, and l
 
 > **Lesson:** bending the light is cheap. The cost is that every pixel of glass shows another piece of the room, and
 > that has to be lit and shadowed like any other.
+
+### 5. Fog and light shafts
+
+**Before:** the air was perfectly clear. Light only showed where it landed.
+
+**After:** mist in the air hides distant things a little and catches light on its way past. Lamps glow, spotlights show
+their beams, and the box and the ball leave dark shafts in the air. Key **I** steps the thickness: x1, x2, x4, off. It's
+set by `"fog"` in `world.json`: `density` is the share of light lost per unit of distance, `light` is how brightly the
+mist shows up the lamps, and `reach` is how far from a lamp its light in the air is half as strong.
+
+**The usual way** is to step along every ray and ask at each step whether each lamp can be seen. Few steps look grainy
+and many are slow.
+
+**This way has no steps.** Both halves of the problem have exact answers:
+
+* The shadow behind a flat panel is a solid with flat sides: the panel, and one side through the lamp and each of its
+  four edges. Finding where a ray goes in and out takes one division per side. Behind a ball it's a cone, so a square root.
+* The light caught between two points on a ray is an angle, so one arctangent.
+
+So the answer is the light caught along the whole ray, less what each shadow would have caught. A spotlight's soft edge
+is four cones inside each other.
+
+**Making it fast:** the first version cost 26 ms at the start and 37 ms facing the mirror. Two things helped:
+
+* Most shadows are nowhere near a given 40 x 40 tile of the screen, and a look at the tile's corners rules them out. The
+  same works for what a flat mirror shows in that tile. This changes nothing in the picture.
+* Fog is smooth, so it's worked out for every second pixel and blended, except where neighbours show different things.
+
+**Checked:** against the slow way, with 1,000 steps on every ray and no blending. From four views, with lamps and
+spotlights, no pixel differs by more than 3 levels out of 255. The slow way takes over 3 seconds a frame.
+With fog off the picture is bit-identical to the version before, and the AVX2 and plain loops agree.
+
+**A bug worth remembering:** colours here are stored a, b, g, r, and the fog first filled them in as r, g, b. Red and
+blue were swapped on every second pixel. The slow check had the same mistake, so the two agreed perfectly. It only came
+to light by looking at the picture.
+
+**Cost** (ms per frame, lights 5 and 6, best of 3 at 16 threads, one run at 1):
+
+| | Start | Facing the mirror | Lamp behind the box |
+|---|---|---|---|
+| 16 threads, clear | 45.6 | 48.2 | 37.5 |
+| 16 threads, fog | 55.8 | 64.9 | 47.6 |
+| 1 thread, clear | 420.7 | 426.8 | 368.0 |
+| 1 thread, fog | 565.0 | 503.1 | 417.9 |
+
+**Not done:** shafts have hard edges, whatever the lamp size (the glow through them still fades smoothly). The glass ball
+leaves no shaft. Light bounces once in the mist, not many times.
+
+> **Lesson:** before taking a thousand small steps, check whether the answer has a formula. And a check that shares code
+> or assumptions with what it checks can agree with it and still be wrong.

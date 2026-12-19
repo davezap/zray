@@ -51,6 +51,7 @@ example, neither of which I have really looked at much.
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |
 | U | Glass ball |
+| I | Fog: x1, x2, x4, off |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |

@@ -1,0 +1,40 @@
+# What each feature costs
+
+A running table, in milliseconds per frame on the laptop. **Plus means it makes the frame slower, minus means faster.**
+Each row is the full picture with the feature on, compared with the same picture with only that feature off.
+
+| Feature | Start, 1 light | Start, 10 lights | Mirror, 1 light | Mirror, 10 lights | Start, 1 light, 1 thread | Measured |
+|---|---|---|---|---|---|---|
+| Shadows, soft (S) | +9.6 (+49%) | +44.4 (+125%) | +8.9 (+43%) | +50.1 (+125%) | +69.6 (+41%) | 19 Dec 2026, `039b14d` |
+| Softness alone: soft against hard (D) | +5.2 (+22%) | +13.0 (+19%) | +4.6 (+18%) | +17.3 (+24%) | +22.3 (+10%) | 19 Dec 2026, `039b14d` |
+| Lamps 4 times bigger (D) | -0.4 (-1%) | +17.8 (+22%) | -0.7 (-2%) | +13.1 (+15%) | +10.0 (+4%) | 19 Dec 2026, `039b14d` |
+| Shadow cache (C) | +0.6 (+2%) | -21.8 (-21%) | +2.1 (+8%) | -24.6 (-21%) | -2.0 (-1%) | 19 Dec 2026, `039b14d` |
+| Highlights (G) | -0.6 (-2%) | -2.3 (-3%) | +0.9 (+3%) | +1.4 (+2%) | +4.5 (+2%) | 19 Dec 2026, `039b14d` |
+| Bumps (B) | +1.3 (+5%) | +0.8 (+1%) | +3.7 (+14%) | +4.7 (+5%) | +2.4 (+1%) | 19 Dec 2026, `039b14d` |
+| Reflections, 2 bounces (V) | +6.1 (+27%) | +9.9 (+14%) | +7.1 (+32%) | +30.3 (+50%) | +42.4 (+22%) | 19 Dec 2026, `039b14d` |
+| 8 bounces instead of 2 (V) | +1.1 (+4%) | +5.1 (+6%) | +1.1 (+4%) | +1.0 (+1%) | +17.4 (+7%) | 19 Dec 2026, `039b14d` |
+| Half-detail faint reflections (F) | -5.3 (-15%) | -21.0 (-21%) | -2.1 (-7%) | -4.7 (-5%) | -53.1 (-18%) | 19 Dec 2026, `039b14d` |
+
+| | Start, 1 light | Start, 10 lights | Mirror, 1 light | Mirror, 10 lights | Start, 1 light, 1 thread | Measured |
+|---|---|---|---|---|---|---|
+| Full picture, ms per frame | 29.1 | 80.0 | 29.6 | 90.2 | 239.1 | 19 Dec 2026, `039b14d` |
+
+**Reading it**
+
+* 16 threads unless it says otherwise, 1280x720, everything on (soft shadows, highlights, bumps, 2 bounces).
+* Best of 3 passes. At 16 threads, treat anything under about 2 ms as noise: the laptop's clock speed wanders.
+* The rows don't add up to the whole frame, because features overlap. Reflected things need shadows too, for example.
+* With 1 light the cache does nothing useful, because light 1 moves with you and can't be cached.
+* "Mirror" is the camera facing the left mirror: `CAM=-200,0,0,-90,0`.
+
+**Older entries**, each measured when it was added (start view, 16 threads, 1 light). See [MATERIALS.md](MATERIALS.md)
+and [OPTIMIZATIONS.md](OPTIMIZATIONS.md):
+
+| Change | Before | After |
+|---|---|---|
+| Two wall mirrors | 27.1 | 29.0 |
+| Cheaper reflections (mirrored eye, cutoff, half detail) | 28.7 | 24.2 |
+| Soft shadows | 23.9 | 29.1 |
+
+To re-measure everything: close zray, then run `C:\Claude\zt\perf\feature-costs.sh <bench exe>` in Git Bash. It takes
+about 15 minutes.

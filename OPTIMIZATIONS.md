@@ -8,6 +8,7 @@ PRO 350, 8 cores / 16 threads, 1280x720, step 1) unless noted.
 ---
 
 Highlights, bumps and reflections, and what they cost, are in [MATERIALS.md](MATERIALS.md).
+Soft shadows are in [LIGHTING.md](LIGHTING.md). What every feature costs is in [FEATURE_COSTS.md](FEATURE_COSTS.md).
 
 ## How we measure
 

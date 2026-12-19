@@ -1,7 +1,7 @@
 # zray materials
 
 How surfaces got shine, relief and reflections, what each one costs, and what there is to learn from it.
-The speed-up work is in [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
+The speed-up work is in [OPTIMIZATIONS.md](OPTIMIZATIONS.md), and a running table of costs in [FEATURE_COSTS.md](FEATURE_COSTS.md).
 
 ## Using them
 

@@ -47,6 +47,7 @@ example, neither of which I have really looked at much.
 | G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
 | V | Reflection bounces, 0 to 8 |
 | F | Full-detail reflections (slower) |
+| D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |
 

@@ -672,6 +672,7 @@ ZRAY_FN static inline vf vsub(vf a, vf b) { return _mm512_sub_ps(a, b); }
 ZRAY_FN static inline vf vmul(vf a, vf b) { return _mm512_mul_ps(a, b); }
 ZRAY_FN static inline vf vdiv(vf a, vf b) { return _mm512_div_ps(a, b); }
 ZRAY_FN static inline vf vsqrt(vf a) { return _mm512_sqrt_ps(a); }
+ZRAY_FN static inline vf vfloor(vf a) { return _mm512_roundscale_ps(a, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC); }
 ZRAY_FN static inline vm vgt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GT_OQ); }
 ZRAY_FN static inline vm vge(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GE_OQ); }
 ZRAY_FN static inline vm vlt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LT_OQ); }
@@ -693,6 +694,7 @@ ZRAY_FN static inline vf vsub(vf a, vf b) { return _mm256_sub_ps(a, b); }
 ZRAY_FN static inline vf vmul(vf a, vf b) { return _mm256_mul_ps(a, b); }
 ZRAY_FN static inline vf vdiv(vf a, vf b) { return _mm256_div_ps(a, b); }
 ZRAY_FN static inline vf vsqrt(vf a) { return _mm256_sqrt_ps(a); }
+ZRAY_FN static inline vf vfloor(vf a) { return _mm256_floor_ps(a); }
 ZRAY_FN static inline vm vgt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GT_OQ); }
 ZRAY_FN static inline vm vge(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
 ZRAY_FN static inline vm vlt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
@@ -1852,7 +1854,7 @@ static bool blend_reflection(const PixelPos& P, const ZRay_Object* M, const Plan
 float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
 
 // The light falling on a point: what shade() works out first.
-struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; };
+struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; };
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
@@ -2015,7 +2017,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		else {
 			const float U = bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, V = bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH;
 			const bool sized = MyFace->pType == 1 && !T.colour_mips.empty();
-			const Colour<BYTE> c = sized ? T.get_sized(U, V, dist / std::fabs(static_cast<float>(gro_eye)) * std::min(T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len, T.bmHeight * std::fabs(MyFace->SurfaceMultH) / MyFace->dB_len))
+			const Colour<BYTE> c = lit && lit->texel ? *lit->texel : sized ? T.get_sized(U, V, dist / std::fabs(static_cast<float>(gro_eye)) * std::min(T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len, T.bmHeight * std::fabs(MyFace->SurfaceMultH) / MyFace->dB_len))
 				: T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
 		}
@@ -2056,16 +2058,29 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 	const vf px = vadd(vset(eye.x), vmul(rx, R)), py = vadd(vset(eye.y), vmul(ry, R)), pz = vadd(vset(eye.z), vmul(rz, R));
 	Row X, Y, Z; vst(X.v, px); vst(Y.v, py); vst(Z.v, pz);
 
+	// Where in the texture. Finding the colour now, and only reading it in shade(), gives the memory time to arrive.
+	Row tu, tv;
+	const vf away = vdiv(R, vset(std::fabs(static_cast<float>(gro_eye))));
+	if (face->SurfaceTexture != -1) {
+		for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; tu.v[k] = e.u; tv.v[k] = e.v; }
+		vf u = vadd(vmul(vld(tu.v), vset(face->SurfaceMultW)), vset(face->SurfaceStartW)), v = vadd(vmul(vld(tv.v), vset(face->SurfaceMultH)), vset(face->SurfaceStartH));
+		vst(tu.v, vsub(u, vfloor(u))); vst(tv.v, vsub(v, vfloor(v)));
+		const Texture& T = g_textures[face->SurfaceTexture];
+		if (g_option_textures && !mat.blend && !T.colour_mips.empty()) {
+			Row size; vst(size.v, vmul(away, vset(std::min(T.bmWidth * std::fabs(face->SurfaceMultW) / face->dA_len, T.bmHeight * std::fabs(face->SurfaceMultH) / face->dB_len))));
+			for (int k = 0; k < n; k++) { out[k].texel = T.find_sized(tu.v[k], tv.v[k], size.v[k]); _mm_prefetch(reinterpret_cast<const char*>(out[k].texel), _MM_HINT_T0); }
+		}
+	}
+
 	vf nx = vset(fn.x), ny = vset(fn.y), nz = vset(fn.z);
 	const bool bumpy = g_option_bump && mat.bump != 0 && face->SurfaceTexture != -1 && !g_textures[face->SurfaceTexture].normal_mips.empty();
 	if (bumpy) {
 		const Texture& T = g_textures[face->SurfaceTexture];
 		const vf d = vadd(vadd(vmul(rx, nx), vmul(ry, ny)), vmul(rz, nz)), slant = vmax(vmax(d, vsub(zero, d)), vset(0.02f));
 		Row tex, ta, tb, tz;
-		vst(tex.v, vdiv(vdiv(vmul(vmul(vdiv(R, vset(std::fabs(static_cast<float>(gro_eye)))), vset(T.bmWidth)), vset(std::fabs(face->SurfaceMultW))), vset(face->dA_len)), vsqrt(slant)));
+		vst(tex.v, vdiv(vdiv(vmul(vmul(away, vset(T.bmWidth)), vset(std::fabs(face->SurfaceMultW))), vset(face->dA_len)), vsqrt(slant)));
 		for (int k = 0; k < W; k++) {
-			const EyeHit& e = *h[std::min(k, n - 1)];
-			const Vec3 t = T.get_normal(e.u * face->SurfaceMultW + face->SurfaceStartW, e.v * face->SurfaceMultH + face->SurfaceStartH, tex.v[k]);
+			const Vec3 t = T.find_normal(tu.v[k], tv.v[k], tex.v[k]);
 			ta.v[k] = face->SurfaceMultW < 0 ? -t.x : t.x; tb.v[k] = face->SurfaceMultH < 0 ? -t.y : t.y; tz.v[k] = t.z;
 		}
 		const vf a = vmul(vset(mat.bump), vld(ta.v)), b = vmul(vset(mat.bump), vld(tb.v)), c = vld(tz.v);

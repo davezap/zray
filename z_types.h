@@ -647,6 +647,14 @@ struct PackedNormal { int8_t x = 0, y = 0, z = 127, pad = 0; };
 
 struct NormalMip { int W, H; std::vector<PackedNormal> n; };
 
+// log2 to within 0.01, for picking the size of a texture.
+inline float rough_log2(float x)
+{
+	const uint32_t b = std::bit_cast<uint32_t>(x);
+	const float m = std::bit_cast<float>((b & 0x7FFFFF) | 0x3F800000);		// 1..2
+	return static_cast<float>(static_cast<int>(b >> 23) - 127) + (m * (2 - m * (1.0f / 3)) - 5.0f / 3);
+}
+
 struct Texture
 {
 	std::string filename;
@@ -675,13 +683,13 @@ struct Texture
 
 	// One texel at u, v, from the copy whose texels are nearest to a pixel in size without being bigger. Far away that's a
 	// small copy that fits in the CPU cache, where the full-size picture means a wait for main memory nearly every time.
-	inline Colour<BYTE> get_sized(float u, float v, float texels) const
+	inline Colour<BYTE> get_sized(float u, float v, float texels) const { return *find_sized(u - std::floor(u), v - std::floor(v), texels); }
+	inline const Colour<BYTE>* find_sized(float u, float v, float texels) const	// u and v 0..1
 	{
 		int l = texels >= 2 ? static_cast<int>(std::bit_cast<uint32_t>(texels) >> 23) - 127 : 0;	// the float's exponent = log2, rounded down
 		l = std::min(l, static_cast<int>(colour_mips.size()) - 1);
 		const ColourMip& M = colour_mips[l];
-		u -= std::floor(u); v -= std::floor(v);
-		return M.c[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)];
+		return &M.c[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)];
 	}
 
 	// Colour at u, v, 0..255, averaged over about `texels` texels.
@@ -698,12 +706,12 @@ struct Texture
 
 	// Lean of the surface at u, v (in repeats of the texture). `texels` is how many texels of the full-size map
 	// one screen pixel covers; it picks the copy to read, and blends between two so no edge shows.
-	inline Vec3 get_normal(float u, float v, float texels) const
+	inline Vec3 get_normal(float u, float v, float texels) const { return find_normal(u - std::floor(u), v - std::floor(v), texels); }
+	inline Vec3 find_normal(float u, float v, float texels) const	// u and v 0..1
 	{
-		float level = texels > 1 ? std::log2(texels) : 0.0f;
+		float level = texels > 1 ? rough_log2(texels) : 0.0f;
 		const int last = static_cast<int>(normal_mips.size()) - 1;
 		int l = std::min(static_cast<int>(level), last);
-		u -= std::floor(u); v -= std::floor(v);
 		auto read = [&](int k) {
 			const NormalMip& M = normal_mips[k];
 			const PackedNormal& n = M.n[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)];

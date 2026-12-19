@@ -233,3 +233,70 @@ patch of sunlight. The outdoor soft light isn't blocked by anything further than
 > new kind of light with its own shadows. As a far-off lamp it needed about 20 lines.
 
 `textures/` isn't in git, except for `grass.bmp`, which was made for this scene.
+
+### 7. One world: the room inside a hill, with a tunnel out
+
+**Before:** two separate worlds, and key F1 to swap them.
+
+**After:** one. The room and its corridors are inside a grassy hill. The long corridor carries on through a tunnel to a stone
+entrance, with the pillars and mirror from the outdoor scene in front and hills out to the horizon. zRay still starts in
+the room. **F1** is now only a short cut between the room and outside. `outdoor.json` is gone, as everything in it but the
+spinning box and the panda ball (the room has those) is in `world.json`.
+
+**The room wasn't touched.** Its far corridor never had an end wall, so the tunnel starts where the corridor stopped. The first 23
+objects and 10 lights in `world.json` are exactly as they were.
+
+**The hill** is a grid of heights, worked out from a few numbers in `world.json` (`"hill"`) and made into 104,352 triangles.
+The grid is 40 units apart near the hill and spreads out towards the horizon. `terrain.h` has all of it.
+
+**Finding what a ray hits.** Testing every triangle is hopeless, so they go in a tree of boxes (a bounding-volume hierarchy). If a ray
+misses a box, it skips everything inside.
+
+| How | Outside (ms) | Hillside (ms) |
+|---|---|---|
+| Two boxes in each box, one tested at a time | 83.5 | 90.9 |
+| Eight in each box, tested together with AVX2 | 43.2 | 47.6 |
+
+**Keeping the sun out.** Walls only stop light that arrives from their front, so sunlight would have come straight through the
+back of the ceiling. The rooms are closed except for the tunnel mouth, so there's a short cut: draw a line from the point to
+the sun and see if it crosses the mouth's rectangle. If not, no sun. That's a handful of sums, and most points in the hill
+need nothing more.
+
+**The same idea keeps the room fast:**
+
+* A ray that starts inside and hits a wall inside never looks at the hill.
+* Once a frame, zRay checks whether the camera can see down to the tunnel. If it can't, the sun and everything outside are left
+  out of that frame's lists.
+* A lamp that can't be seen from the mouth is never asked about outside.
+
+Without the second one the room was about 7 ms a frame slower. With it, about 2.
+
+**Other parts:**
+
+* The hill's own shadows are worked out at the corners of its grid when the sun moves, and blended. That's quicker than a ray per pixel,
+  and it got rid of jagged edges where the hill turns away from the sun.
+* The mist inside and the haze outside are different, so each ray is split where it crosses the mouth.
+* Inside, daylight fades with distance from the mouth, and is exactly zero long before the room.
+* Outside, you walk on the ground, so you can climb the hill. The stone front stops you.
+
+**Checked:** 20,000 random rays through the tree against testing every triangle: none different. AVX2 and plain loops agree. The
+room was compared in four views: two are bit-identical, one differs in 35 pixels and one in 671, about a line's width along the joins between
+walls and floor. World files without a hill draw bit-identical pictures.
+
+**Cost** (ms per frame, best of 3 at 16 threads, one run at 1). These were taken late in a long session, and the laptop was running
+slower than for the earlier tables. Side by side, the room is about 2 ms slower than before the hill.
+
+| | Room | Corridor | Tunnel | Outside | Hillside |
+|---|---|---|---|---|---|
+| 16 threads, with fog | 66.9 | 43.9 | 46.8 | 42.2 | 45.2 |
+| 16 threads, no fog | 54.4 | 31.1 | 32.6 | 32.8 | 37.9 |
+| 1 thread, with fog | 409 | 340 | 339 | 308 | 357 |
+| 1 thread, no fog | 315 | 213 | 225 | 223 | 268 |
+
+Loading takes about 0.14 s longer, to build the hill.
+
+**Not done:** the mist in the tunnel doesn't catch the sunlight coming in. Pillars, the stone front and the lawn get a hard-edged
+shadow from the hill. Inside, you can still walk through walls, as before.
+
+> **Lesson:** look for the narrow place. Inside and outside only meet at one rectangle, so almost every question about light or
+> rays passing between them can be answered by looking at that rectangle.

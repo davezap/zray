@@ -163,6 +163,7 @@
     <ClInclude Include="config.h" />
     <ClInclude Include="z_math.h" />
     <ClInclude Include="engine.h" />
+    <ClInclude Include="terrain.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Main.cpp" />

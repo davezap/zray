@@ -435,6 +435,7 @@ struct ZRay_Object
 	float SurfaceMultH;
 	float radius_squared;
 	bool casts_shadows = true;
+	bool indoors = false;		// inside the hill
 	z_size_t linked_light = 0;
 	Material material;
 
@@ -586,6 +587,8 @@ struct Light
 	// from Dx, value 0-1
 	float FuzFactor;// As percentage 0-1
 	float size = 5;	// Radius of the lamp. Bigger means softer shadows.
+
+	bool stays_in = false;	// a lamp inside the hill whose light can't get out through the tunnel mouth
 
 	long LastPolyHit;	// This is for an optimization that was not used, it is being recorded.
 

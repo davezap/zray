@@ -568,8 +568,8 @@ Done so far from the original plan: overlap render/display (changes 6–7), SIMD
    each tile tests only the planes it can see.
 4. **Adaptive anti-aliasing and adaptive quality.** Take extra samples only on edges.
    Render at a coarser step while the camera moves.
-5. **A bounding-volume hierarchy (BVH).** A modest gain at 36 objects, but it's what
-   lets the scene grow to thousands.
+5. **A bounding-volume hierarchy (BVH).** Done for the hill's 104,352 triangles: see
+   `LIGHTING.md`, entry 7. The walls and boxes still use the flat SIMD lists.
 6. **Bake masks in the background** so turning a light on doesn't cause a short
    stall while its masks are built.
 

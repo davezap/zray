@@ -52,7 +52,7 @@ example, neither of which I have really looked at much.
 | J | Corner shading |
 | U | Glass ball |
 | I | Fog: x1, x2, x4, off |
-| F1 | Swap indoors and outdoors |
+| F1 | Jump outside, or back to the room (or walk: down the long corridor and through the tunnel) |
 | Q / W | Hold to move the time of day back / on (needs a sky) |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |

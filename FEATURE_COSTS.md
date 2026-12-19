@@ -36,7 +36,15 @@ per frame, best of 3:
 The glass ball costs more the more of the view it fills: +20.3 ms (+44%) when it covers about a fifth of it.
 Corner shading also adds about 0.6 seconds to start-up.
 
-**Outdoors** (`outdoor.json`, sun only, ms per frame):
+**The hill, the tunnel and everything outside** (ms per frame, 16 threads, with fog):
+
+| Room | Corridor | Tunnel | Outside | Hillside |
+|---|---|---|---|---|
+| 66.9 (about +2 against before, side by side) | 43.9 | 46.8 | 42.2 | 45.2 |
+
+See [LIGHTING.md](LIGHTING.md), entry 7.
+
+**The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |
 |---|---|---|---|---|

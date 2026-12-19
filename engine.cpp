@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <map>
 //#define _CRT_SECURE_NO_WARNINGS
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <format>
@@ -157,7 +158,7 @@ int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections 
 
 // Demo specific variables..///////
  
-std::string g_world_file = "world.json";	// or the one named on the command line; key F1 swaps indoors and outdoors
+std::string g_world_file = "world.json";	// or the one named on the command line
 z_size_t g_sky_texture_idx;		// Skybox texture, if any.
 extern bool g_use_simd;
 Vec3 box_angle = { 0,0,0 };
@@ -377,6 +378,10 @@ static inline void add_sky(const Vec3& d, Colour<float>& pixel, Colour<float>& g
 
 // Put the sun where it is at g_sky_time, and work out everything that follows from it.
 extern Colour<float> g_ambient_above, g_ambient_below;
+Colour<float> g_day_above = { 0,0,0,0 }, g_day_below = { 0,0,0,0 };	// the soft light outdoors
+static bool has_sun() { for (auto& L : g_lights) if (L.Type == 3) return true; return false; }
+static bool has_hill();
+static void shade_hills();
 static void set_sun()
 {
 	const float a = (g_sky_time - 6) / 12 * 3.14159265f, tilt = 0.6f;		// rises in +x, sets in -x, leans to -z at noon
@@ -404,17 +409,18 @@ static void set_sun()
 		sum.r += c.r * y; sum.g += c.g * y; sum.b += c.b * y; total += y;
 	}
 	const float k = 0.38f / total, b = 0.35f;
-	g_ambient_above = { 0, sum.b * k, sum.g * k, sum.r * k };
-	g_ambient_below = { 0, g_sky_ground.b * b * (g_sun_light.b * high + g_ambient_above.b), g_sky_ground.g * b * (g_sun_light.g * high + g_ambient_above.g), g_sky_ground.r * b * (g_sun_light.r * high + g_ambient_above.r) };
+	g_day_above = { 0, sum.b * k, sum.g * k, sum.r * k };
+	g_day_below = { 0, g_sky_ground.b * b * (g_sun_light.b * high + g_day_above.b), g_sky_ground.g * b * (g_sun_light.g * high + g_day_above.g), g_sky_ground.r * b * (g_sun_light.r * high + g_day_above.r) };
+	if (has_hill()) shade_hills();
+	if (has_sun() && !has_hill()) { g_ambient_above = g_day_above; g_ambient_below = g_day_below; }	// with a hill, the rooms inside keep their own
 }
 // For the benchmark.
 void bench_time(float t) { g_sky_time = t; set_sun(); }
+void bench_tree(int rays);
 void bench_key(SDL_Scancode k, bool down) { if (down) handle_key_event_down(k); else handle_key_event_up(k); }
 // Rounding leaves hairline cracks where two walls meet. In a closed room the sky would shine through them, so
 // there a ray that hits nothing gets two more tries, a hair to each side.
 static inline Vec3 nudged(const Vec3& r, int tries) { const float k = tries ? -3e-4f : 1e-4f; return Vec3{ r.x + 1.3f * k, r.y + 0.9f * k, r.z - 1.1f * k }.unitary(); }
-static bool has_sun() { for (auto& L : g_lights) if (L.Type == 3) return true; return false; }
-
 struct ReflNode {
 	unsigned tile = 0;					// which tile this was traced for (see ReflGrid::tile)
 	const ZRay_Object* mirror = nullptr;
@@ -620,6 +626,7 @@ struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormal
 };
 struct LightLists {
 	float lamp = 0;		// lamp radius this frame, 0 = hard shadows
+	bool hill = false;	// it's the sun, and there's a hill
 	std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres;			// every shadow caster
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
 	std::vector<ZRay_Object*> glass;	// see-through balls: in none of the other lists
@@ -719,6 +726,27 @@ std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
 std::vector<ShadowPlanesSoA> g_lsoa_static;	// per active light, static casters only (OPT 10)
 static inline int pad_to_simd(int n) { return (n + ZRAY_SIMD - 1) / ZRAY_SIMD * ZRAY_SIMD; }
 #endif
+#include "terrain.h"
+static bool has_hill() { return g_ground.on; }
+static void shade_hills() { for (auto& L : g_lights) if (L.Type == 3) g_ground.shade_hills(g_sun, L.size / SUN_FAR); }
+bool g_eye_in = false;			// the camera is inside the hill, this frame
+bool g_sunny = false;			// this world has a sun
+
+// After the planes and balls: the land, and whether the ray could really have got where it seems to.
+// Inside, the rooms are closed except for the tunnel mouth. A ray that gets out any other way went through a
+// hairline crack where two walls meet, so it's tried again, a hair to one side. Returns true for that.
+static inline bool meet_ground(const Vec3& o, const Vec3& r, bool in, float& R, ZRay_Object*& face)
+{
+	if (!g_ground.on) return !face && g_sky_on && !g_sunny;
+	if (in) {
+		if (face && face->indoors) return false;		// nothing in the rooms ever needs the hill
+		if (!g_ground.leaves(o, r, 0)) { face = nullptr; return true; }
+	}
+	const float t = g_ground.tree.walk<false>(o, r, 0.01f, R);
+	if (t < R) { R = t; face = g_ground.object; }
+	return false;
+}
+
 // Planes prepared for rays that all start at one point: the eye, or the eye mirrored through a reflective
 // plane. Every ray that leaves the eye and bounces off a flat mirror lies on a straight line from the
 // mirrored eye, so reflections get the same once-per-frame constants as camera rays.
@@ -791,9 +819,15 @@ static inline bool shadow_sphere_hit(const ZRay_Object* MyObb, const Vec3& o, co
 	return t0 >= 0 && t0 <= r_len;
 }
 
+// Does the hill keep the sun off a point? Inside, sunlight only comes through the tunnel mouth, so that's one
+// look at where the ray to the sun crosses it. Outside, the ray has to be followed through the land.
+static inline bool sun_shut_out(const Vec3& p, float spread) { return !g_ground.leaves(p, g_sun, spread); }
+static inline bool sun_behind_hill(const Vec3& p) { return g_ground.tree.walk<true>({ p.x, p.y - 1.5f, p.z }, g_sun, 0.01f, 1e30f) < 1e30f; }
+
 static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* OBJ, z_size_t li)
 {
 	const LightLists& L = g_light_shadowers[li];
+	if (L.hill && (OBJ->indoors ? sun_shut_out(o + r, 0) : OBJ->pType != 3 && sun_behind_hill(o + r))) return true;
 	auto test_sphere = [&](const ZRay_Object* MyObb) -> bool { return shadow_sphere_hit(MyObb, o, r, r_len); };
 	const int nP = static_cast<int>(L.planes.size()), nS = static_cast<int>(L.spheres.size());
 	int* cache = li < 64 ? &gtl_last_occluder[li] : nullptr;
@@ -874,6 +908,7 @@ static inline bool is_dynamic_object(const ZRay_Object* o)
 static inline bool static_blocked(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
 {
 	const LightLists& L = g_light_shadowers[li];
+	if (L.hill && (self->indoors ? sun_shut_out(o + r, 0) : self->pType != 3 && sun_behind_hill(o + r))) return true;
 #ifdef ZRAY_SIMD
 	if (g_use_simd) { if (soa_first_hit(g_lsoa_static[li], r, obj_id(self)) >= 0) return true; }
 	else
@@ -972,6 +1007,10 @@ ZRAY_FN static float static_planes_cover_simd(const LightLists& L, z_size_t li, 
 static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
 {
 	const LightLists& L = g_light_shadowers[li];
+	if (L.hill) {
+		if (self->indoors) { if (sun_shut_out(o + r, L.lamp / r_len)) return 1; }
+		else if (!g_ground.behind_things(o + r, g_sun, L.lamp / r_len)) return self->pType == 3 ? 0.0f : sun_behind_hill(o + r) ? 1.0f : 0.0f;
+	}
 	int* last = li < 64 ? &gtl_last_static[li] : nullptr;
 	if (last && *last > 0 && *last <= static_cast<int>(L.st_planes.size())) {
 		const ShadowPlane& P = L.st_planes[*last - 1];
@@ -990,6 +1029,7 @@ static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, floa
 	}
 	if (sum >= 1) return 1;
 	for (auto* sp : L.st_spheres) if (sp != self) sum += sphere_cover(sp, o, r, r_len, L.lamp);
+	if (L.hill && sum < 1 && self->pType != 3 && !self->indoors && sun_behind_hill(o + r)) return 1;
 	return std::min(sum, 1.0f);
 }
 
@@ -1092,7 +1132,7 @@ static float reference_visible(const Light* LS, float lamp, const Vec3& r, float
 		Vec3 o = LS->s + a * (q * std::cos(th)) + b * (q * std::sin(th)), rr = p - o;
 		float rl = rr.length(); bool hit = false;
 		for (auto* O : g_objects_shadowers) {
-			if (O == self || O->material.glass > 0) continue;
+			if (O == self || O->material.glass > 0 || O->pType == 3) continue;
 			if (O->pType == 2) hit = shadow_sphere_hit(O, o, rr, rl);
 			else {
 				Vec3 sr = O->s - o; float D1 = sr.dot(O->nu);
@@ -1210,9 +1250,9 @@ static void bake_ao()
 	g_ao.assign(g_objects.size(), AoGrid());
 
 	// Nearest thing from p along d, whichever way it faces. `back` = it was hit from behind.
-	auto nearest = [&](const Vec3& p, const Vec3& d, const ZRay_Object* self, bool fronts_only, bool& back) {
+	auto nearest = [](const std::vector<const ZRay_Object*>& among, const Vec3& p, const Vec3& d, const ZRay_Object* self, bool fronts_only, bool& back) {
 		float best = 1e30f;
-		for (auto* w : walls) {
+		for (auto* w : among) {
 			if (w == self) continue;
 			float D = d.dot(w->nu);
 			if (D == 0 || (fronts_only && D < 0)) continue;
@@ -1224,6 +1264,17 @@ static void bake_ao()
 			best = t; back = D < 0;
 		}
 		return best;
+	};
+
+	auto G_rows = [&](const ZRay_Object* w) { return g_ao[obj_id(w)].H; };
+	// At least how far apart a row of points and a panel are: the gap between the boxes round them.
+	auto gap = [](const Vec3& p, const Vec3& along, const Vec3& s, const Vec3& a, const Vec3& b) {
+		auto one = [](float p, float along, float s, float a, float b) {
+			const float lo = s + std::min(a, 0.0f) + std::min(b, 0.0f), hi = s + std::max(a, 0.0f) + std::max(b, 0.0f);
+			return std::max(std::max(lo - (p + std::max(along, 0.0f)), p + std::min(along, 0.0f) - hi), 0.0f);
+		};
+		const float x = one(p.x, along.x, s.x, a.x, b.x), y = one(p.y, along.y, s.y, a.y, b.y), z = one(p.z, along.z, s.z, a.z, b.z);
+		return std::sqrt(x * x + y * y + z * z);
 	};
 
 	// Directions spread over the half-sphere, more of them near straight up, as that's where most light comes from.
@@ -1250,19 +1301,23 @@ static void bake_ao()
 
 	std::atomic<size_t> next(0);
 	auto work = [&]() {
+		std::vector<const ZRay_Object*> close;		// only what's near enough to shade this row
 		for (size_t n; (n = next.fetch_add(1)) < jobs.size();) {
 			const ZRay_Object* w = jobs[n].w; const int j = jobs[n].row;
+			const Vec3 from = w->s + w->dB * ((j + 0.5f) / G_rows(w));
+			close.clear();
+			for (auto* q : walls) if (gap(from, w->dA, q->s, q->dA, q->dB) <= AO_REACH + 1) close.push_back(q);
 			AoGrid& G = g_ao[obj_id(w)];
 			const Vec3 out = -w->nu;
 			for (int i = 0; i < G.W; i++) {
 				const size_t c = static_cast<size_t>(j) * G.W + i;
 				Vec3 p = w->s + w->dA * ((i + 0.5f) / G.W) + w->dB * ((j + 0.5f) / G.H);
 				bool back = false;
-				nearest(p, out, w, false, back);
+				nearest(walls, p, out, w, false, back);
 				if (back) { covered[obj_id(w)][c] = 1; continue; }	// under something: filled in below
 				float blocked = 0;
 				for (const Dir& d : dirs) {
-					float t = nearest(p, w->dAu * d.a + w->dBu * d.b + out * d.n, w, true, back);
+					float t = nearest(close, p, w->dAu * d.a + w->dBu * d.b + out * d.n, w, true, back);
 					if (t < AO_REACH) { float f = 1 - t / AO_REACH; blocked += f * f; }
 				}
 				G.open[c] = static_cast<BYTE>(std::lround(255 * (1 - blocked / RAYS)));
@@ -1333,6 +1388,7 @@ static inline float ball_blocks(const AoMover& m, const Vec3& p, const Vec3& out
 // 1 = open to light from every side, 0 = none gets in. u, v are in [0, 1].
 static inline float openness(const ZRay_Object* face, const Vec3& p, const Vec3& out, float u, float v)
 {
+	if (face->pType == 3) return 1;
 	const AoGrid& G = g_ao[obj_id(face)];
 	if (G.W) {
 		float x = std::min(std::max(u * G.W - 0.5f, 0.0f), G.W - 1.001f), y = std::min(std::max(v * G.H - 0.5f, 0.0f), G.H - 1.001f);
@@ -1384,6 +1440,8 @@ bool g_option_reflect_full = false;
 // So: the light caught along the whole ray, less what would have been caught in each shadow.
 int g_fog = 1;							// how thick: 0 = none, else a multiplier
 float g_fog_density = 0;				// from world.json: share of the light lost per unit of distance; 0 = no fog
+float g_haze_density = 0;				// the same outdoors
+float g_haze_sigma = 0;					// and this frame
 float g_fog_light = 1;					// how brightly the mist shows up the lamps
 float g_fog_reach = 120;				// how far from a lamp its light is half as strong in the air
 Colour<float> g_fog_colour = { 0,1,1,1 };
@@ -1402,6 +1460,7 @@ float g_fog_sigma = 0;					// density this frame, 0 = off
 static void build_fog()
 {
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
+	g_haze_sigma = std::max(g_haze_density * g_fog, 1e-9f);
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
 	g_fog_sun = false;
@@ -1410,6 +1469,8 @@ static void build_fog()
 		FogLight& F = g_fog_lights[i]; const Light& L = *g_lights_active[i];
 		// Biggest first. Walls are ruled out by their first side alone, but only if the whole group of 8 is.
 		std::vector<ShadowPlane> P = g_light_shadowers[i].planes;
+		const bool sun = L.Type == 3;
+		if (g_ground.on) std::erase_if(P, [&](const ShadowPlane& p) { return p.obj->indoors == sun; });	// lamps light the mist inside, the sun the haze outside
 		std::stable_sort(P.begin(), P.end(), [](const ShadowPlane& a, const ShadowPlane& b) { return a.lenA * a.lenB > b.lenA * b.lenB; });
 		F.n = g_option_shadows ? static_cast<int>(P.size()) : 0; F.padded = (F.n + 15) / 16 * 16;
 		for (int e = 0; e < 5; e++) { for (auto* v : { &F.x[e], &F.y[e], &F.z[e] }) v->assign(F.padded, 0.0f); F.eye[e].assign(F.padded, -1.0f); }
@@ -1422,7 +1483,7 @@ static void build_fog()
 			for (int e = 0; e < 5; e++) { F.x[e][k] = side[e].x; F.y[e][k] = side[e].y; F.z[e][k] = side[e].z; F.eye[e][k] = side[e].dot(eye) - (e ? 0 : p.D1); }
 		}
 		F.balls.clear();
-		if (g_option_shadows) for (auto* b : g_light_shadowers[i].spheres) { Vec3 c = b->s - L.s; if (c.dot(c) > b->radius_squared) F.balls.push_back({ c, b->radius_squared, c.dot(c) }); }
+		if (g_option_shadows) for (auto* b : g_light_shadowers[i].spheres) { if (g_ground.on && b->indoors == sun) continue; Vec3 c = b->s - L.s; if (c.dot(c) > b->radius_squared) F.balls.push_back({ c, b->radius_squared, c.dot(c) }); }
 		F.cones = 0;
 		if (L.Type == 2) {
 			F.cones = 4; F.axis = (Vec3(L.direction) - L.s).unitary();
@@ -1434,6 +1495,17 @@ static void build_fog()
 
 const float FOG_FAR = 40000;
 struct FogSpan { float a, b; };
+// Which part of a ray is inside the hill and which is outside. The air is different: inside it's mist lit by the
+// lamps, outside it's thin haze lit by the sun. The only way between them is the tunnel mouth.
+struct FogWay { FogSpan in, out; };
+static inline FogWay fog_way(const Vec3& o, const Vec3& r, float T, bool starts_in, const ZRay_Object* hit)
+{
+	if (!g_ground.on) return g_fog_sun ? FogWay{ { 0,0 }, { 0,T } } : FogWay{ { 0,T }, { 0,0 } };
+	const bool ends_in = hit && hit->indoors;
+	if (starts_in == ends_in) return starts_in ? FogWay{ { 0,T }, { 0,0 } } : FogWay{ { 0,0 }, { 0,T } };
+	const float t = std::min(std::max((g_ground.mouth_z - o.z) / r.z, 0.0f), T);
+	return starts_in ? FogWay{ { 0,t }, { t,T } } : FogWay{ { t,T }, { 0,t } };
+}
 
 // Where a ray is inside a cone with its tip at the lamp. q = from the lamp to the start of the ray.
 static inline bool cone_span(const Vec3& q, const Vec3& r, const Vec3& axis, float cos2, float& lo, float& hi)
@@ -1501,17 +1573,22 @@ static inline float quick_angle(float y, float x)
 }
 
 // The light from all the lamps caught along a ray, before the fog has dimmed it.
-static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& o, const Vec3& r, float T, bool from_eye)
+static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& o, const Vec3& r, float T, bool from_eye, const FogWay& way)
 {
 	T = std::min(T, FOG_FAR);
+	const FogSpan inside = { std::min(way.in.a, T), std::min(way.in.b, T) }, outside = { std::min(way.out.a, T), std::min(way.out.b, T) };
+	const float far_out = outside.b - outside.a;
 	float R = 0, G = 0, B = 0, sunlit = 0;	// sunlit: how much of the ray the sun reaches
 #ifdef ZRAY_FOG_REFERENCE
 	// The slow way, to check the formulas against: many small steps, asking at each if the lamp can be seen.
 	for (size_t li = 0; li < lights.size(); li++) {
 		const Light& L = *g_lights_active[li]; const int STEPS = 1000;
+		const FogSpan part = L.Type == 3 ? outside : inside;
 		double sum = 0;
 		for (int k = 0; k < STEPS; k++) {
-			Vec3 q = o + r * (T * (k + 0.5f) / STEPS) - L.s; float len = q.length(), F = 1;
+			const float at = T * (k + 0.5f) / STEPS;
+			if (at < part.a || at > part.b) continue;
+			Vec3 q = o + r * at - L.s; float len = q.length(), F = 1;
 			if (L.Type == 2) {
 				F = q.dot((Vec3(L.direction) - L.s).unitary()) / len;
 				const float edge = 1 - L.Cone, full = 1 - L.FuzFactor * L.Cone;
@@ -1520,7 +1597,7 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 			if (F <= 0) continue;
 			bool hit = false;
 			if (g_option_shadows) {
-				for (const ShadowPlane& P : g_light_shadowers[li].planes) if ((hit = shadow_plane_hit(P, q))) break;
+				for (const ShadowPlane& P : g_light_shadowers[li].planes) if (!(g_ground.on && P.obj->indoors == (L.Type == 3)) && (hit = shadow_plane_hit(P, q))) break;
 				if (!hit) for (auto* b : g_light_shadowers[li].spheres) if ((hit = shadow_sphere_hit(b, L.s, q, len))) break;
 			}
 			if (!hit && L.Type == 3) sum += 1;
@@ -1530,21 +1607,23 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 		if (L.Type == 3) { sunlit += k; continue; }
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
 	}
-	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_fog_sigma * T)) / T;
+	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_haze_sigma * far_out)) / far_out;
 	return { sunlit, B, G, R };
 #endif
 	for (size_t li = 0; li < lights.size(); li++) {
 		const FogLight& F = lights[li]; const Light& L = *g_lights_active[li];
+		const FogSpan part = L.Type == 3 ? outside : inside;
+		if (part.b <= part.a) continue;
 		const Vec3 q = o - L.s;
 		// The light caught between a and b is an angle: the one that stretch covers, seen from H to the side.
 		const float tp = -q.dot(r), H2 = std::max(q.dot(q) - tp * tp, 0.0f) + g_fog_reach * g_fog_reach, H = std::sqrt(H2);
 		const bool sun = L.Type == 3;		// its light is as strong everywhere, so what's caught is just the length
 		auto caught = [&](float a, float b) { return sun ? b - a : quick_angle(H * (b - a), H2 + (a - tp) * (b - tp)); };
 
-		FogSpan cone[4] = { { 0, T } }; int cones = 1;
+		FogSpan cone[4] = { part }; int cones = 1;
 		if (F.cones) {
 			cones = 0;
-			for (int k = 0; k < F.cones; k++) { float lo = 0, hi = T; if (cone_span(q, r, F.axis, F.cone[k] * F.cone[k], lo, hi)) cone[cones++] = { lo, hi }; }
+			for (int k = 0; k < F.cones; k++) { float lo = part.a, hi = part.b; if (cone_span(q, r, F.axis, F.cone[k] * F.cone[k], lo, hi)) cone[cones++] = { lo, hi }; }
 			if (!cones) continue;
 		}
 		FogSpan s[96];
@@ -1593,37 +1672,42 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H;
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
 	}
-	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_fog_sigma * T)) / T;
+	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_haze_sigma * far_out)) / far_out;
 	return { sunlit, B, G, R };
 }
 
 // Put that fog in front of what a ray hit, T away.
-static inline void put_fog(const Colour<float>& caught, const Vec3& r, float T, Colour<float>& pixel, Colour<float>& glow)
+static inline void put_fog(const Colour<float>& caught, const Vec3& r, const FogWay& way, Colour<float>& pixel, Colour<float>& glow)
 {
-	if (g_sky_on && T >= 1e6f) return;		// the sky's colour already has its own haze in it
-	T = std::min(T, FOG_FAR);
-	if (T <= 0) return;
-	const float clear = std::exp(-g_fog_sigma * T), fade = (1 - clear) / (g_fog_sigma * T);	// what gets through from the far end, and on average
 	const float R = caught.r, G = caught.g, B = caught.b;
-	if (g_fog_sun) {	// outdoors things fade into the colour of the sky behind them, less where the sun can't get in
+	auto outdoors = [&]() {
+		if (way.out.b >= 1e6f) return;		// the sky's colour already has its own haze in it
+		const float T = std::min(way.out.b, FOG_FAR) - way.out.a;
+		if (T <= 0) return;
+		const float clear = std::exp(-g_haze_sigma * T);	// what gets through from the far end
+		// things fade into the colour of the sky behind them, less where the sun can't get in
 		const Colour<float> h = sky_colour(Vec3{ r.x, 0, r.z }.unitary());
-		const float in = g_fog_light * g_fog_sigma * fade;
 		pixel.r *= clear; pixel.g *= clear; pixel.b *= clear;
-		glow.r = glow.r * clear + h.r * (0.4f * (1 - clear) + caught.a) + g_fog_colour.r * R * in;
-		glow.g = glow.g * clear + h.g * (0.4f * (1 - clear) + caught.a) + g_fog_colour.g * G * in;
-		glow.b = glow.b * clear + h.b * (0.4f * (1 - clear) + caught.a) + g_fog_colour.b * B * in;
-		return;
-	}
+		glow.r = glow.r * clear + h.r * (0.4f * (1 - clear) + caught.a);
+		glow.g = glow.g * clear + h.g * (0.4f * (1 - clear) + caught.a);
+		glow.b = glow.b * clear + h.b * (0.4f * (1 - clear) + caught.a);
+	};
+	if (way.out.a > 0) outdoors();		// the far part first
+	if (float T = std::min(way.in.b, FOG_FAR) - way.in.a; T > 0 && !(g_sky_on && way.in.b >= 1e6f)) {
+	const float clear = std::exp(-g_fog_sigma * T), fade = (1 - clear) / (g_fog_sigma * T);	// what gets through from the far end, and on average
 	const float in = g_fog_light * g_fog_sigma * fade, all = g_option_ambient ? 0.25f * (1 - clear) : 0;		// `all`: the ambient light it catches
 	pixel.r *= clear; pixel.g *= clear; pixel.b *= clear;
 	glow.r = glow.r * clear + g_fog_colour.r * (R * in + all * (g_ambient_above.r + g_ambient_below.r));
 	glow.g = glow.g * clear + g_fog_colour.g * (G * in + all * (g_ambient_above.g + g_ambient_below.g));
 	glow.b = glow.b * clear + g_fog_colour.b * (B * in + all * (g_ambient_above.b + g_ambient_below.b));
+	}
+	if (way.out.a <= 0) outdoors();
 }
 
-static inline void add_fog(const Vec3& o, const Vec3& r, float T, bool from_eye, Colour<float>& pixel, Colour<float>& glow)
+static inline void add_fog(const Vec3& o, const Vec3& r, float T, bool from_eye, const ZRay_Object* hit, Colour<float>& pixel, Colour<float>& glow)
 {
-	put_fog(fog_light(g_fog_lights, o, r, T, from_eye), r, T, pixel, glow);
+	const FogWay way = fog_way(o, r, T, from_eye ? g_eye_in : g_ground.inside(o), hit);
+	put_fog(fog_light(g_fog_lights, o, r, T, from_eye, way), r, way, pixel, glow);
 }
 
 // Most shadows are nowhere near a given tile of the screen, and one look at its corners rules them out. The same
@@ -1682,11 +1766,11 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	for (const auto& p : px) far_ = std::max(far_, p.T);
 	const std::vector<FogLight>& near_here = fog_near(nullptr, far_);
 	const Vec3& o = gtl_camera.fp;
-	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true); };
+	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true, fog_way(o, p.r, p.T, g_eye_in, p.hit)); };
 	auto is_node = [](int x, int size) { return (x & 1) == 0 || x == size - 1; };
 #ifdef ZRAY_FOG_REFERENCE
 	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
-	for (auto& p : px) put_fog(p.caught, p.r, p.T, p.pixel, p.glow);
+	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
 	return;
 #endif
 	for (int y = 0; y < H; y++) if (is_node(y, H)) for (int x = 0; x < W; x++) if (is_node(x, W)) exact(x, y);
@@ -1698,7 +1782,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 		if (n[0]->hit != p.hit || n[1]->hit != p.hit || n[2]->hit != p.hit || n[3]->hit != p.hit) { exact(x, y); continue; }
 		p.caught = { (n[0]->caught.a + n[1]->caught.a + n[2]->caught.a + n[3]->caught.a) * 0.25f, (n[0]->caught.b + n[1]->caught.b + n[2]->caught.b + n[3]->caught.b) * 0.25f, (n[0]->caught.g + n[1]->caught.g + n[2]->caught.g + n[3]->caught.g) * 0.25f, (n[0]->caught.r + n[1]->caught.r + n[2]->caught.r + n[3]->caught.r) * 0.25f };	// a, b, g, r
 	}
-	for (auto& p : px) put_fog(p.caught, p.r, p.T, p.pixel, p.glow);
+	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
 }
 
 static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)
@@ -1752,8 +1836,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	if (g_option_lighting && MyFace->casts_shadows)
 	{
 		Vec3 sphere_n;
+		float tint = 1;
 		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
-		const Vec3& face_n = MyFace->pType == 2 ? sphere_n : MyFace->nu;
+		else if (MyFace->pType == 3) sphere_n = -g_ground.up_at(ii, tint);
+		const Vec3& face_n = MyFace->pType == 1 ? MyFace->nu : sphere_n;
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
 		// and everything to do with the real shape keep the true normal.
 		Vec3 nrm = face_n;
@@ -1772,6 +1858,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		z_size_t li = 0;
 		for (auto* MyLS : g_lights_active)
 		{
+			if (g_ground.on && (MyFace->indoors ? MyLS->Type == 3 && sun_shut_out(ii, g_light_shadowers[li].lamp / SUN_FAR) : MyLS->stays_in)) { li++; continue; }	// can't get through the tunnel mouth
 			Vec3 s_minus_ii = ii - MyLS->s;
 			float len = s_minus_ii.length();
 			float inv = 1.0f / len;
@@ -1794,7 +1881,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			}
 			if (F > 0 && F <= 1)
 			{
-				if (g_option_shadows) {
+				if (MyFace->pType == 3 && MyLS->Type == 3 && g_option_shadows) F *= g_ground.sun_at(ii.x, ii.z);
+				if (g_option_shadows && F > 0) {
 					float vis = light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
 					if (vis > 1) {
 						const float k = F * (vis - 1);
@@ -1826,10 +1914,19 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		}
 		if (g_option_ambient && !glass) {
 			float above = 0.5f + 0.5f * nrm.y, k = g_option_ao ? openness(MyFace, ii, -face_n, bestU, bestV) : 1.0f;	// y points down, and nrm into the surface
-			tpixel.r += k * (g_ambient_below.r + (g_ambient_above.r - g_ambient_below.r) * above);
-			tpixel.g += k * (g_ambient_below.g + (g_ambient_above.g - g_ambient_below.g) * above);
-			tpixel.b += k * (g_ambient_below.b + (g_ambient_above.b - g_ambient_below.b) * above);
+			const float day = !g_ground.on ? 0 : MyFace->indoors ? g_ground.daylight(ii.z) : 1, room = k * (1 - day);
+			if (day < 1) {
+				tpixel.r += room * (g_ambient_below.r + (g_ambient_above.r - g_ambient_below.r) * above);
+				tpixel.g += room * (g_ambient_below.g + (g_ambient_above.g - g_ambient_below.g) * above);
+				tpixel.b += room * (g_ambient_below.b + (g_ambient_above.b - g_ambient_below.b) * above);
+			}
+			if (day > 0) {
+				tpixel.r += k * day * (g_day_below.r + (g_day_above.r - g_day_below.r) * above);
+				tpixel.g += k * day * (g_day_below.g + (g_day_above.g - g_day_below.g) * above);
+				tpixel.b += k * day * (g_day_below.b + (g_day_above.b - g_day_below.b) * above);
+			}
 		}
+		if (tint != 1) { tpixel.r *= tint; tpixel.g *= tint; tpixel.b *= tint; }
 	}
 	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
 
@@ -2047,18 +2144,29 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
+	const bool in = g_ground.inside(o);
+	const bool crack = meet_ground(o, r, in, R, MyFace);
 	if (!MyFace) {	// sky, as in trace()
-		if (g_sky_on && !has_sun() && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1);
-		if (g_sky_on) { add_sky(r, pixel, glow); pixel.a = SKY_ALPHA; return nullptr; }
+		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1);
+		if (crack && g_ground.on) return nullptr;
+		if (g_sky_on) {
+			add_sky(r, pixel, glow); pixel.a = SKY_ALPHA;
+			if (g_fog_sigma > 0 && in) { const FogWay way = fog_way(o, r, R, in, nullptr); put_fog(fog_light(g_fog_lights, o, r, R, false, way), r, way, pixel, glow); }
+			return nullptr;
+		}
 		pixel.r += r.x * 0.5f; pixel.g += r.z * 0.5f; pixel.b += r.y * 0.5f;
-		if (g_fog_sigma > 0) add_fog(o, r, R, false, pixel, glow);
+		if (g_fog_sigma > 0) add_fog(o, r, R, false, nullptr, pixel, glow);
 		return nullptr;
 	}
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
+	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
 	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, nullptr, pixel, glow);
-	if (g_fog_sigma > 0) put_fog(fog_light(view ? fog_near(view, FOG_FAR) : g_fog_lights, o, r, R, false), r, R, pixel, glow);	// both start at 0 in every caller
+	if (g_fog_sigma > 0) {	// both start at 0 in every caller
+		const FogWay way = fog_way(o, r, R, in, MyFace);
+		put_fog(fog_light(view ? fog_near(view, FOG_FAR) : g_fog_lights, o, r, R, false, way), r, way, pixel, glow);
+	}
 	return MyFace;
 }
 
@@ -2066,8 +2174,9 @@ void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<fl
 {
 	if (g_fog_sigma <= 0) { trace_eye(o, r, px, pixel, glow); return; }
 	Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-	const float T = trace_eye(o, r, px, seen, shine);
-	add_fog(o, r, T, true, seen, shine);
+	const ZRay_Object* hit = nullptr;
+	const float T = trace_eye(o, r, px, seen, shine, &hit);
+	add_fog(o, r, T, true, hit, seen, shine);
 	pixel += seen; glow += shine;
 }
 
@@ -2095,9 +2204,11 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 
+	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
-		if (g_sky_on && !has_sun() && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1); }
+		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1); }
+		if (crack && g_ground.on) return 1;
 		if (g_sky_on) { add_sky(r, pixel, glow); pixel.a += SKY_ALPHA; return R; }
 		pixel.g += r.z * 0.5f; pixel.r += r.x * 0.5f; pixel.b += r.y * 0.5f;
 		return R;
@@ -2105,6 +2216,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
+	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
 
 	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);
 	return R;
@@ -2204,10 +2316,12 @@ void build_opt_lists()
 	g_mask_soft = g_soft_shadows;
 	find_ao_movers();
 
+	g_eye_in = g_ground.inside(g_camera.fp);
+	g_sunny = has_sun();
 	g_view_planes.clear(); g_view_spheres.clear();
 	for (auto* o : g_objects_in_view) {
 		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
-		else g_view_spheres.push_back(o);
+		else if (o->pType == 2) g_view_spheres.push_back(o);
 	}
 	build_plane_view(g_eye_view, g_camera.fp, g_view_planes);
 
@@ -2253,7 +2367,9 @@ void build_opt_lists()
 		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear(); LL.glass.clear();
 		Vec3 ls = g_lights_active[i]->s;
 		LL.lamp = g_lights_active[i]->size * g_soft_shadows;
+		LL.hill = g_ground.on && g_lights_active[i]->Type == 3;
 		for (auto* o : g_objects_shadowers) {
+			if (o->pType == 3 || (g_lights_active[i]->stays_in && !o->indoors)) continue;
 			if (o->pType == 1) {
 				Vec3 sr = o->s - ls;
 				float D1 = sr.dot(o->nu);
@@ -2338,7 +2454,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("C", "Shadow cache", g_option_shadow_cache),
 		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
 		{ "", "CAMERA" },
-		num("F1", "Indoors / outdoors", g_world_file),
+		num("F1", "Jump outside / to the room", g_ground.on ? (g_ground.inside(g_camera_position) ? "inside" : "outside") : "no hill", g_ground.on),
 		num("Arrows", "Move", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
 		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
@@ -2383,8 +2499,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	SDL_FRect bar = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 18 };
 	SDL_RenderFillRect(renderer, &bar);
 	text(renderer, 8, 5, { 90, 255, 90, 255 }, std::format("{:.1f} fps   {} ms a frame (best {})   {} threads   {}x{}", fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, SCREEN_WIDTH, SCREEN_HEIGHT));
-	const bool indoors = g_world_file == "world.json";
-	const std::string scene = indoors ? "Indoors (F1: go outdoors)" : g_world_file == "outdoor.json" ? "Outdoors (F1: go indoors)" : g_world_file + " (F1: go indoors)";
+	const std::string scene = !g_ground.on ? g_world_file : g_ground.inside(g_camera_position) ? "Inside the hill (F1: jump outside)" : "Outside (F1: jump to your room)";
 	text(renderer, (SCREEN_WIDTH + 80 - scene.size() * 8.0f) / 2, 5, { 255, 210, 90, 255 }, scene);
 	const std::string hint = std::format("{}   Tab: {} settings", g_mouse_captured ? "Esc: let go of the mouse" : "Click: look with the mouse", g_show_panel ? "hide" : "show");
 	text(renderer, SCREEN_WIDTH - 8 - hint.size() * 8.0f, 5, { 130, 200, 255, 255 }, hint);
@@ -2434,8 +2549,13 @@ inline void transform_camera()
 	//g_objects_in_view.reserve(g_objects_cnt);
 
 
+	// Deep inside the hill, where you can't see down the tunnel as far as sunlight reaches, nothing outside matters.
+	extern bool shut_in(const Vec3& eye);
+	const bool no_outside = shut_in(g_camera.fp);
+
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
 	{
+		if (no_outside && !g_objects[a].indoors && g_objects[a].pType != 3) continue;
 		if (g_objects[a].material.glass > 0 && !g_option_glass) continue;
 		if (g_objects[a].casts_shadows) {
 			g_objects_shadowers.push_back(&g_objects[a]);
@@ -2456,7 +2576,7 @@ inline void transform_camera()
 	g_lights_active.clear();
 	for (Light &light : g_lights)
 	{
-		if (light.Enabled)
+		if (light.Enabled && !(no_outside && light.Type == 3))
 		{
 			g_lights_active.push_back(&light);
 			b++;
@@ -2469,6 +2589,19 @@ inline void transform_camera()
 
 }
 
+
+struct CameraSpot { Vec3 s; float turn = 0, tilt = 0; };
+CameraSpot g_spot_in, g_spot_out;		// where key F1 goes
+
+// Outside, your feet stay on the ground, 100 below your eyes. The tunnel mouth is the only way in or out.
+static void walk_on_ground(const Vec3& was, Vec3& now)
+{
+	const Ground& G = g_ground;
+	const bool in = G.inside(was), doorway = now.x > G.mouth_x0 + 10 && now.x < G.mouth_x1 - 10;
+	if (in ? now.z > G.mouth_z : doorway && now.z > G.mouth_z && was.z <= G.mouth_z) { now.y = in ? was.y : 0; return; }
+	if (!in && now.z > G.mouth_z - 15 && was.z <= G.mouth_z && !doorway && G.y_at(now.x, G.mouth_z + 2) < G.level - 20) now.z = std::min(was.z, G.mouth_z - 15);	// the stone front
+	now.y = G.y_at(now.x, now.z) - 100;
+}
 
 void process_inputs(void)
 {
@@ -2509,8 +2642,10 @@ void process_inputs(void)
 		float step = 200.0f * g_movement_multiplier * dt;	// world units
 		if (fwd != 0 && side != 0) step *= 0.7071f;			// no faster diagonally
 		float sn = static_cast<float>(MySin(g_camera_angle.y)), cs = static_cast<float>(MyCos(g_camera_angle.y));
+		const Vec3 was = g_camera_position;
 		g_camera_position.x += (fwd * sn + side * cs) * step;
 		g_camera_position.z += (fwd * cs - side * sn) * step;
+		if (g_ground.on) walk_on_ground(was, g_camera_position);
 	}
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
@@ -2538,10 +2673,13 @@ void process_inputs(void)
 
 	// Time of day: hold to move the sun.
 	const float hours = (key_get(SDL_SCANCODE_W) ? dt : 0) - (key_get(SDL_SCANCODE_Q) ? dt : 0);
-	if (g_sky_on && hours != 0) { g_sky_time = std::min(std::max(g_sky_time + hours, 5.0f), 19.0f); const Colour<float> above = g_ambient_above, below = g_ambient_below; set_sun(); if (!has_sun()) { g_ambient_above = above; g_ambient_below = below; } }
+	if (g_sky_on && hours != 0) { g_sky_time = std::min(std::max(g_sky_time + hours, 5.0f), 19.0f); set_sun(); }
 
-	// The next world: indoors or outdoors.
-	if (key_get_clear(SDL_SCANCODE_F1)) { g_world_file = g_world_file == "world.json" ? "outdoor.json" : "world.json"; load_world(); }
+	// A short cut: between the room and the world outside.
+	if (key_get_clear(SDL_SCANCODE_F1) && g_ground.on) {
+		const CameraSpot& to = g_ground.inside(g_camera_position) ? g_spot_out : g_spot_in;
+		g_camera_position = to.s; g_camera_angle.y = to.turn; g_camera_angle.x = to.tilt;
+	}
 
 	if (key_get_clear(SDL_SCANCODE_R)) g_render_timer_lowest = 10000;
 
@@ -2632,6 +2770,85 @@ inline void rebuild_box(z_size_t mesh_idx, Vec3 s, Vec3 e)
 }
 
 
+// Can any of the tunnel's cross-section at depth z be seen from p?
+static bool sees_tunnel(const Vec3& p, float z)
+{
+	const Ground& G = g_ground;
+	if (p.z <= z) return true;
+	std::vector<ShadowPlane> walls;
+	for (auto& q : g_objects) {
+		if (q.pType != 1 || !q.indoors || is_dynamic_object(&q)) continue;
+		const Vec3 sr = q.s - p; const float D1 = sr.dot(q.nu);
+		if (D1 >= 0) walls.push_back({ q.nu, q.dAu, q.dBu, D1, sr.dot(q.dAu), sr.dot(q.dBu), q.dA_len, q.dB_len, &q });
+	}
+	for (int k = 0; k < 400; k++) {
+		const Vec3 to = Vec3{ G.mouth_x0 + (G.mouth_x1 - G.mouth_x0) * (k % 20 + 0.5f) / 20, G.mouth_y0 + (G.mouth_y1 - G.mouth_y0) * (k / 20 + 0.5f) / 20, z } - p;
+		bool hidden = false;
+		for (const ShadowPlane& w : walls) if ((hidden = shadow_plane_hit(w, to))) break;
+		if (!hidden) return true;
+	}
+	return false;
+}
+
+// The land: see terrain.h. Everything is worked out from a few numbers in the world file.
+static void load_hill(json::JSON& j, const Material& material)
+{
+	auto list = [&](const char* key, float* out, int n) { for (int k = 0; k < n; k++) { json::JSON& v = j[key][k]; out[k] = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); } };
+	Ground& G = g_ground;
+	float mouth[5], slopes[3];
+	list("mouth", mouth, 5); list("slopes", slopes, 3); list("over", G.rooms, 4); list("detail", G.core, 4); list("lawn", G.meadow, 4); list("height", &G.height, 1);
+	G.mouth_x0 = mouth[0]; G.mouth_x1 = mouth[1]; G.mouth_y0 = mouth[2]; G.mouth_y1 = mouth[3]; G.mouth_z = mouth[4];
+	G.slope_x = slopes[0]; G.slope_front = slopes[1]; G.slope_back = slopes[2];
+	const auto t0 = std::chrono::steady_clock::now();
+	G.build();
+	SDL_Log("hill: %d triangles, %d boxes, %.0f ms", G.triangles, static_cast<int>(G.tree.wide.size()), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+
+	ZRay_Object o;
+	o.idx = g_objects_cnt++; o.pType = 3;
+	o.s = { 0, G.level, 0 }; o.dA = o.dAu = { 0,0,1 }; o.dB = o.dBu = { 1,0,0 }; o.dA_len = o.dB_len = 1; o.n = o.nu = { 0,1,0 }; o.radius_squared = 0;
+	o.SurfaceTexture = j["texture"].ToInt(); o.SurfaceMultW = o.SurfaceMultH = 1.0f / 200;
+	o.colour = { 0,1,1,1 };
+	o.material = material;
+	g_objects.push_back(o);
+	G.object = &g_objects.back();
+	G.on = true;
+	for (auto& q : g_objects) if (q.pType != 3) q.indoors = G.inside(q.pType == 1 ? q.s + q.dA * 0.5f + q.dB * 0.5f : q.s);
+
+	for (auto& q : g_objects) {
+		if (q.pType == 3 || q.indoors || !q.casts_shadows || q.dA_len * q.dB_len > 1e6f) continue;		// the lawn only gets shadows
+		const float R = q.pType == 2 ? std::sqrt(q.radius_squared) : 0;
+		const Vec3 a = q.pType == 2 ? Vec3{ 0,0,0 } : q.dA, b = q.pType == 2 ? Vec3{ 0,0,0 } : q.dB;
+		const float s[3] = { q.s.x, q.s.y, q.s.z }, u[3] = { a.x, a.y, a.z }, v[3] = { b.x, b.y, b.z };
+		for (int k = 0; k < 3; k++) {
+			G.things[k] = std::min(G.things[k], s[k] + std::min(u[k], 0.0f) + std::min(v[k], 0.0f) - R);
+			G.things[k + 3] = std::max(G.things[k + 3], s[k] + std::max(u[k], 0.0f) + std::max(v[k], 0.0f) + R);
+		}
+	}
+
+	// Which lamps inside can't be seen from anywhere in the mouth? Nothing outside needs to ask about those.
+	for (auto& L : g_lights) {
+		if (L.Type == 3 || &L == &g_lights[0]) continue;		// 0 moves with the camera
+		L.stays_in = G.inside(L.s) && !sees_tunnel(L.s, G.mouth_z);
+	}
+}
+
+// For the benchmark: does the tree of boxes find the same triangle as testing every one?
+void bench_tree(int rays)
+{
+	const TriangleTree& T = g_ground.tree;
+	unsigned seed = 1; auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0f; };
+	int hits = 0, wrong = 0, wrong_any = 0;
+	for (int k = 0; k < rays; k++) {
+		const Vec3 o = { rnd() * 6000 - 2500, 80 - rnd() * 900, rnd() * 8000 - 6000 }, r = Vec3{ rnd() * 2 - 1, (rnd() * 2 - 1) * (k & 1 ? 1 : 0.1f), rnd() * 2 - 1 }.unitary();
+		float all = 1e7f;
+		for (const auto& B : T.blocks) all = block_nearest(B, o, r, 0.01f, all);
+		hits += all < 1e7f; wrong += T.walk<false>(o, r, 0.01f, 1e7f) != all; wrong_any += (T.walk<true>(o, r, 0.01f, 1e7f) < 1e7f) != (all < 1e7f);
+	}
+	printf("tree: %d rays, %d hit, %d wrong, %d wrong for shadows\n", rays, hits, wrong, wrong_any);
+}
+
+bool shut_in(const Vec3& eye) { return g_ground.inside(eye) && !sees_tunnel(eye, g_ground.mouth_z + 600); }
+
 std::map<std::string, Texture> g_texture_cache;		// so changing worlds doesn't load them again
 void load_world(void)
 {
@@ -2643,7 +2860,7 @@ void load_world(void)
 		std::istreambuf_iterator<char>());
 	json::JSON world = json::JSON::Load(str);
 
-	g_masks.clear(); g_mask_light_pos.clear();
+	g_masks.clear(); g_mask_light_pos.clear(); g_ground.on = false;
 	g_box_idx = g_panda_ball_idx = NONE;
 	g_camera_position = { 0, 0, -300 }; g_camera_angle.x = g_camera_angle.y = 0;
 	if (world.hasKey("camera")) {
@@ -2651,6 +2868,9 @@ void load_world(void)
 		g_camera_position.fromJSON(c["s"]);
 		g_camera_angle.y = static_cast<float>(c["turn"].ToFloat()); g_camera_angle.x = static_cast<float>(c["tilt"].ToFloat());
 	}
+
+	g_spot_in = { g_camera_position, g_camera_angle.y, g_camera_angle.x };
+	if (world.hasKey("outside")) { json::JSON& c = world["outside"]; g_spot_out.s.fromJSON(c["s"]); g_spot_out.turn = static_cast<float>(c["turn"].ToFloat()); g_spot_out.tilt = static_cast<float>(c["tilt"].ToFloat()); }
 
 	g_objects.clear();
 	g_objects_cnt = 0;
@@ -2813,10 +3033,10 @@ void load_world(void)
 
 	g_ambient_above = g_ambient_below = { 0,0,0,0 };
 	if (world.hasKey("ambient")) { g_ambient_above.fromJSON(world["ambient"]["above"]); g_ambient_below.fromJSON(world["ambient"]["below"]); }
-	g_fog_density = 0;
+	g_fog_density = g_haze_density = 0;
 	if (world.hasKey("fog")) {
 		json::JSON& f = world["fog"];
-		g_fog_density = static_cast<float>(f["density"].ToFloat());
+		g_fog_density = g_haze_density = static_cast<float>(f["density"].ToFloat());
 		if (f.hasKey("light")) g_fog_light = static_cast<float>(f["light"].ToFloat());
 		if (f.hasKey("reach")) g_fog_reach = std::max(static_cast<float>(f["reach"].ToFloat()), 1.0f);
 		if (f.hasKey("colour")) g_fog_colour.fromJSON(f["colour"]);
@@ -2827,10 +3047,10 @@ void load_world(void)
 		g_sky_time = static_cast<float>(k["time"].ToFloat());
 		if (k.hasKey("mist")) g_sky_mist = static_cast<float>(k["mist"].ToFloat());
 		if (k.hasKey("ground")) g_sky_ground.fromJSON(k["ground"]);
-		const Colour<float> above = g_ambient_above, below = g_ambient_below;
-		set_sun();
-		if (!has_sun()) { g_ambient_above = above; g_ambient_below = below; }	// indoors: the sky is only what you see outside
+		if (k.hasKey("haze")) g_haze_density = static_cast<float>(k["haze"].ToFloat());
 	}
+	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
+	if (g_sky_on) set_sun();
 	bake_ao();
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.

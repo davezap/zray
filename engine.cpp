@@ -439,7 +439,7 @@ struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in f
 struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; };
 static void fog_tile(std::vector<FogPixel>& px, int W, int H);
 // A pixel that has found its wall but hasn't been lit yet (see light_tile).
-struct EyeHit { Vec3 r; float R, u, v; struct ZRay_Object* face; int next; };
+struct EyeHit { Vec3 r, p; float R, dist, u, v; struct ZRay_Object* face; int next; };	// R along r to the point p; dist = all the way from the eye
 static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
 static void fog_start_tile(int x0, int y0, int size);
 static void start_tile(int x0, int y0, int size);
@@ -1431,7 +1431,7 @@ static inline float ipow(float x, int n)
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
 // shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
 // there would darken the whole room whenever a highlight came into view.
-static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries = 0);
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries = 0, EyeHit* later = nullptr);
 
 // ---- Half-detail reflections ----
 // A faint reflection (a polished floor, not a mirror) doesn't need a ray for every pixel. It's traced at
@@ -1772,18 +1772,9 @@ static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_
 // Fog for one tile, done after everything in it has been traced. Fog is smooth, so it's worked out for every
 // second pixel and blended in between, except where the pixels show different things.
 const float FOG_AGREE = 0.1f;		// the four may differ by this share and still be blended
-static void fog_tile(std::vector<FogPixel>& px, int W, int H)
+static ZRay_Object NOTHING;				// for pixels that need no fog
+template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int H, const Exact& exact)
 {
-	float far_ = 0;
-	for (const auto& p : px) far_ = std::max(far_, p.T);
-	const std::vector<FogLight>& near_here = fog_near(nullptr, far_);
-	const Vec3& o = gtl_camera.fp;
-	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true, fog_way(o, p.r, p.T, g_eye_in, p.hit)); };
-#ifdef ZRAY_FOG_REFERENCE
-	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
-	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
-	return;
-#endif
 	// Fog is smooth nearly everywhere, so work it out at every 8th pixel and then halve the gaps. A pixel in a gap gets
 	// the blend of the four round it if they all see the same thing and nearly agree; otherwise it's worked out too.
 	// The last gap, one pixel wide, is filled in without asking whether they agree.
@@ -1800,6 +1791,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 				if ((xn && yn) || !on(x, W, step / 2)) continue;
 				const int x0 = xn ? x : x - x % step, x1 = xn ? x : std::min(x0 + step, W - 1);
 				FogPixel& p = px[y * W + x];
+				if (p.hit == &NOTHING) continue;
 				const FogPixel& a = px[y0 * W + x0], & b = px[y0 * W + x1], & c = px[y1 * W + x0], & d = px[y1 * W + x1];
 				if (a.hit != p.hit || b.hit != p.hit || c.hit != p.hit || d.hit != p.hit) { exact(x, y); continue; }
 				if (step > 2) {
@@ -1812,7 +1804,32 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 			}
 		}
 	}
+}
+static void fog_tile(std::vector<FogPixel>& px, int W, int H)
+{
+	float far_ = 0;
+	for (const auto& p : px) far_ = std::max(far_, p.T);
+	const std::vector<FogLight>& near_here = fog_near(nullptr, far_);
+	const Vec3& o = gtl_camera.fp;
+	auto exact = [&](int x, int y) { FogPixel& p = px[y * W + x]; p.caught = fog_light(near_here, o, p.r, p.T, true, fog_way(o, p.r, p.T, g_eye_in, p.hit)); };
+#ifdef ZRAY_FOG_REFERENCE
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) exact(x, y);
 	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
+	return;
+#endif
+	fill_fog(px, W, H, exact);
+	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
+}
+// The same for what's seen in a mirror (see mirror_layer). `at` says where on the mirror each pixel is.
+static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, int W, const PlaneView& view)
+{
+	const std::vector<FogLight>& near_here = fog_near(&view, FOG_FAR);
+	auto way = [&](int k) { return fog_way(at[k].p, px[k].r, px[k].T, g_ground.inside(at[k].p), px[k].hit); };
+	fill_fog(px, W, static_cast<int>(px.size()) / W, [&](int x, int y) {
+		const int k = y * W + x; FogPixel& p = px[k];
+		if (p.hit != &NOTHING) p.caught = fog_light(near_here, at[k].p, p.r, p.T, false, way(k));
+	});
+	for (int k = 0; k < static_cast<int>(px.size()); k++) if (px[k].hit != &NOTHING) put_fog(px[k].caught, px[k].r, way(k), px[k].pixel, px[k].glow);
 }
 
 static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)
@@ -1854,7 +1871,7 @@ static bool blend_reflection(const PixelPos& P, const ZRay_Object* M, const Plan
 float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
 
 // The light falling on a point: what shade() works out first.
-struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; };
+struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr; };
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
@@ -1995,7 +2012,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 		const int v = px ? g_mirror_view_of[obj_id(MyFace)] : -1;
 		const bool faint = v >= 0 && px->grid && mat.reflect < 0.5f && !g_option_reflect_full;
-		if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
+		if (lit && lit->mirrored) { seen = lit->mirrored->pixel; shine = lit->mirrored->glow; }		// done already (see mirror_layer)
+		else if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
 			trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
@@ -2050,13 +2068,12 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 	const int W = ZRAY_SIMD;
 	struct Row { alignas(64) float v[ZRAY_SIMD]; };
 	const Material& mat = face->material;
-	const Vec3 fn = face->nu, eye = gtl_camera.fp;
+	const Vec3 fn = face->nu;
 	const vf zero = vset(0), one = vset(1);
-	Row ax, ay, az, aR;
-	for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; ax.v[k] = e.r.x; ay.v[k] = e.r.y; az.v[k] = e.r.z; aR.v[k] = e.R; }
+	Row ax, ay, az, aR, X, Y, Z;
+	for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; ax.v[k] = e.r.x; ay.v[k] = e.r.y; az.v[k] = e.r.z; aR.v[k] = e.dist; X.v[k] = e.p.x; Y.v[k] = e.p.y; Z.v[k] = e.p.z; }
 	const vf rx = vld(ax.v), ry = vld(ay.v), rz = vld(az.v), R = vld(aR.v);
-	const vf px = vadd(vset(eye.x), vmul(rx, R)), py = vadd(vset(eye.y), vmul(ry, R)), pz = vadd(vset(eye.z), vmul(rz, R));
-	Row X, Y, Z; vst(X.v, px); vst(Y.v, py); vst(Z.v, pz);
+	const vf px = vld(X.v), py = vld(Y.v), pz = vld(Z.v);
 
 	// Where in the texture. Finding the colour now, and only reading it in shade(), gives the memory time to arrive.
 	Row tu, tv;
@@ -2189,13 +2206,11 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 }
 #endif
 
-// Light and colour the pixels of a tile that hit a wall, wall by wall.
-static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid)
-{
 #ifdef ZRAY_SIMD
-	const Vec3 eye = gtl_camera.fp;
-	struct Wall { ZRay_Object* face; int first, last; };
-	static thread_local std::vector<Wall> walls;
+// Sort the pixels of a tile that hit a wall by which wall it was: `next` links each one to the next that hit the same.
+struct TileWall { ZRay_Object* face; int first, last; };
+static void sort_by_wall(std::vector<EyeHit>& hits, std::vector<TileWall>& walls)
+{
 	walls.clear();
 	for (int k = 0; k < static_cast<int>(hits.size()); k++) {
 		EyeHit& e = hits[k];
@@ -2206,20 +2221,62 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 		if (w) { hits[walls[w - 1].last].next = k; walls[w - 1].last = k; }
 		else walls.push_back({ e.face, k, k });
 	}
-	for (const Wall& w : walls) {
-		const bool wide = g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
-		for (int k = w.first; k >= 0;) {
-			EyeHit* group[ZRAY_SIMD]; int at[ZRAY_SIMD], n = 0;
-			for (; k >= 0 && n < ZRAY_SIMD; k = hits[k].next) { group[n] = &hits[k]; at[n++] = k; }
-			Lit lit[ZRAY_SIMD];
-			if (wide) light_wide(w.face, n, group, lit);
-			for (int q = 0; q < n; q++) {
-				const EyeHit& e = *group[q];
-				FogPixel& p = px[at[q]];
-				const PixelPos pos = { grid, at[q] % W, at[q] / W };
-				shade(e.r, eye + e.r * e.R, w.face, e.u, e.v, e.R, g_reflect_depth, 1, &pos, p.pixel, p.glow, wide ? &lit[q] : nullptr);
-			}
+}
+// Light and colour all the pixels of one wall. `mirrored`: what they reflect, if that's been worked out.
+static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid, int depth, float weight, const std::vector<FogPixel>* mirrored)
+{
+	const bool wide = g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
+	for (int k = w.first; k >= 0;) {
+		EyeHit* group[ZRAY_SIMD]; int at[ZRAY_SIMD], n = 0;
+		for (; k >= 0 && n < ZRAY_SIMD; k = hits[k].next) { group[n] = &hits[k]; at[n++] = k; }
+		Lit lit[ZRAY_SIMD];
+		if (wide) light_wide(w.face, n, group, lit);
+		for (int q = 0; q < n; q++) {
+			const EyeHit& e = *group[q];
+			FogPixel& p = px[at[q]];
+			const PixelPos pos = { grid, at[q] % W, at[q] / W };
+			if (mirrored) lit[q].mirrored = &(*mirrored)[at[q]];
+			shade(e.r, e.p, w.face, e.u, e.v, e.dist, depth, weight, grid ? &pos : nullptr, p.pixel, p.glow, wide ? &lit[q] : nullptr);
 		}
+	}
+}
+// What the pixels of a mirror see in it, done as a picture of its own: find everything, light it wall by wall, then
+// fog it. Pixels that aren't in the mirror, or that see a ball or the sky in it, are left out of the last two.
+static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, const PlaneView& view, int depth, float weight)
+{
+	static thread_local std::vector<EyeHit> far_;
+	static thread_local std::vector<TileWall> walls;
+	far_.resize(hits.size()); seen.resize(hits.size());
+	for (auto& e : far_) e.face = nullptr;
+	for (auto& p : seen) p.hit = &NOTHING;
+	const Vec3& n = w.face->nu;
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const EyeHit& e = hits[k];
+		FogPixel& p = seen[k];
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 };
+		trace_reflection(e.p, e.r - n * (2 * e.r.dot(n)), &view, e.dist, depth, weight, p.pixel, p.glow, 0, &far_[k]);
+		if (far_[k].face) { p.hit = far_[k].face; p.r = far_[k].r; p.T = far_[k].R; }
+	}
+	sort_by_wall(far_, walls);
+	for (const TileWall& q : walls) light_wall(q, far_, seen, W, nullptr, depth, weight, nullptr);
+	if (g_fog_sigma > 0) fog_layer(seen, hits, W, view);
+}
+#endif
+
+// Light and colour the pixels of a tile that hit a wall, wall by wall.
+static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid)
+{
+#ifdef ZRAY_SIMD
+	static thread_local std::vector<TileWall> walls;
+	static thread_local std::vector<FogPixel> seen;
+	sort_by_wall(hits, walls);
+	for (const TileWall& w : walls) {
+		const Material& mat = w.face->material;
+		const int v = g_mirror_view_of[obj_id(w.face)];
+		const bool mirror = v >= 0 && mat.reflect > 0 && g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff && (mat.reflect >= 0.5f || g_option_reflect_full)
+			&& g_option_lighting && w.face->casts_shadows && mat.upright == 0;
+		if (mirror) mirror_layer(w, hits, seen, W, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		light_wall(w, hits, px, W, grid, g_reflect_depth, 1, mirror ? &seen : nullptr);
 	}
 #endif
 }
@@ -2323,7 +2380,7 @@ ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float
 //
 // `view` is set for the first bounce of a camera ray off a plane: then the planes come from the mirrored eye.
 // Returns what it hit (null = sky).
-static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries)
+static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries, EyeHit* later)
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
@@ -2367,7 +2424,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	const bool in = g_ground.inside(o);
 	const bool crack = meet_ground(o, r, in, R, MyFace);
 	if (!MyFace) {	// sky, as in trace()
-		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1);
+		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1, later);
 		if (crack && g_ground.on) return nullptr;
 		if (g_sky_on) {
 			add_sky(r, pixel, glow); pixel.a = SKY_ALPHA;
@@ -2380,6 +2437,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 
 	Vec3 ii = o + r * R;
+	if (later && MyFace->pType == 1) { *later = { r, ii, R, dist + R, bestU, bestV, MyFace, -1 }; return MyFace; }	// the caller lights it, and adds the fog
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
 	shade(r, ii, MyFace, bestU, bestV, dist + R, depth, weight, nullptr, pixel, glow);
@@ -2434,8 +2492,8 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		return R;
 	}
 
-	if (later && MyFace->pType == 1) { later->r = r; later->R = R; later->u = bestU; later->v = bestV; later->face = MyFace; return R; }
 	Vec3 ii = o + r * R;
+	if (later && MyFace->pType == 1) { *later = { r, ii, R, R, bestU, bestV, MyFace, -1 }; return R; }
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
 

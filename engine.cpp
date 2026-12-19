@@ -494,6 +494,7 @@ struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormal
 	ZRay_Object* obj;
 };
 struct LightLists {
+	float lamp = 0;		// lamp radius this frame, 0 = hard shadows
 	std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres;			// every shadow caster
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
 	std::vector<ShadowPlane> dyn_planes; std::vector<ZRay_Object*> dyn_spheres;	// OPT 10: the ones that do (box, panda ball)
@@ -513,6 +514,8 @@ static inline vf vld(const float* p) { return _mm512_loadu_ps(p); }
 static inline vf vadd(vf a, vf b) { return _mm512_add_ps(a, b); }
 static inline vf vsub(vf a, vf b) { return _mm512_sub_ps(a, b); }
 static inline vf vmul(vf a, vf b) { return _mm512_mul_ps(a, b); }
+static inline vf vdiv(vf a, vf b) { return _mm512_div_ps(a, b); }
+static inline vf vsqrt(vf a) { return _mm512_sqrt_ps(a); }
 static inline vm vgt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GT_OQ); }
 static inline vm vge(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_GE_OQ); }
 static inline vm vlt(vf a, vf b) { return _mm512_cmp_ps_mask(a, b, _CMP_LT_OQ); }
@@ -529,6 +532,8 @@ static inline vf vld(const float* p) { return _mm256_loadu_ps(p); }
 static inline vf vadd(vf a, vf b) { return _mm256_add_ps(a, b); }
 static inline vf vsub(vf a, vf b) { return _mm256_sub_ps(a, b); }
 static inline vf vmul(vf a, vf b) { return _mm256_mul_ps(a, b); }
+static inline vf vdiv(vf a, vf b) { return _mm256_div_ps(a, b); }
+static inline vf vsqrt(vf a) { return _mm256_sqrt_ps(a); }
 static inline vm vgt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GT_OQ); }
 static inline vm vge(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
 static inline vm vlt(vf a, vf b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
@@ -705,6 +710,7 @@ struct ShadowMask {
 };
 std::vector<std::unique_ptr<ShadowMask>> g_masks;	// [light index * object count + object index]
 std::vector<Vec3> g_mask_light_pos;					// per light: position its masks were baked for
+int g_mask_soft = -1;								// and the softness
 std::atomic<long long> gatm_bake_us(0), gatm_bake_cells(0);
 
 static inline bool is_dynamic_object(const ZRay_Object* o)
@@ -725,7 +731,105 @@ static inline bool static_blocked(z_size_t li, const Vec3& o, const Vec3& r, flo
 	for (auto* sp : L.st_spheres) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
 	return false;
 }
-Vec3 g_dyn_centre; float g_dyn_radius2 = -1;	// bounding sphere around every moving caster, per frame
+// ---- Soft shadows ---------------------------------------------------------------------------------
+// A real lamp has a size, so at the edge of a shadow you can see part of it. The usual way to find how
+// much is to fire many rays at different spots on the lamp. This works it out directly instead.
+//
+// Stand at the shaded point and look at the lamp: it's a disc. Slide that disc back along the ray to the
+// plane of something in the way, and it's a smaller disc of radius lamp * (1 - t), where t is how far along
+// the ray from the lamp the plane is. The hard test already gives u and v, where the middle of the disc lands.
+// So how much of the lamp a rectangle hides is how much of a disc lies inside a rectangle. No noise,
+// and one ray per lamp. Where the thing touches the surface t is 1, so the shadow starts sharp and
+// widens with distance, as real ones do.
+int g_soft_shadows = 1;		// lamp size multiplier: 0 = hard shadows
+
+// Share of a disc of radius h that's on the inner side of a straight edge, x = how far in its middle is.
+// The smoothstep curve is within 2% of the true circle formula.
+static inline float disc_inside(float x, float h)
+{
+	if (x >= h) return 1;
+	if (x <= -h) return 0;
+	float q = x / h;
+	return 0.5f + q * (0.75f - 0.25f * q * q);
+}
+
+// Share of the lamp hidden by one plane. Lengths are multiplied by D, as in shadow_plane_hit().
+static inline float plane_cover(const ShadowPlane& P, const Vec3& r, float lamp)
+{
+	float D = r.dot(P.nu);
+	if (D <= 0 || P.D1 >= D) return 0;
+	float k = lamp * (1 - P.D1 / D);
+	// The disc faces the ray, not the plane, so on the plane it's stretched to an ellipse. Its half-width
+	// along an edge direction a works out as k * sqrt(1 + (r.a / r.n)^2).
+	float ra = r.dot(P.dAu), uD = P.D1 * ra - D * P.ka, hu = k * std::sqrt(D * D + ra * ra), lu = P.lenA * D;
+	if (uD <= -hu || uD >= lu + hu) return 0;
+	float rb = r.dot(P.dBu), vD = P.D1 * rb - D * P.kb, hv = k * std::sqrt(D * D + rb * rb), lv = P.lenB * D;
+	if (vD <= -hv || vD >= lv + hv) return 0;
+	return std::max(0.0f, disc_inside(uD, hu) + disc_inside(lu - uD, hu) - 1) * std::max(0.0f, disc_inside(vD, hv) + disc_inside(lv - vD, hv) - 1);
+}
+
+static inline float sphere_cover(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
+{
+	Vec3 oc = ball->s - o;
+	float t = oc.dot(r) / (r_len * r_len);
+	if (t <= 0 || t >= 1) return 0;
+	Vec3 d = r * t - oc;
+	float h = lamp * (1 - t), R2 = ball->radius_squared, d2 = d.dot(d), R = std::sqrt(R2);
+	if (d2 >= (R + h) * (R + h)) return 0;
+	float c = disc_inside(R - std::sqrt(d2), h);
+	return R < h ? std::min(c, R2 / (h * h)) : c;	// a ball smaller than the disc can't hide all of it
+}
+
+thread_local int gtl_last_static[64];	// per light: static plane that last hid the whole lamp, + 1
+
+// Share of the lamp hidden by things that never move. Their shares are added: the sides of one thing, or
+// two walls that meet, sit next to each other in front of the lamp and don't overlap.
+static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+{
+	const LightLists& L = g_light_shadowers[li];
+	int* last = li < 64 ? &gtl_last_static[li] : nullptr;
+	if (last && *last > 0 && *last <= static_cast<int>(L.st_planes.size())) {
+		const ShadowPlane& P = L.st_planes[*last - 1];
+		if (P.obj != self && plane_cover(P, r, L.lamp) >= 1) return 1;
+	}
+	float sum = 0;
+#ifdef ZRAY_SIMD
+	// Find the few planes that could touch the disc, then work those out one at a time.
+	const ShadowPlanesSoA& S = g_lsoa_static[li];
+	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), zero = vset(0.0f), lamp = vset(L.lamp);
+	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+		vf D = vdot(rx, ry, rz, S.nx.data(), S.ny.data(), S.nz.data(), k);
+		vf D1 = vld(S.D1.data() + k);
+		vm m = vand(vgt(D, zero), vlt(D1, D));
+		if (!vbits(m)) continue;
+		vf hk = vdiv(vmul(lamp, vsub(D, D1)), D), DD = vmul(D, D);
+		vf ra = vdot(rx, ry, rz, S.ax.data(), S.ay.data(), S.az.data(), k);
+		vf uD = vsub(vmul(D1, ra), vmul(D, vld(S.ka.data() + k))), hu = vmul(hk, vsqrt(vadd(DD, vmul(ra, ra))));
+		m = vand(m, vand(vge(vadd(uD, hu), zero), vle(vsub(uD, hu), vmul(vld(S.lenA.data() + k), D))));
+		if (!vbits(m)) continue;
+		vf rb = vdot(rx, ry, rz, S.bx.data(), S.by.data(), S.bz.data(), k);
+		vf vD = vsub(vmul(D1, rb), vmul(D, vld(S.kb.data() + k))), hv = vmul(hk, vsqrt(vadd(DD, vmul(rb, rb))));
+		m = vand(m, vand(vge(vadd(vD, hv), zero), vle(vsub(vD, hv), vmul(vld(S.lenB.data() + k), D))));
+		m = vexclude(m, S.id.data() + k, obj_id(self));
+		for (unsigned bits = vbits(m); bits; bits &= bits - 1) {
+			unsigned long lane; _BitScanForward(&lane, bits);
+			const int i = k + static_cast<int>(lane);
+#else
+	{
+		for (int i = 0; i < static_cast<int>(L.st_planes.size()); i++) {
+			if (L.st_planes[i].obj == self) continue;
+#endif
+			float c = plane_cover(L.st_planes[i], r, L.lamp);
+			if (c >= 1) { if (last) *last = i + 1; return 1; }
+			sum += c;
+			if (sum >= 1) return 1;
+		}
+	}
+	for (auto* sp : L.st_spheres) if (sp != self) sum += sphere_cover(sp, o, r, r_len, L.lamp);
+	return std::min(sum, 1.0f);
+}
+
+Vec3 g_dyn_centre; float g_dyn_radius = 0, g_dyn_radius2 = -1;	// bounding sphere around every moving caster, per frame
 
 static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
 {
@@ -743,11 +847,31 @@ static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, fl
 	return false;
 }
 
+// Share of the lamp you can see past the things that move. The box and the ball are separate things that may
+// overlap in front of the lamp, so what each lets through is multiplied.
+static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+{
+	const LightLists& L = g_light_shadowers[li];
+	if (g_dyn_radius2 < 0) return 1;
+	Vec3 oc = g_dyn_centre - o;
+	float t = oc.dot(r) / (r_len * r_len);
+	t = std::min(std::max(t, 0.0f), 1.0f);
+	Vec3 d = r * t - oc;
+	float reach = g_dyn_radius + L.lamp;
+	if (d.dot(d) > reach * reach) return 1;
+	float box = 0, vis = 1;
+	for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self) box += plane_cover(P, r, L.lamp);
+	if (box >= 1) return 0;
+	for (auto* sp : L.dyn_spheres) if (sp != self) vis *= 1 - sphere_cover(sp, o, r, r_len, L.lamp);
+	return vis * (1 - box);
+}
+
 static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos)
 {
 	auto t0 = std::chrono::steady_clock::now();
 	M.resU = std::max(1, static_cast<int>(std::ceil(face->dA_len / g_shadow_texel)));
 	M.resV = std::max(1, static_cast<int>(std::ceil(face->dB_len / g_shadow_texel)));
+	std::vector<BYTE> state(static_cast<size_t>(M.resU) * M.resV);	// 0 = lit, 1 = dark, 2 = partly
 	M.lit.assign((static_cast<size_t>(M.resU) * M.resV + 63) / 64, ~0ull);
 	for (int j = 0; j < M.resV; j++) {
 		float v = (j + 0.5f) / M.resV;
@@ -755,23 +879,25 @@ static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const
 			float u = (i + 0.5f) / M.resU;
 			Vec3 p = face->s + face->dA * u + face->dB * v;
 			Vec3 r = p - lpos;
-			if (static_blocked(li, lpos, r, r.length(), face)) {
-				size_t bit = static_cast<size_t>(j) * M.resU + i;
+			float hidden = g_light_shadowers[li].lamp > 0 ? static_cover(li, lpos, r, r.length(), face) : static_blocked(li, lpos, r, r.length(), face);
+			size_t bit = static_cast<size_t>(j) * M.resU + i;
+			state[bit] = hidden <= 0 ? 0 : hidden >= 1 ? 1 : 2;
+			if (hidden >= 1) {
 				M.lit[bit >> 6] &= ~(1ull << (bit & 63));
 			}
 		}
 	}
 	M.edge.assign(M.lit.size(), 0);
-	auto lit_at = [&](int i, int j) {
+	auto state_at = [&](int i, int j) {
 		i = std::min(std::max(i, 0), M.resU - 1); j = std::min(std::max(j, 0), M.resV - 1);
-		size_t b = static_cast<size_t>(j) * M.resU + i; return (M.lit[b >> 6] >> (b & 63)) & 1;
+		return state[static_cast<size_t>(j) * M.resU + i];
 	};
 	for (int j = 0; j < M.resV; j++)
 		for (int i = 0; i < M.resU; i++) {
-			auto c = lit_at(i, j);
-			bool e = false;
+			auto c = state_at(i, j);
+			bool e = c == 2;
 			for (int dj = -1; dj <= 1 && !e; dj++)
-				for (int di = -1; di <= 1; di++) if (lit_at(i + di, j + dj) != c) { e = true; break; }
+				for (int di = -1; di <= 1; di++) if (state_at(i + di, j + dj) != c) { e = true; break; }
 			if (e) { size_t b = static_cast<size_t>(j) * M.resU + i; M.edge[b >> 6] |= 1ull << (b & 63); }
 		}
 	gatm_bake_cells += static_cast<long long>(M.resU) * M.resV;
@@ -788,11 +914,42 @@ static inline int mask_lookup(const ShadowMask& M, float u, float v)
 	return (M.lit[b >> 6] & bit) ? 1 : 0;
 }
 
-// Shadow test for one light at a point on MyFace (u,v = where on the plane). Same answer as
-// trace_light_opt() except where a mask misses a sub-cell shadow.
-static inline bool shadowed(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
+#ifdef ZRAY_SOFT_REFERENCE
+// The slow way, to check the fast one against: many rays, spread over the lamp's disc.
+int g_soft_samples = 0;
+static float reference_visible(const Light* LS, float lamp, const Vec3& r, float len, const ZRay_Object* self)
+{
+	Vec3 p = LS->s + r, dir = r * (1 / len);
+	Vec3 up = std::fabs(dir.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 };
+	Vec3 a = dir.cross_product(up).unitary(), b = dir.cross_product(a);
+	int open = 0;
+	for (int k = 0; k < g_soft_samples; k++) {
+		float q = lamp * std::sqrt((k + 0.5f) / g_soft_samples), th = k * 2.399963f;
+		Vec3 o = LS->s + a * (q * std::cos(th)) + b * (q * std::sin(th)), rr = p - o;
+		float rl = rr.length(); bool hit = false;
+		for (auto* O : g_objects_shadowers) {
+			if (O == self) continue;
+			if (O->pType == 2) hit = shadow_sphere_hit(O, o, rr, rl);
+			else {
+				Vec3 sr = O->s - o; float D1 = sr.dot(O->nu);
+				hit = D1 >= 0 && shadow_plane_hit({ O->nu, O->dAu, O->dBu, D1, sr.dot(O->dAu), sr.dot(O->dBu), O->dA_len, O->dB_len, O }, rr);
+			}
+			if (hit) break;
+		}
+		open += !hit;
+	}
+	return static_cast<float>(open) / g_soft_samples;
+}
+#endif
+
+// How much of a light reaches a point on MyFace (u,v = where on the plane): 0 = full shadow, 1 = all of it.
+static inline float light_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
 {
 	const int Lidx = static_cast<int>(MyLS - g_lights.data());
+	const bool soft = g_light_shadowers[li].lamp > 0;
+#ifdef ZRAY_SOFT_REFERENCE
+	if (soft && g_soft_samples) return reference_visible(MyLS, g_light_shadowers[li].lamp, r, len, MyFace);
+#endif
 	if (g_option_shadow_cache && Lidx != 0 && MyFace->pType == 1 && !is_dynamic_object(MyFace)) {
 		ShadowMask& M = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(MyFace)];
 		int st = M.state.load(std::memory_order_acquire);
@@ -806,12 +963,20 @@ static inline bool shadowed(const Light* MyLS, z_size_t li, const Vec3& r, float
 		}
 		if (st == 2) {
 			int m = mask_lookup(M, u, v);
+			if (soft) {
+				float vis = m < 0 ? 1 - static_cover(li, MyLS->s, r, len, MyFace) : static_cast<float>(m);
+				return vis > 0 ? vis * dynamic_visible(li, MyLS->s, r, len, MyFace) : 0;
+			}
 			bool stat = m == 0 || (m < 0 && static_blocked(li, MyLS->s, r, len, MyFace));
-			return stat || dynamic_blocked(li, MyLS->s, r, len, MyFace);
+			return stat || dynamic_blocked(li, MyLS->s, r, len, MyFace) ? 0.0f : 1.0f;
 		}
 		// Another thread is baking this mask right now: trace live this time.
 	}
-	return trace_light_opt(MyLS->s, r, len, MyFace, li);
+	if (soft) {
+		float vis = dynamic_visible(li, MyLS->s, r, len, MyFace);
+		return vis > 0 ? vis * (1 - static_cover(li, MyLS->s, r, len, MyFace)) : 0;
+	}
+	return trace_light_opt(MyLS->s, r, len, MyFace, li) ? 0.0f : 1.0f;
 }
 
 // x to the power n, by repeated squaring.
@@ -920,7 +1085,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			if (F > 0) F *= nrm.dot(s_minus_ii) * inv;	// nrm is unit length
 			if (F > 0 && F <= 1)
 			{
-				if (!(g_option_shadows && shadowed(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV)))
+				if (g_option_shadows) F *= light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
+				if (F > 0)
 				{
 					tpixel.r += MyLS->colour.r * F;
 					tpixel.g += MyLS->colour.g * F;
@@ -1226,18 +1392,20 @@ void build_opt_lists()
 			float R = 0;
 			for (size_t k = 0; k < pts.size(); k++) { Vec3 d = pts[k] - c; R = std::max(R, std::sqrt(d.dot(d)) + rad[k]); }
 			R += 1.0f;	// margin for rounding
-			g_dyn_centre = c; g_dyn_radius2 = R * R;
+			g_dyn_centre = c; g_dyn_radius = R; g_dyn_radius2 = R * R;
 		}
 	}
 	for (size_t l = 0; l < g_lights.size(); l++) {
 		const Vec3& p = g_lights[l].s, & q = g_mask_light_pos[l];
-		if (p.x == q.x && p.y == q.y && p.z == q.z) continue;
+		if (p.x == q.x && p.y == q.y && p.z == q.z && g_mask_soft == g_soft_shadows) continue;
 		for (size_t k = 0; k < g_objects.size(); k++) {
 			ShadowMask& M = *g_masks[l * g_objects.size() + k];
 			M.state.store(0); M.lit.clear(); M.lit.shrink_to_fit(); M.edge.clear(); M.edge.shrink_to_fit();
 		}
 		g_mask_light_pos[l] = p;
 	}
+
+	g_mask_soft = g_soft_shadows;
 
 	g_view_planes.clear(); g_view_spheres.clear();
 	for (auto* o : g_objects_in_view) {
@@ -1286,6 +1454,7 @@ void build_opt_lists()
 		auto& LL = g_light_shadowers[i];
 		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear();
 		Vec3 ls = g_lights_active[i]->s;
+		LL.lamp = g_lights_active[i]->size * g_soft_shadows;
 		for (auto* o : g_objects_shadowers) {
 			if (o->pType == 1) {
 				Vec3 sr = o->s - ls;
@@ -1346,7 +1515,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	std::string debug_buffer = std::format("{}x{} : {:.1f} fps, render {}/{} ms (R)eset - (N/M)Threads={} - (Z/X)Step={} - ([/])Mouse={:.2f} - {}", SCREEN_WIDTH, SCREEN_HEIGHT, fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, g_screen_divisor, g_mouse_sensitivity, g_mouse_captured ? "Esc frees the mouse" : "CLICK TO LOOK WITH THE MOUSE");
 	SDL_RenderDebugText(renderer, 0, 5, debug_buffer.c_str());
 
-	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_option_shadow_cache, g_eye);
+	debug_buffer = std::format("Arrows move, Shift/Ctrl fast/slow - (A)nti-alias={} (T)extures={} (S)hadows={} (D)Softness={} (C)ached={} - (L)ighting - (0-9)Lights - (O/P)Focal={}", g_option_antialias, g_option_textures, g_option_shadows, g_soft_shadows, g_option_shadow_cache, g_eye);
 	SDL_RenderDebugText(renderer, 0, 18, debug_buffer.c_str());
 
 	debug_buffer = std::format("Materials: (G)loss={} (B)umps={} (V)Reflections={} (F)ull detail={} - cam {:.0f} {:.0f} {:.0f} - yaw {:.1f} pitch {:.1f}", g_option_specular, g_option_bump, g_reflect_depth, g_option_reflect_full, g_camera_position.x, g_camera_position.y, g_camera_position.z, g_camera_angle.y, g_camera_angle.x);
@@ -1479,6 +1648,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
+	if (key_get_clear(SDL_SCANCODE_D)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
 	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
@@ -1622,13 +1792,14 @@ void load_world(void)
 			light.FuzFactor = static_cast<float>(j["falloff"].ToFloat());
 		}
 
+		if (j.hasKey("size")) light.size = static_cast<float>(j["size"].ToFloat());
 		g_lights.push_back(light);
 		g_lights_cnt++;
 
 		// Create a sphere so we can visualise the light source in the scene.
 		Vec3 s;
 		Colour<float> c;
-		float radius = 5;
+		float radius = light.size;
 		z_size_t tx = -1;
 		UV tx_uv;
 		s.fromJSON(j["s"]);

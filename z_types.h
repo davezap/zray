@@ -565,6 +565,7 @@ struct Light
 	float Cone;	// This is the cosine angle that light will spread away
 	// from Dx, value 0-1
 	float FuzFactor;// As percentage 0-1
+	float size = 5;	// Radius of the lamp. Bigger means softer shadows.
 
 	long LastPolyHit;	// This is for an optimization that was not used, it is being recorded.
 

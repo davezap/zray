@@ -491,6 +491,41 @@ cores gave 180–248 ms. The laptop's boost clock depends on its power and therm
 *interleaved*: the builds alternate within the same pass, with a second pass in
 reverse order. The 8- and 16-thread figures were steadier (about ±5%).
 
+### 11. Make the room quicker (20 Dec 2026)
+
+After the hill went in, the original room was the slowest place in the world. Eight changes, one commit each. A sampling
+profiler (`perf/prof.cpp`) showed where the time went. "Saved" is against the step before, at 16 threads with fog.
+
+| Change | Why it helps | Saved | Picture |
+|---|---|---|---|
+| The spinning box gets its own bounding sphere | One sphere round the box *and* the ball filled most of the room, so 94% of shadow rays tested both in full | room 7% | 467 pixels, at most 4/255 |
+| Far-off textures read from smaller copies | Fewer waits for main memory | room 4% | distant bricks sparkle less |
+| Light 8 pixels at a time | Each tile finds what its pixels hit, sorts them by wall, then lights each wall 8 pixels per instruction. Only awkward pixels (shadow edges, near the box or a ball) are done singly | room 18%, mirror 14% | identical |
+| Fog at every 8th pixel | Gaps are halved, and a pixel is worked out only where its neighbours disagree by over 10% | room 6%, corridor 12% | at most 5/255 |
+| Each tile tests only what it can see | If all four corners of a tile are on the wrong side of one edge of a wall, so is everything between them | room 8%, corridor and outside 15% | identical |
+| Find texture colours early | The address is worked out 8 at a time and fetched while the lighting is done | room 8 to 10% | at most 1/255 |
+| What's in the mirror, a tile at a time | The same lighting and fog code, on the mirror's own picture | mirror 12% | at most 2/255 |
+| The floor seen in the mirror, at every 2nd pixel | As for the floor seen directly | mirror 6% | 825 pixels differ by over 8/255, all in faint reflections |
+
+Start against finish, measured alternately (ms per frame):
+
+| | Room | Mirror | Corridor | Tunnel | Outside | Hillside |
+|---|---|---|---|---|---|---|
+| Before, 16 threads | 61.8 | 74.0 | 40.8 | 42.4 | 40.9 | 50.7 |
+| After | 39.9 (-35%) | 43.9 (-41%) | 28.5 (-30%) | 30.4 (-28%) | 31.1 (-24%) | 44.0 (-13%) |
+| Before, no fog | 50.0 | 53.2 | 30.6 | 32.5 | 32.3 | |
+| After, no fog | 30.2 (-39%) | 30.9 (-42%) | 21.9 (-29%) | 23.8 (-27%) | 26.4 (-18%) | |
+| Before, 1 thread | 564 | 654 | | | 378 | |
+| After, 1 thread | 340 | 348 | | | 305 | |
+
+The laptop was warm by the end, so compare within a column, not with older tables. The 1-thread row is a single pass.
+
+On a processor without AVX2 (checked when zray starts) mirrors are still worked out pixel by pixel, so the picture there
+can differ from the AVX2 one by the amounts in the last two rows.
+
+> **Lesson:** when no line of code stands out any more, change the order of the work. Finding everything first, then
+> lighting it wall by wall, is what let one instruction do 8 pixels' sums.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):
@@ -557,14 +592,14 @@ change 10 `NOCACHE`, `TEXEL=<units>`, `WARMUP=<frames>`, `COOL=<ms>`. `perf\app-
 Done so far from the original plan: overlap render/display (changes 6–7), SIMD
 (change 9), cached shadows (change 10). Still open, roughly by expected payoff now:
 
-1. **Cheaper lighting and texturing.** With shadows cheap, `NOSHADOW` (21 ms) versus
+1. **Cheaper lighting and texturing.** Mostly done in change 11. With shadows cheap, `NOSHADOW` (21 ms) versus
    `NOLIGHT` (13 ms) at 10 lights / 16 threads shows the per-light maths (a square
    root and a divide per light per pixel, spot-cone maths) and texture lookups are now
    a big share. Precompute per-light constants and use `1/len` once. Use power-of-two
    textures with `& (w-1)` instead of `% w`.
 2. **Ray packets.** Trace 8 neighbouring camera rays against one plane per
    instruction. Camera rays are very coherent, and this also suits AVX-512.
-3. **Per-tile object lists.** Work out which tiles each plane covers on screen, so
+3. **Per-tile object lists.** Done in change 11. Work out which tiles each plane covers on screen, so
    each tile tests only the planes it can see.
 4. **Adaptive anti-aliasing and adaptive quality.** Take extra samples only on edges.
    Render at a coarser step while the camera moves.

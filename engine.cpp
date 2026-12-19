@@ -651,7 +651,7 @@ std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that
 //
 // The program has to start on any processor, so it can't just be compiled for AVX2. Only the functions marked
 // ZRAY_FN use it, and they're only called if the processor has it (g_use_simd). Everywhere else, including ARM,
-// the plain loops run instead. Both give the same picture.
+// the plain loops run instead. Both give the same picture, except in mirrors (see mirror_layer), where it's very close.
 bool g_use_simd = false;	// set in init_world()
 #if defined(__GNUC__) && defined(ZRAY_X86)	// GCC and Clang must be told per function; MSVC needn't be
 #if defined(__AVX512F__)

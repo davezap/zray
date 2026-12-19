@@ -44,6 +44,15 @@ Corner shading also adds about 0.6 seconds to start-up.
 
 See [LIGHTING.md](LIGHTING.md), entry 7.
 
+**After the speed round of 20 Dec 2026** the same views take:
+
+| Room | Corridor | Tunnel | Outside | Hillside | Facing the mirror |
+|---|---|---|---|---|---|
+| 39.9 | 28.5 | 30.4 | 31.1 | 44.0 | 43.9 |
+
+Fog now adds about 10 ms in the room and 13 ms facing the mirror. See [OPTIMIZATIONS.md](OPTIMIZATIONS.md), change 11.
+The per-feature tables above are from before it.
+
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

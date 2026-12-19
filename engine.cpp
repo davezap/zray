@@ -1979,7 +1979,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
 		}
 		else {
-			const Colour<BYTE> c = T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
+			const float U = bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, V = bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH;
+			const bool sized = MyFace->pType == 1 && !T.colour_mips.empty();
+			const Colour<BYTE> c = sized ? T.get_sized(U, V, dist / std::fabs(static_cast<float>(gro_eye)) * std::min(T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len, T.bmHeight * std::fabs(MyFace->SurfaceMultH) / MyFace->dB_len))
+				: T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
 		}
 		const float k = 1.0f / 255;
@@ -3116,7 +3119,7 @@ void load_world(void)
 			derive_normals(g_textures[o.SurfaceTexture], o.material.joints);
 			build_normal_mips(g_textures[o.SurfaceTexture]);
 		}
-	for (auto& o : g_objects) if (o.material.blend && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) build_colour_mips(g_textures[o.SurfaceTexture]);
+	for (auto& o : g_objects) if ((o.material.blend || o.pType == 1) && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) build_colour_mips(g_textures[o.SurfaceTexture]);
 	for (z_size_t k = 0; k < g_textures_cnt; k++) g_texture_cache[g_textures[k].filename] = g_textures[k];
 	
 

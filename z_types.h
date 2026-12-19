@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstdint>
 #include <string>
 #include <algorithm>
@@ -670,6 +671,17 @@ struct Texture
 		x %= bmWidth;
 		y %= bmHeight;
 		return pixels_colour[x + y * bmWidth];
+	}
+
+	// One texel at u, v, from the copy whose texels are nearest to a pixel in size without being bigger. Far away that's a
+	// small copy that fits in the CPU cache, where the full-size picture means a wait for main memory nearly every time.
+	inline Colour<BYTE> get_sized(float u, float v, float texels) const
+	{
+		int l = texels >= 2 ? static_cast<int>(std::bit_cast<uint32_t>(texels) >> 23) - 127 : 0;	// the float's exponent = log2, rounded down
+		l = std::min(l, static_cast<int>(colour_mips.size()) - 1);
+		const ColourMip& M = colour_mips[l];
+		u -= std::floor(u); v -= std::floor(v);
+		return M.c[static_cast<size_t>(std::min(static_cast<int>(v * M.H), M.H - 1)) * M.W + std::min(static_cast<int>(u * M.W), M.W - 1)];
 	}
 
 	// Colour at u, v, 0..255, averaged over about `texels` texels.

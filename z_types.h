@@ -433,6 +433,7 @@ struct ZRay_Object
 	int32_t SurfaceTexture;
 	float SurfaceMultW;
 	float SurfaceMultH;
+	float SurfaceStartW = 0, SurfaceStartH = 0;	// where in the texture the plane starts, to line it up with the one next to it
 	float radius_squared;
 	bool casts_shadows = true;
 	bool indoors = false;		// inside the hill

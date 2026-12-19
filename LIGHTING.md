@@ -302,5 +302,9 @@ Seen from above you're a circle 22 units in radius, pushed straight out of anyth
 along a wall you walk into at an angle. Moves are split into steps of at most 10 units, so you can't skip past a wall in
 one go. Checked with 20,000 random walks inside: nobody got out except through the tunnel mouth.
 
+**Fixed afterwards: a floor that didn't line up.** The tunnel's floorboards and stones started at a different point in their textures from
+the corridor's, and were a different size. A plane can now say where in its texture it starts (`"uvs"`), so the pattern carries
+straight on. The tunnel floor was also brighter, because the corridor's uses the default colour (0.7) and the new one didn't.
+
 > **Lesson:** look for the narrow place. Inside and outside only meet at one rectangle, so almost every question about light or
 > rays passing between them can be answered by looking at that rectangle.

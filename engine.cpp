@@ -1850,7 +1850,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			// a shallow angle (square root: a compromise, as it's only stretched one way).
 			float slant = std::max(std::fabs(r.dot(face_n)), 0.02f);
 			float texels = dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant);
-			Vec3 t = T.get_normal(bestU * MyFace->SurfaceMultW, bestV * MyFace->SurfaceMultH, texels);
+			Vec3 t = T.get_normal(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, texels);
 			float a = mat.bump * (MyFace->SurfaceMultW < 0 ? -t.x : t.x), b = mat.bump * (MyFace->SurfaceMultH < 0 ? -t.y : t.y);
 			// face_n points into the surface (see the light test below), so the tilt is subtracted.
 			nrm = (face_n * t.z - MyFace->dAu * a - MyFace->dBu * b).unitary();
@@ -1978,10 +1978,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		if (mat.blend && !T.colour_mips.empty()) {
 			const Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 			const float slant = std::max(std::fabs(r.dot(n)), 0.0005f);
-			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW, bestV * MyFace->SurfaceMultH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
+			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
 		}
 		else {
-			const Colour<BYTE> c = T.get_pixel(long((bestU * MyFace->SurfaceMultW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH) * T.bmHeight));
+			const Colour<BYTE> c = T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
 		}
 		const float k = 1.0f / 255;
@@ -3015,6 +3015,7 @@ void load_world(void)
 			c.fromJSON(j["colour"]);
 			
 			create_plane(s, da, db, c, tx, tx_uv);
+			if (j.hasKey("uvs")) { UV start; start.fromJSON(j["uvs"]); g_objects.back().SurfaceStartW = start.u; g_objects.back().SurfaceStartH = start.v; }
 		}
 		else if (t == 2) {		// Sphere
 			Vec3 s;

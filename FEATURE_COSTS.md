@@ -5,15 +5,15 @@ Each row is the full picture with the feature on, compared with the same picture
 
 | Feature | Start, 1 light | Start, 10 lights | Mirror, 1 light | Mirror, 10 lights | Start, 1 light, 1 thread | Measured |
 |---|---|---|---|---|---|---|
-| Shadows, soft (S) | +9.6 (+49%) | +44.4 (+125%) | +8.9 (+43%) | +50.1 (+125%) | +69.6 (+41%) | 19 Dec 2026, `039b14d` |
-| Softness alone: soft against hard (D) | +5.2 (+22%) | +13.0 (+19%) | +4.6 (+18%) | +17.3 (+24%) | +22.3 (+10%) | 19 Dec 2026, `039b14d` |
-| Lamps 4 times bigger (D) | -0.4 (-1%) | +17.8 (+22%) | -0.7 (-2%) | +13.1 (+15%) | +10.0 (+4%) | 19 Dec 2026, `039b14d` |
-| Shadow cache (C) | +0.6 (+2%) | -21.8 (-21%) | +2.1 (+8%) | -24.6 (-21%) | -2.0 (-1%) | 19 Dec 2026, `039b14d` |
-| Highlights (G) | -0.6 (-2%) | -2.3 (-3%) | +0.9 (+3%) | +1.4 (+2%) | +4.5 (+2%) | 19 Dec 2026, `039b14d` |
-| Bumps (B) | +1.3 (+5%) | +0.8 (+1%) | +3.7 (+14%) | +4.7 (+5%) | +2.4 (+1%) | 19 Dec 2026, `039b14d` |
-| Reflections, 2 bounces (V) | +6.1 (+27%) | +9.9 (+14%) | +7.1 (+32%) | +30.3 (+50%) | +42.4 (+22%) | 19 Dec 2026, `039b14d` |
-| 8 bounces instead of 2 (V) | +1.1 (+4%) | +5.1 (+6%) | +1.1 (+4%) | +1.0 (+1%) | +17.4 (+7%) | 19 Dec 2026, `039b14d` |
-| Half-detail faint reflections (F) | -5.3 (-15%) | -21.0 (-21%) | -2.1 (-7%) | -4.7 (-5%) | -53.1 (-18%) | 19 Dec 2026, `039b14d` |
+| Shadows, soft (S) | +9.6 (+49%) | +44.4 (+125%) | +8.9 (+43%) | +50.1 (+125%) | +69.6 (+41%) | 19 Dec 2026, `7437886` |
+| Softness alone: soft against hard (D) | +5.2 (+22%) | +13.0 (+19%) | +4.6 (+18%) | +17.3 (+24%) | +22.3 (+10%) | 19 Dec 2026, `7437886` |
+| Lamps 4 times bigger (D) | -0.4 (-1%) | +17.8 (+22%) | -0.7 (-2%) | +13.1 (+15%) | +10.0 (+4%) | 19 Dec 2026, `7437886` |
+| Shadow cache (C) | +0.6 (+2%) | -21.8 (-21%) | +2.1 (+8%) | -24.6 (-21%) | -2.0 (-1%) | 19 Dec 2026, `7437886` |
+| Highlights (G) | -0.6 (-2%) | -2.3 (-3%) | +0.9 (+3%) | +1.4 (+2%) | +4.5 (+2%) | 19 Dec 2026, `7437886` |
+| Bumps (B) | +1.3 (+5%) | +0.8 (+1%) | +3.7 (+14%) | +4.7 (+5%) | +2.4 (+1%) | 19 Dec 2026, `7437886` |
+| Reflections, 2 bounces (V) | +6.1 (+27%) | +9.9 (+14%) | +7.1 (+32%) | +30.3 (+50%) | +42.4 (+22%) | 19 Dec 2026, `7437886` |
+| 8 bounces instead of 2 (V) | +1.1 (+4%) | +5.1 (+6%) | +1.1 (+4%) | +1.0 (+1%) | +17.4 (+7%) | 19 Dec 2026, `7437886` |
+| Half-detail faint reflections (F) | -5.3 (-15%) | -21.0 (-21%) | -2.1 (-7%) | -4.7 (-5%) | -53.1 (-18%) | 19 Dec 2026, `7437886` |
 
 **The starting lights changed on 19 Dec 2026.** The table above uses the old start, with only light 1 (the one that moves
 with you). The world now starts with lights 5 and 6 on and light 1 off. Two lights cost more than one. Full picture, ms
@@ -65,7 +65,7 @@ The settings panel (Tab) adds about 0.1 ms, whatever the view: 0.11 ms with the 
 
 | | Start, 1 light | Start, 10 lights | Mirror, 1 light | Mirror, 10 lights | Start, 1 light, 1 thread | Measured |
 |---|---|---|---|---|---|---|
-| Full picture, ms per frame | 29.1 | 80.0 | 29.6 | 90.2 | 239.1 | 19 Dec 2026, `039b14d` |
+| Full picture, ms per frame | 29.1 | 80.0 | 29.6 | 90.2 | 239.1 | 19 Dec 2026, `7437886` |
 
 **Reading it**
 

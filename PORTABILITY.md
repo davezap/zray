@@ -11,7 +11,8 @@ ones. It's checked for at start-up:
 * **AVX2 there:** the functions marked `ZRAY_FN` use it.
 * **No AVX2, or an ARM chip (Apple, Snapdragon, Raspberry Pi):** the plain loops run instead.
 
-The picture is bit-identical either way, checked from 3 camera positions with hard and soft shadows.
+The picture is the same either way, bit for bit, except in mirrors. There the plain loops work out every pixel and the AVX2
+path fills some in, so a few faint reflections differ slightly ([OPTIMIZATIONS.md](OPTIMIZATIONS.md), change 11).
 
 **Cost on the laptop** (start view, 16 threads, ms per frame, best of 5):
 

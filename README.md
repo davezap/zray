@@ -9,6 +9,9 @@ There is no GPU here this is all raw CPU power just like the good old days :)
 Roll on 2025 and I'm revisiting this and other old projects, getting them running
 again, doing some refactoring, and generally correcting my 22-year-old self's coding blunders.
 
+**New in December 2026:** soft shadows, reflections, fog, a sky and a hill to climb, still all worked out on the CPU.
+See [CHANGES.md](CHANGES.md). The version described below is the git tag `original`.
+
 Click image to see video.
 [![Watch the video](https://img.youtube.com/vi/65w-QslQVMg/maxresdefault.jpg)](https://youtu.be/65w-QslQVMg)
 

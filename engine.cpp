@@ -20,6 +20,7 @@
 #include <iostream>
 #include <fstream>
 #include <thread>
+#include <future>
 #include <vector>
 #include <atomic>
 #include <mutex>
@@ -220,6 +221,7 @@ bool init_world()
 void deinit_world()
 {
 	threads_clear();
+	extern void water_stop(); water_stop();
 
 	for (z_size_t i = 0; i < g_textures_cnt; i++) {
 		if (g_textures[i] && g_textures[i]->pixels_normal) SDL_free(g_textures[i]->pixels_normal);
@@ -2209,8 +2211,189 @@ static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3
 	return true;
 }
 
+// ---- Water tanks ---------------------------------------------------------------------------------------
+// A glass box of water. Its walls and the water's surface are flat panels, as everything else is, but what you see in
+// them is worked out here: light bends where it goes in and out (Snell's law), some of it is reflected, more at a
+// glancing angle (Fresnel, by Schlick's formula), and the water swallows red first, so the deep parts look blue-green.
+//
+// The surface moves. Its waves are a few sine waves, and only their tilt is used: the surface itself stays flat,
+// as a bump map does. The bright wavy lines on the bottom (caustics) are the sun, bent by those waves, landing more
+// thickly in some places than others. They're worked out the way it happens: each frame a grid of sun rays goes
+// through the waves and lands on the bottom, and the bottom is lit by how many land at each spot.
+struct Tank { float x0, x1, z0, z1, top, level, bottom; };		// y points down: top < level < bottom
+std::vector<Tank> g_tanks;
+enum { TANK_OUTSIDE, TANK_INSIDE, TANK_WATER_TOP, TANK_WATER_UNDER, TANK_FLOOR };
+const float WATER_N = 1.33f;								// how strongly water bends light
+const float TANK_MIRROR_CUTOFF = 0.2f;						// fainter reflections in the glass and water are only guessed (see tank_surface)
+const float WATER_TILE = 256;								// the waves repeat every this many units each way
+const float WATER_ABSORB[3] = { 0.0045f, 0.0016f, 0.0010f };	// share of the red, green and blue lost per unit of water
+const float WATER_SCATTER[3] = { 0.06f, 0.30f, 0.34f };		// the colour the water itself glows, lit by daylight
+// One frame of waves: their tilt (as the slope of the surface each way) on a grid, and how much sun reaches the bottom.
+struct WaterFrame {
+	static const int G = 256, C = 128;		// tilt grid, light grid
+	std::vector<float> hx, hz, light;
+	float depth = -1;						// how deep the light grid was worked out for
+};
+WaterFrame g_water[2]; int g_water_now = 0;	// the one being drawn, and the one being worked out for the next frame
+std::future<void> g_water_job;
+
+// Each wave: how many times it fits across the tile each way, and how high it is. A wave's speed goes with its length,
+// as it does in deep water: omega = sqrt(g k).
+static const struct { float m, n, height; } WAVES[] = { { 3, 1, 0.9f }, { -2, 4, 0.6f }, { 5, -3, 0.35f }, { 1, 7, 0.22f }, { -8, -2, 0.14f }, { 11, 5, 0.07f } };
+
+static void water_work(WaterFrame& W, float seconds, float depth)
+{
+	const int G = WaterFrame::G, C = WaterFrame::C;
+	W.hx.assign(static_cast<size_t>(G) * G, 0.0f); W.hz.assign(W.hx.size(), 0.0f);
+	std::vector<float> cx(G), sx(G), cz(G), sz(G);
+	for (const auto& w : WAVES) {
+		const float kx = 6.2831853f * w.m / WATER_TILE, kz = 6.2831853f * w.n / WATER_TILE, k = std::sqrt(kx * kx + kz * kz);
+		const float phase = std::sqrt(981.0f * k) * seconds * 0.6f;
+		for (int i = 0; i < G; i++) {		// cos(a + b) from the cos and sin of each, so there are only 4G of them to work out
+			const float x = WATER_TILE * i / G;
+			cx[i] = std::cos(kx * x); sx[i] = std::sin(kx * x);
+			cz[i] = std::cos(kz * x - phase); sz[i] = std::sin(kz * x - phase);
+		}
+		for (int j = 0; j < G; j++) for (int i = 0; i < G; i++) {
+			const float c = cx[i] * cz[j] - sx[i] * sz[j];		// cos(kx x + kz z - phase): the slope goes with it
+			W.hx[static_cast<size_t>(j) * G + i] += w.height * kx * c;
+			W.hz[static_cast<size_t>(j) * G + i] += w.height * kz * c;
+		}
+	}
+	// The sun's rays, bent at the surface, landing `depth` below it. Each lands on the light grid, shared between
+	// the four nearest points.
+	W.light.assign(static_cast<size_t>(C) * C, 0.0f); W.depth = depth;
+	const Vec3 sun = g_sun * -1;		// the way its light goes
+	for (int j = 0; j < G; j++) for (int i = 0; i < G; i++) {
+		const size_t k = static_cast<size_t>(j) * G + i;
+		const Vec3 m = Vec3{ W.hx[k], 1, W.hz[k] }.unitary();		// into the water
+		const float ci = std::max(sun.dot(m), 0.05f), eta = 1 / WATER_N, ct = std::sqrt(std::max(1 - eta * eta * (1 - ci * ci), 0.0f));
+		const Vec3 d = sun * eta + m * (ct - eta * ci);
+		const float x = (WATER_TILE * i / G + d.x / std::max(d.y, 0.05f) * depth) * C / WATER_TILE, z = (WATER_TILE * j / G + d.z / std::max(d.y, 0.05f) * depth) * C / WATER_TILE;
+		const float fx = std::floor(x), fz = std::floor(z), u = x - fx, v = z - fz;
+		const int x0 = ((static_cast<int>(fx) % C) + C) % C, z0 = ((static_cast<int>(fz) % C) + C) % C, x1 = (x0 + 1) % C, z1 = (z0 + 1) % C;
+		W.light[static_cast<size_t>(z0) * C + x0] += (1 - u) * (1 - v); W.light[static_cast<size_t>(z0) * C + x1] += u * (1 - v);
+		W.light[static_cast<size_t>(z1) * C + x0] += (1 - u) * v; W.light[static_cast<size_t>(z1) * C + x1] += u * v;
+	}
+	const float per = static_cast<float>(C) * C / (static_cast<float>(G) * G);		// so that on average it's 1
+	for (auto& l : W.light) l = std::min(l * per, 5.0f);
+}
+
+void water_stop() { if (g_water_job.valid()) g_water_job.get(); }
+// Called once a frame, while the render threads wait. The next frame's waves are worked out on a thread of their own
+// while this one is drawn.
+static void water_tick()
+{
+	extern bool shut_in(const Vec3& eye);
+	if (g_tanks.empty() || shut_in(g_camera.fp)) return;		// none, or none to be seen from deep in the hill
+	const float seconds = SDL_GetTicks() * 0.001f, depth = g_tanks[0].bottom - g_tanks[0].level;
+	if (g_water_job.valid()) { g_water_job.get(); g_water_now ^= 1; }
+	else water_work(g_water[g_water_now], seconds, depth);
+	WaterFrame& next = g_water[g_water_now ^ 1];
+	g_water_job = std::async(std::launch::async, [&next, seconds, depth]() { water_work(next, seconds + 1.0f / 60, depth); });
+}
+
+static inline float water_grid(const std::vector<float>& g, int N, float x, float z)
+{
+	x = x * N / WATER_TILE; z = z * N / WATER_TILE;
+	const float fx = std::floor(x), fz = std::floor(z), u = x - fx, v = z - fz;
+	const int x0 = ((static_cast<int>(fx) % N) + N) % N, z0 = ((static_cast<int>(fz) % N) + N) % N, x1 = (x0 + 1) % N, z1 = (z0 + 1) % N;
+	return (g[static_cast<size_t>(z0) * N + x0] * (1 - u) + g[static_cast<size_t>(z0) * N + x1] * u) * (1 - v) + (g[static_cast<size_t>(z1) * N + x0] * (1 - u) + g[static_cast<size_t>(z1) * N + x1] * u) * v;
+}
+// The water's tilt at x, z, as a unit normal pointing down into the water.
+static inline Vec3 water_normal(float x, float z)
+{
+	const WaterFrame& W = g_water[g_water_now];
+	if (W.hx.empty()) return { 0, 1, 0 };
+	return Vec3{ water_grid(W.hx, WaterFrame::G, x, z), 1, water_grid(W.hz, WaterFrame::G, x, z) }.unitary();
+}
+// How much of the sun gets to the bottom at x, z: 1 on average, with the bright lines.
+static inline float caustic_at(float x, float z) { const WaterFrame& W = g_water[g_water_now]; return W.light.empty() ? 1.0f : water_grid(W.light, WaterFrame::C, x, z); }
+
+// How far a ray from p goes before it leaves the water.
+static inline float water_left(const Tank& K, const Vec3& p, const Vec3& d)
+{
+	float t = 1e30f;
+	auto slab = [&](float o, float v, float lo, float hi) { if (v > 1e-6f) t = std::min(t, (hi - o) / v); else if (v < -1e-6f) t = std::min(t, (lo - o) / v); };
+	slab(p.x, d.x, K.x0, K.x1); slab(p.y, d.y, K.level, K.bottom); slab(p.z, d.z, K.z0, K.z1);
+	return std::max(t, 0.0f);
+}
+// What a ray sees after `L` of water: some of it is swallowed, and the water adds its own glow.
+static inline void through_water(float L, Colour<float>& seen, Colour<float>& shine)
+{
+	const float a[3] = { std::exp(-WATER_ABSORB[0] * L), std::exp(-WATER_ABSORB[1] * L), std::exp(-WATER_ABSORB[2] * L) };
+	const float misty = 1 - std::exp(-0.004f * L);
+	seen.r = seen.r * a[0] + misty * WATER_SCATTER[0] * (g_day_above.r + g_day_below.r);
+	seen.g = seen.g * a[1] + misty * WATER_SCATTER[1] * (g_day_above.g + g_day_below.g);
+	seen.b = seen.b * a[2] + misty * WATER_SCATTER[2] * (g_day_above.b + g_day_below.b);
+	shine.r *= a[0]; shine.g *= a[1]; shine.b *= a[2];
+}
+
+// A ray meets a glass wall or the water's surface at ii.
+static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
+{
+	const Tank& K = g_tanks[F->tank];
+	const int part = F->tank_part;
+	const bool surface = part == TANK_WATER_TOP || part == TANK_WATER_UNDER;
+	Vec3 m;					// the normal, pointing back the way the ray came
+	float n1, n2, f0;		// how strongly what it's in and what it goes into bend light, and how much a face-on ray reflects
+	if (surface) {
+		const Vec3 down = water_normal(ii.x - K.x0, ii.z - K.z0);
+		m = part == TANK_WATER_TOP ? down * -1 : down;
+		if (r.dot(m) > 0) m = m * -1;	// a wave tilted so far that the ray would skim it from behind
+		n1 = part == TANK_WATER_TOP ? 1 : WATER_N; n2 = part == TANK_WATER_TOP ? WATER_N : 1;
+		f0 = 0.02f;
+	}
+	else {
+		const bool wet = ii.y > K.level;		// below the waterline
+		m = F->nu * -1;
+		n1 = part == TANK_OUTSIDE ? 1 : (wet ? WATER_N : 1); n2 = part == TANK_OUTSIDE ? (wet ? WATER_N : 1) : 1;
+		f0 = 0.06f;							// two faces of glass
+	}
+	const float ci = std::min(std::max(-r.dot(m), 0.0f), 1.0f), eta = n1 / n2, k = 1 - eta * eta * (1 - ci * ci);
+	const float ct = k > 0 ? std::sqrt(k) : 0, c = n1 > n2 ? ct : ci, e = 1 - c;
+	const float mirror = k <= 0 ? 1 : f0 + (1 - f0) * e * e * e * e * e, clear = 1 - mirror;
+	const bool starts_wet = (surface && part == TANK_WATER_UNDER) || (!surface && part == TANK_INSIDE && ii.y > K.level);
+	auto add = [&](const Vec3& dir, int left, float share, bool wet, const float* tint) {
+		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+		const Vec3 from = ii + dir * 0.05f;
+		trace_reflection(from, dir, nullptr, dist, left, weight * share, seen, shine);
+		if (wet) through_water(water_left(K, from, dir), seen, shine);
+		Colour<float>& into = seen.a != 0 ? glow : pixel;
+		into.r += seen.r * share * tint[0]; into.g += seen.g * share * tint[1]; into.b += seen.b * share * tint[2];
+		glow.r += shine.r * share * tint[0]; glow.g += shine.g * share * tint[1]; glow.b += shine.b * share * tint[2];
+	};
+	// Where a ray isn't worth following (too faint, or out of bounces), something close stands in for what it would
+	// have found: deep water if it's in the water, else the sky. That's also what most faint glass reflections show.
+	auto guess = [&](const Vec3& dir, float share, bool wet) {
+		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+		if (wet) through_water(1e4f, seen, shine);
+		else if (g_sky_on && dir.y < 0) add_sky(dir, seen, shine);
+		else { seen.r = g_day_below.r; seen.g = g_day_below.g; seen.b = g_day_below.b; }	// the ground, roughly
+		pixel.r += seen.r * share; pixel.g += seen.g * share; pixel.b += seen.b * share;
+		glow.r += shine.r * share; glow.g += shine.g * share; glow.b += shine.b * share;
+	};
+	static const float GLASS[3] = { 0.93f, 0.98f, 0.96f }, CLEAR[3] = { 1, 1, 1 };
+	const Vec3 through = r * eta + m * (eta * ci - ct), back = r + m * (2 * ci);
+	if (clear > 0) {
+		if (weight * clear >= g_reflect_cutoff) add(through, depth, clear, n2 > 1, surface ? CLEAR : GLASS);
+		else guess(through, clear, n2 > 1);
+	}
+	if (depth > 0 && weight * mirror >= TANK_MIRROR_CUTOFF) add(back, depth - 1, mirror, starts_wet, CLEAR);
+	else guess(back, mirror, starts_wet);
+}
+// The sun on the bottom of a tank: bent into bright lines by the waves, and coloured by the water it came through.
+static inline Colour<float> tank_sun(const ZRay_Object* F, const Vec3& ii, const Colour<float>& light)
+{
+	const Tank& K = g_tanks[F->tank];
+	const float down = std::max(-g_sun.y, 0.05f), L = (K.bottom - K.level) / down * 1.1f;		// a little longer: it's bent
+	const float c = caustic_at(ii.x - K.x0, ii.z - K.z0);
+	return { light.a, light.b * c * std::exp(-WATER_ABSORB[2] * L), light.g * c * std::exp(-WATER_ABSORB[1] * L), light.r * c * std::exp(-WATER_ABSORB[0] * L) };
+}
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
+	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;
@@ -2284,9 +2467,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 				}
 				if (F > 0)
 				{
-					tpixel.r += MyLS->colour.r * F;
-					tpixel.g += MyLS->colour.g * F;
-					tpixel.b += MyLS->colour.b * F;
+					const Colour<float> lc = MyFace->tank >= 0 && MyLS->Type == 3 ? tank_sun(MyFace, ii, MyLS->colour) : MyLS->colour;
+					tpixel.r += lc.r * F;
+					tpixel.g += lc.g * F;
+					tpixel.b += lc.b * F;
 					if (shiny) {
 						// Blinn-Phong: brightest where the normal lies halfway between the light and the eye.
 						// nrm, r and s_minus_ii all point away from the viewer's side, so the signs cancel.
@@ -2621,7 +2805,7 @@ static void sort_by_wall(std::vector<EyeHit>& hits, std::vector<TileWall>& walls
 // Light and colour all the pixels of one wall. `mirrored`: what they reflect, if that's been worked out.
 static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid, int depth, float weight, const std::vector<FogPixel>* mirrored, const std::vector<FogPixel>* through = nullptr)
 {
-	const bool wide = w.face->pType == 1 && g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
+	const bool wide = w.face->pType == 1 && g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0 && w.face->tank < 0;
 	for (int k = w.first; k >= 0;) {
 		EyeHit* group[ZRAY_SIMD]; int at[ZRAY_SIMD], n = 0;
 		for (; k >= 0 && n < ZRAY_SIMD; k = hits[k].next) { group[n] = &hits[k]; at[n++] = k; }
@@ -3245,6 +3429,7 @@ void build_opt_lists()
 #endif
 	}
 	build_fog();
+	water_tick();
 }
 void threads_clear() {
 
@@ -3460,7 +3645,7 @@ static void keep_out_of_walls(Vec3& now)
 	for (int pass = 0; pass < 3; pass++) {		// more than once, for corners
 		bool touched = false;
 		for (const ZRay_Object& q : g_objects) {
-			if (q.pType == 3 || !q.casts_shadows || (q.material.glass > 0 && !g_option_glass)) continue;
+			if (q.pType == 3 || (!q.casts_shadows && q.tank < 0) || (q.material.glass > 0 && !g_option_glass)) continue;
 			float x, z, keep = YOU;		// the nearest point of it, seen from above
 			if (q.pType == 2) {
 				const float R = std::sqrt(q.radius_squared);
@@ -3844,6 +4029,7 @@ void load_world(void)
 
 	g_objects.clear();
 	g_objects_cnt = 0;
+	g_tanks.clear();
 	g_lights.clear();
 	g_lights_cnt = 0;
 	// LIGHTS
@@ -3964,6 +4150,31 @@ void load_world(void)
 				g_box_idx = a;
 			}
 
+		}
+
+		else if (t == 4) {		// a water tank: s = the corner with the least x, y and z; e = its size; "level" = y of the water
+			Vec3 s, e; UV tx_uv;
+			s.fromJSON(j["s"]); e.fromJSON(j["e"]); tx_uv.fromJSON(j["uvm"]);
+			Tank K = { s.x, s.x + e.x, s.z, s.z + e.z, s.y, static_cast<float>(j["level"].ToFloat()), s.y + e.y };
+			const int id = static_cast<int>(g_tanks.size()); g_tanks.push_back(K);
+			Colour<float> c; c.fromJSON(j["colour"]);
+			// One face of a panel: n is the way a ray must be going to see it (see ZRay_Object::nu).
+			auto face = [&](Vec3 at, Vec3 da, Vec3 db, Vec3 n, int part, int32_t tx, UV uvm) {
+				if (da.cross_product(db).dot(n) < 0) std::swap(da, db);
+				const z_size_t a = create_plane(at, da, db, c, tx, uvm);
+				g_objects[a].tank = id; g_objects[a].tank_part = static_cast<int8_t>(part);
+				if (part != TANK_FLOOR) g_objects[a].casts_shadows = false;	// light goes through
+			};
+			const float H = K.bottom - K.top; const UV none = { 1, 1 };
+			const Vec3 walls[4][3] = { { { K.x0, K.top, K.z0 }, { 0, 0, e.z }, { -1, 0, 0 } }, { { K.x1, K.top, K.z0 }, { 0, 0, e.z }, { 1, 0, 0 } },
+				{ { K.x0, K.top, K.z0 }, { e.x, 0, 0 }, { 0, 0, -1 } }, { { K.x0, K.top, K.z1 }, { e.x, 0, 0 }, { 0, 0, 1 } } };
+			for (const auto& w : walls) {		// [2] points out of the tank
+				face(w[0], w[1], { 0, H, 0 }, w[2] * -1, TANK_OUTSIDE, -1, none);
+				face(w[0], w[1], { 0, H, 0 }, w[2], TANK_INSIDE, -1, none);
+			}
+			face({ K.x0, K.level, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, 1, 0 }, TANK_WATER_TOP, -1, none);
+			face({ K.x0, K.level, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, -1, 0 }, TANK_WATER_UNDER, -1, none);
+			face({ K.x0, K.bottom - 0.5f, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, 1, 0 }, TANK_FLOOR, j["texture"].ToInt(), tx_uv);
 		}
 
 		// A box is six planes sharing one material; its front face can have its own.

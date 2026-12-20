@@ -395,6 +395,7 @@
 		{"type": 3, "desc": "wall behind the mirror", "material": "stone", "s": [187.0, -60.0, -4450.0], "e": [12.0, 160.0, 220.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "mirror outside", "material": "mirror", "s": [200.0, -50.0, -4440.0], "da": [0.0, 0.0, 200.0], "db": [0.0, 140.0, 0.0], "colour": [0.1, 0.11, 0.11, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 2, "desc": "glass ball outside", "material": "glass", "s": [650.0, 62.0, -4260.0], "r": 38.0, "colour": [0.95, 1.0, 0.98, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
-		{"type": 2, "desc": "chrome ball", "material": "mirror", "s": [500.0, 20.0, -4350.0], "r": 30.0, "colour": [0.1, 0.1, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]}
+		{"type": 2, "desc": "chrome ball", "material": "mirror", "s": [500.0, 20.0, -4350.0], "r": 30.0, "colour": [0.1, 0.1, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 4, "desc": "water tank", "s": [820.0, 10.0, -4420.0], "e": [340.0, 90.0, 200.0], "level": 30.0, "colour": [0.9, 0.95, 1.0, 0.0], "texture": 0, "uvm": [3.4, 2.0]}
 	]
 }

@@ -267,6 +267,47 @@ The tubes are lit by the light at the wall behind them, so what the shadow takes
 
 > **Lesson:** "can the eye see it?" and "can the lamp see it?" are the same question, so one piece of code can answer both.
 
+### 12. A water tank with caustics (21 Dec 2026)
+
+An experiment: a glass tank of water on the lawn, outside the tunnel to the right of the start of the outside view.
+It's object type 4 in `world.json` (`"s"` its lowest corner, `"e"` its size, `"level"` the height of the water,
+`"texture"` its bottom).
+
+**What it does:**
+
+* The glass and the water bend light as they should (Snell's law, water 1.33), so the bottom looks raised and shifted
+  through the side and the surface, and from below the surface you get total internal reflection: the underside of the
+  water mirrors the bottom.
+* Each surface reflects more at a glancing angle (Fresnel, by Schlick's formula), so the water's far side shows the sky.
+* The water swallows red first, then green, so deep or long paths go blue-green, and it adds a faint glow of its own.
+* The surface moves: six sine waves of different lengths, each at the speed deep-water waves of that length go.
+* Caustics: each frame 65,536 sun rays go through the waves and land on the bottom, and the bottom is lit by how many
+  landed at each spot. That's how real caustics come about, so the lines move and merge as the waves do. The work
+  (6.3 ms) is done on a thread of its own for the next frame while this one is drawn. It stops when you are deep in the hill.
+
+**How it's cheap:** the walls and surface are flat panels, as everything else is; the waves only tilt the surface,
+as a bump map does. Glass is treated as thin (it moves a ray sideways by a few millimetres, too little to see).
+Reflections fainter than 20% of a pixel aren't traced; the sky, or deep water if the ray is wet, stands in for them.
+Light goes through the tank, so the panels throw no shadow; the bottom throws the tank's shadow.
+
+**Cost** (one frame, 24 threads, Ryzen 9 3900X; best of three runs of 15 frames):
+
+| View | Without tank | With tank |
+|---|---|---|
+| Outside view (tank at the edge) | 17.2 ms | 23.4 ms |
+| In front of the tank | 20.2 ms | 43.7 ms |
+| Close over the water | 21.8 ms | 57.5 ms |
+| Low, looking up through the side | 18.2 ms | 68.9 ms |
+| From above | 22.9 ms | 39.5 ms |
+| From a corner | 20.5 ms | 32.6 ms |
+| All indoor views | same | same, pixel for pixel |
+
+Tracing no glass reflections at all saves about a quarter (low view 68 to 48 ms), but then the walls seen from inside
+the water go black where they should mirror the bottom, so the 20% cut-off stays.
+
+**What it's not:** the waves don't move the surface up and down, only tilt it; the sun's light under water ignores
+the glass walls; caustics are only on the bottom, not on the ground beside the tank or on the walls; nothing floats.
+
 ## Not done
 
 * Mipmaps for the colour textures, which still shimmer a little far away.

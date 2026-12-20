@@ -607,6 +607,9 @@ change 10 `NOCACHE`, `TEXEL=<units>`, `WARMUP=<frames>`, `COOL=<ms>`. `perf\app-
   jumps around and reads about 5% high. It's now a 2-second average.
 * **Shadow edges could change from run to run** after change 8 (see that entry). Now
   fixed. The image hash is now the same for every thread count and every run.
+* **Double-clicking the program crashed it.** Windows starts it in its own folder, `x64\Release`, where there's no
+  `world.json`, and an empty world was read as if it were a real one. zray now looks in the folders above the program
+  too, and says so if it can't find the file. No effect on frame time: it happens once, at the start.
 * Small ones: a leftover debug branch in the pixel loop (`if (Xr == 0 && Yr == 0)`),
   `render_area` is computed with the wrong brackets and never used, and some hot
   lines mix `float` and `double` constants (`2.0`, `0.0174533`).

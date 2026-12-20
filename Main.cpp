@@ -6,6 +6,8 @@
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_main.h>
 
+#include <filesystem>
+
 #include "config.h"
 #include "engine.h"
 #include "z_helpers.h"
@@ -25,10 +27,34 @@ static void capture_mouse(bool on)
     g_mouse_dx = g_mouse_dy = 0;
 }
 
+// zray reads world.json and textures/ from the folder it runs in. Double-click the program and that's its own folder,
+// x64\Release, so look there and then in each folder above it.
+static bool find_world_folder()
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists("world.json", ec)) return true;
+    const char* base = SDL_GetBasePath();
+    if (!base) return false;
+    fs::path dir = fs::path(reinterpret_cast<const char8_t*>(base)).parent_path();	// SDL's paths are UTF-8
+    for (;; dir = dir.parent_path()) {
+        if (fs::exists(dir / "world.json", ec)) { fs::current_path(dir, ec); return !ec; }
+        if (dir == dir.parent_path()) return false;
+    }
+}
+
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 {
 	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");	// one click both focuses the window and captures
 	SDL_Init(SDL_INIT_VIDEO);
+	if (argc > 1) {	// a world file to start in, found before the folder changes
+		std::error_code ec;
+		g_world_file = std::filesystem::absolute(argv[1], ec).string();
+	}
+	if (!find_world_folder()) {
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Z_WINDOW_TITLE, "Can't find world.json. Keep the program somewhere inside the zray folder, or start it from there.", NULL);
+		return SDL_APP_FAILURE;
+	}
 	window = SDL_CreateWindow(Z_WINDOW_TITLE, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 	renderer = SDL_CreateRenderer(window, NULL);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -36,7 +62,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 
     t1 = SDL_GetTicks();
 
-    if (argc > 1) g_world_file = argv[1];	// a world file to start in
     init_world();
 
     return SDL_APP_CONTINUE;  /* carry on with the program! */

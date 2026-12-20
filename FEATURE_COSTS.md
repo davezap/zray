@@ -78,6 +78,17 @@ With the **neon sign** and its two lamps as well:
 
 Looking along the wall costs the most, because more tubes could be in the way. A quick test for tubes wholly to one side
 of the ray brought that down from 26.6.
+**Bounced light (F3)**, against the version just before it (same PC, average of two runs taken in turn, ms per frame). The PC was
+running about 10% slower than for the table above, so only compare within this one:
+
+| | Start | Machine | Mirror | Corridor | Sign, head on | Junction | Outside |
+|---|---|---|---|---|---|---|---|
+| Before | 27.3 | 31.5 | 28.8 | 19.9 | 21.1 | 21.4 | 19.5 |
+| Off | 26.4 | 30.5 | 28.0 | 18.4 | 19.6 | 19.7 | 19.2 |
+| On | 27.8 | 31.7 | 28.8 | 18.9 | 20.4 | 20.7 | 19.0 |
+
+It also adds about 0.08 seconds to start-up.
+
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

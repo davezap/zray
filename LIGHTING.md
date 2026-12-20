@@ -308,3 +308,30 @@ straight on. The tunnel floor was also brighter, because the corridor's uses the
 
 > **Lesson:** look for the narrow place. Inside and outside only meet at one rectangle, so almost every question about light or
 > rays passing between them can be answered by looking at that rectangle.
+
+### 8. Bounced light (20 Dec 2026)
+
+**Before:** light that had bounced round the room was a guess, the same faint grey everywhere (see 2).
+
+**After:** it's worked out from the lamps, so the wood warms the ceiling, and the neon's pink carries on down the corridor
+past where the sign itself reaches. F3 switches it.
+
+**How:** once, at the start. Every wall indoors gets a coarse grid, a point every 20 units. Each point looks in 192 directions
+and remembers which other points it sees. Then light is passed round between them four times, each surface handing on only its own
+colour. That's 22,427 points and takes about 0.08 s on the desktop PC. While drawing, it's one blend between four grid points.
+
+Light adds up, so each lamp has its own set of grids, including the ones that are off. Switching a lamp just adds the sets up again.
+The ball and the box move, so they use the light that reaches their middles from six sides.
+
+`world.json`: `"bounce": { "strength": 1.0, "ambient": 0.65 }`. `ambient` is how much of the old even light stays. It's there because the
+long tunnel has no lamps: at 0.35 it was nearly black. Without a `"bounce"` line a world draws as it did before.
+
+**Cost:** see FEATURE_COSTS.md. The first version cost 2 ms a frame, as what the ball and the box block was worked out twice, a pixel
+at a time. Doing it once, 8 pixels at a time, paid for the whole feature.
+
+**Checked:** with F3 off, nine views against the version before: at most 12 colour values differ, by 1/255. The AVX2 and plain versions look alike.
+
+**What it leaves out:** the ball and box don't throw their colour on the walls, the sun doesn't bounce into the tunnel, and a lamp
+that moved would need it all worked out again.
+
+> **Lesson:** what never changes should only be worked out once, however slow the proper way is.

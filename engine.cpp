@@ -1257,7 +1257,17 @@ bool g_option_ambient = true, g_option_ao = true;
 Colour<float> g_ambient_above = { 0,0,0,0 }, g_ambient_below = { 0,0,0,0 };	// from world.json; none = black shadows, as before
 const float AO_REACH = 100;		// things further away than this don't shade a corner
 const float AO_CELL = 5;		// world units per grid cell
-struct AoGrid { int W = 0, H = 0; std::vector<BYTE> open; };	// 255 = nothing in the way
+struct AoGrid {
+	int W = 0, H = 0; std::vector<BYTE> open;	// 255 = nothing in the way
+	inline float at(float u, float v) const
+	{
+		const float x = std::min(std::max(u * W - 0.5f, 0.0f), W - 1.001f), y = std::min(std::max(v * H - 0.5f, 0.0f), H - 1.001f);
+		const int i = static_cast<int>(x), j = static_cast<int>(y);
+		const float fx = x - i, fy = y - j;
+		const BYTE* a = &open[static_cast<size_t>(j) * W + i], * b = a + W;
+		return ((a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (b[0] * (1 - fx) + b[1] * fx) * fy) * (1.0f / 255);
+	}
+};
 std::vector<AoGrid> g_ao;		// per object; W = 0 for the ones that move
 std::atomic<long long> gatm_ao_us(0), gatm_ao_cells(0);
 
@@ -1404,19 +1414,19 @@ static inline float ball_blocks(const AoMover& m, const Vec3& p, const Vec3& out
 	return m.R2 * up / (d2 * std::sqrt(d2));
 }
 
+// What the ball and the box leave open, for something that doesn't move.
+static inline float movers_open(const ZRay_Object* face, const Vec3& p, const Vec3& out)
+{
+	if (is_dynamic_object(face)) return 1 - ball_blocks(face->pType == 2 ? g_ao_box : g_ao_ball, p, out);
+	return (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));
+}
+
 // 1 = open to light from every side, 0 = none gets in. u, v are in [0, 1].
 static inline float openness(const ZRay_Object* face, const Vec3& p, const Vec3& out, float u, float v)
 {
 	if (face->pType == 3) return 1;
 	const AoGrid& G = g_ao[obj_id(face)];
-	if (G.W) {
-		float x = std::min(std::max(u * G.W - 0.5f, 0.0f), G.W - 1.001f), y = std::min(std::max(v * G.H - 0.5f, 0.0f), G.H - 1.001f);
-		int i = static_cast<int>(x), j = static_cast<int>(y);
-		float fx = x - i, fy = y - j;
-		const BYTE* a = &G.open[static_cast<size_t>(j) * G.W + i], * b = a + G.W;
-		float open = ((a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (b[0] * (1 - fx) + b[1] * fx) * fy) * (1.0f / 255);
-		return open * (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));
-	}
+	if (G.W) return G.at(u, v) * ((1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out)));
 	if (!is_dynamic_object(face)) return (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));	// no grid: a huge plane, or a ball
 	// A moving thing: the big planes near it, and the other moving thing.
 	const bool ball = face->pType == 2;
@@ -1941,6 +1951,216 @@ static inline float panel_light(const Light& L, const Vec3& d, float len)
 	return left > 0 && ahead > 0 ? left * left * ahead : 0;
 }
 
+// ---- Bounced light --------------------------------------------------------------------------------
+// Light that lands on a red wall leaves it red, and lights what's opposite. The ambient light above is a guess at all
+// that, the same everywhere. This works it out, once, at the start, for everything indoors that doesn't move: a coarse
+// grid over every wall, where each point looks round the room in many directions and adds up the light coming back.
+//
+// Light simply adds up, so it's kept for each lamp on its own. Switching a lamp only means adding the grids again. The
+// ball and the box are lit by what reaches their middles from six sides, and what they block is still done live.
+//
+// What it leaves out: the box and the ball don't throw colour on the walls, and daylight at the tunnel mouth has its own rule.
+bool g_option_bounce = true;
+float g_bounce = 0;					// strength, from world.json. 0 = this world doesn't have it
+float g_bounce_ambient = 1;			// how much of the plain ambient light is left when it's on
+const float BOUNCE_CELL = 20;		// world units per grid cell
+const int BOUNCE_RAYS = 192, BOUNCES = 4;
+struct Rgb4 { float c[4] = { 0,0,0,0 }; };		// r, g, b, spare: four load in one go
+struct BounceGrid { int W = 0, H = 0; size_t first = 0; };
+std::vector<BounceGrid> g_bounce_grid;			// per object; W = 0 for none
+std::vector<std::vector<Rgb4>> g_bounce_by_lamp;	// [lamp][cell], in white light: the lamp's colour goes in when they're added up
+std::vector<Rgb4> g_bounce_sum;					// all the lamps that are on
+size_t g_bounce_mover[2] = { 0, 0 };			// where the six sides of the ball's light start, and the box's
+std::vector<Light*> g_bounce_lamps;				// what g_bounce_sum was added up for
+bool g_bounce_on = false;						// this frame
+
+// How much of a lamp shines on a spot, if nothing's in the way. The same sums as in shade().
+static float lamp_on(const Light& L, const Vec3& p, const Vec3& nu)
+{
+	const Vec3 d = p - L.s;
+	const float len = std::max(d.length(), 1e-3f), facing = nu.dot(d) / len;
+	if (facing <= 0) return 0;
+	float F = L.reach > 0 ? panel_light(L, d, len) : 1;
+	if (L.Type == 2) {
+		const Vec3 ld = L.s - L.direction;
+		const float c = -ld.dot(d) / len / ld.length(), full = 1 - L.FuzFactor * L.Cone, edge = 1 - L.Cone;
+		F *= c < edge ? 0 : c <= full ? (c - edge) / (full - edge) : 1;
+	}
+	return F * facing;
+}
+
+static void bake_bounce()
+{
+	g_bounce_grid.assign(g_objects.size(), BounceGrid()); g_bounce_by_lamp.clear(); g_bounce_sum.clear(); g_bounce_lamps.clear();
+	if (g_bounce <= 0) return;
+	const auto t0 = std::chrono::steady_clock::now();
+
+	struct Wall { const ZRay_Object* o; float albedo[3]; float D1; };
+	std::vector<Wall> walls;
+	struct Job { int wall, row; };
+	std::vector<Job> jobs;
+	size_t cells = 0;
+	for (auto& o : g_objects) {
+		if (o.pType != 1 || !o.casts_shadows || is_dynamic_object(&o) || (g_ground.on && !o.indoors) || o.dA_len > BIG_PLANE || o.dB_len > BIG_PLANE) continue;
+		Wall w = { &o, { o.colour.r, o.colour.g, o.colour.b }, 0 };
+		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {		// the picture's average colour
+			const Texture& T = g_textures[o.SurfaceTexture];
+			double sum[3] = { 0,0,0 }; size_t n = 0;
+			for (size_t k = 0; k < static_cast<size_t>(T.bmWidth) * T.bmHeight; k += 97, n++) { const Colour<BYTE>& c = T.pixels_colour[k]; sum[0] += c.r; sum[1] += c.g; sum[2] += c.b; }
+			for (int c = 0; c < 3; c++) w.albedo[c] *= static_cast<float>(sum[c] / (255.0 * std::max<size_t>(n, 1)));
+		}
+		for (float& a : w.albedo) a = std::min(a * (1 - o.material.reflect) + 0.5f * o.material.reflect, 0.9f);
+		BounceGrid& G = g_bounce_grid[obj_id(&o)];
+		G.W = std::max(2, static_cast<int>(std::ceil(o.dA_len / BOUNCE_CELL))); G.H = std::max(2, static_cast<int>(std::ceil(o.dB_len / BOUNCE_CELL)));
+		G.first = cells; cells += static_cast<size_t>(G.W) * G.H;
+		for (int j = 0; j < G.H; j++) jobs.push_back({ static_cast<int>(walls.size()), j });
+		walls.push_back(w);
+	}
+	const size_t on_walls = cells;
+	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
+
+	// The nearest wall from p along d, not counting the backs of things.
+	auto nearest = [&](const Vec3& p, const Vec3& d, const ZRay_Object* self, float most, float& t, float& u, float& v) {
+		int hit = -1; t = most;
+		for (size_t k = 0; k < walls.size(); k++) {
+			const ZRay_Object* w = walls[k].o;
+			const float D = d.dot(w->nu);
+			if (D <= 0 || w == self) continue;
+			const float s = (w->s - p).dot(w->nu) / D;
+			if (s <= 0.01f || s >= t) continue;
+			const Vec3 q = p + d * s - w->s;
+			const float a = q.dot(w->dAu), b = q.dot(w->dBu);
+			if (a < 0 || b < 0 || a > w->dA_len || b > w->dB_len) continue;
+			hit = static_cast<int>(k); t = s; u = a / w->dA_len; v = b / w->dB_len;
+		}
+		return hit;
+	};
+
+	std::vector<size_t> lamps;
+	for (size_t l = 0; l < g_lights.size(); l++) if (g_lights[l].Type != 3) lamps.push_back(l);
+	std::vector<std::vector<float>> direct(lamps.size(), std::vector<float>(on_walls, 0.0f));
+	std::vector<int32_t> sees(cells * BOUNCE_RAYS, -1);		// which cell each ray lands on
+
+	// Directions over the half-sphere, crowded towards straight out, as light from there counts for more.
+	struct Dir { float a, b, n; };
+	std::vector<Dir> dirs(BOUNCE_RAYS);
+	for (int k = 0; k < BOUNCE_RAYS; k++) {
+		const float q = std::sqrt((k + 0.5f) / BOUNCE_RAYS), th = k * 2.399963f;
+		dirs[k] = { q * std::cos(th), q * std::sin(th), std::sqrt(1 - q * q) };
+	}
+	auto look = [&](size_t cell, const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& out, const ZRay_Object* self) {
+		for (int k = 0; k < BOUNCE_RAYS; k++) {
+			Vec3 d = a * dirs[k].a + b * dirs[k].b + out * dirs[k].n, from = p; float t, u = 0, v = 0;
+			int h = nearest(from, d, self, 1e30f, t, u, v);
+			if (h >= 0 && walls[h].o->material.reflect >= 0.5f) {		// a mirror: what does it show?
+				const ZRay_Object* m = walls[h].o;
+				from = from + d * t; d = d - m->nu * (2 * d.dot(m->nu));
+				h = nearest(from, d, m, 1e30f, t, u, v);
+			}
+			if (h < 0) continue;
+			const BounceGrid& G = g_bounce_grid[obj_id(walls[h].o)];
+			sees[cell * BOUNCE_RAYS + k] = static_cast<int32_t>(G.first + static_cast<size_t>(std::min(static_cast<int>(v * G.H), G.H - 1)) * G.W + std::min(static_cast<int>(u * G.W), G.W - 1));
+		}
+	};
+	auto everyone = [](auto work) {
+		std::vector<std::thread> pool;
+		for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+		for (auto& th : pool) th.join();
+	};
+
+	// What each cell sees, and how much of each lamp lands on it (the average of four spots).
+	std::atomic<size_t> next(0);
+	everyone([&]() {
+		for (size_t n; (n = next.fetch_add(1)) < jobs.size();) {
+			const ZRay_Object* w = walls[jobs[n].wall].o; const BounceGrid& G = g_bounce_grid[obj_id(w)]; const int j = jobs[n].row;
+			for (int i = 0; i < G.W; i++) {
+				const size_t c = G.first + static_cast<size_t>(j) * G.W + i;
+				look(c, w->s + w->dA * ((i + 0.5f) / G.W) + w->dB * ((j + 0.5f) / G.H), w->dAu, w->dBu, -w->nu, w);
+				for (size_t l = 0; l < lamps.size(); l++) {
+					const Light& L = g_lights[lamps[l]];
+					for (int k = 0; k < 4; k++) {
+						const Vec3 p = w->s + w->dA * ((i + 0.25f + 0.5f * (k & 1)) / G.W) + w->dB * ((j + 0.25f + 0.5f * (k >> 1)) / G.H);
+						const float F = lamp_on(L, p, w->nu);
+						float t, u, v;
+						if (F > 0 && nearest(L.s, p - L.s, w, 0.999f, t, u, v) < 0) direct[l][c] += 0.25f * F;
+					}
+				}
+			}
+		}
+	});
+	const Vec3 side[6] = { { 1,0,0 }, { -1,0,0 }, { 0,1,0 }, { 0,-1,0 }, { 0,0,1 }, { 0,0,-1 } };
+	for (int m = 0; m < 2; m++) {
+		Vec3 at = { 0,0,0 };		// the box spins round the middle of the room
+		if (m == 0) { if (g_panda_ball_idx >= g_objects.size()) continue; at = g_objects[g_panda_ball_idx].s; at.y = 100 - std::sqrt(8000.0f); }	// where the ball ends up
+		for (int k = 0; k < 6; k++) look(g_bounce_mover[m] + k, at, side[(k + 2) % 6], side[(k + 4) % 6], side[k], nullptr);
+	}
+
+	// Then pass the light round the room a few times. Each round adds what one more bounce brings.
+	std::vector<const float*> albedo(on_walls);
+	for (auto& w : walls) { const BounceGrid& G = g_bounce_grid[obj_id(w.o)]; for (size_t c = 0; c < static_cast<size_t>(G.W) * G.H; c++) albedo[G.first + c] = w.albedo; }
+	g_bounce_by_lamp.assign(g_lights.size(), {});
+	next = 0;
+	everyone([&]() {
+		for (size_t n; (n = next.fetch_add(1)) < lamps.size();) {
+			const std::vector<float>& D = direct[n];
+			std::vector<Rgb4> in(cells), leaves(on_walls);
+			for (int round = 0; round < BOUNCES; round++) {
+				for (size_t c = 0; c < on_walls; c++) for (int k = 0; k < 3; k++) leaves[c].c[k] = albedo[c][k] * (D[c] + in[c].c[k]);
+				for (size_t c = 0; c < cells; c++) {
+					Rgb4 sum;
+					for (int k = 0; k < BOUNCE_RAYS; k++) { const int32_t h = sees[c * BOUNCE_RAYS + k]; if (h >= 0) for (int q = 0; q < 4; q++) sum.c[q] += leaves[h].c[q]; }
+					for (float& q : sum.c) q /= BOUNCE_RAYS;
+					in[c] = sum;
+				}
+			}
+			g_bounce_by_lamp[lamps[n]] = std::move(in);
+		}
+	});
+	g_bounce_sum.assign(cells, Rgb4());
+	SDL_Log("bounced light: %d cells, %d lamps, %lld ms", static_cast<int>(cells), static_cast<int>(lamps.size()), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+}
+
+// Once a frame, while the threads wait: if a lamp went on or off, add them up again.
+static void add_up_bounce()
+{
+	g_bounce_on = g_option_bounce && g_option_ambient && !g_bounce_sum.empty();
+	if (!g_bounce_on || g_bounce_lamps == g_lights_active) return;
+	g_bounce_lamps = g_lights_active;
+	std::fill(g_bounce_sum.begin(), g_bounce_sum.end(), Rgb4());
+	for (auto* L : g_lights_active) {
+		const std::vector<Rgb4>& from = g_bounce_by_lamp[L - g_lights.data()];
+		const float k[3] = { L->colour.r * g_bounce, L->colour.g * g_bounce, L->colour.b * g_bounce };
+		for (size_t c = 0; c < from.size(); c++) for (int q = 0; q < 3; q++) g_bounce_sum[c].c[q] += from[c].c[q] * k[q];
+	}
+}
+
+static inline bool bounced_on(const ZRay_Object* face) { return g_bounce_grid[obj_id(face)].W || is_dynamic_object(face); }
+
+// The bounced light at u, v on a face, whose normal there (into the surface) is n. False = none worked out for it.
+static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3& n, Rgb4& out)
+{
+	const BounceGrid& G = g_bounce_grid[obj_id(face)];
+	if (G.W) {
+		const float x = std::min(std::max(u * G.W - 0.5f, 0.0f), G.W - 1.001f), y = std::min(std::max(v * G.H - 0.5f, 0.0f), G.H - 1.001f);
+		const int i = static_cast<int>(x), j = static_cast<int>(y);
+		const float fx = x - i, fy = y - j, w[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy };
+		const Rgb4* a = &g_bounce_sum[G.first + static_cast<size_t>(j) * G.W + i], * b = a + G.W;
+#ifdef ZRAY_X86
+		_mm_storeu_ps(out.c, _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(a[0].c), _mm_set1_ps(w[0])), _mm_mul_ps(_mm_loadu_ps(a[1].c), _mm_set1_ps(w[1]))),
+			_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(b[0].c), _mm_set1_ps(w[2])), _mm_mul_ps(_mm_loadu_ps(b[1].c), _mm_set1_ps(w[3])))));
+#else
+		for (int k = 0; k < 4; k++) out.c[k] = a[0].c[k] * w[0] + a[1].c[k] * w[1] + b[0].c[k] * w[2] + b[1].c[k] * w[3];
+#endif
+		return true;
+	}
+	if (!is_dynamic_object(face)) return false;
+	const Rgb4* s = &g_bounce_sum[g_bounce_mover[face->pType == 2 ? 0 : 1]];
+	const float q[3] = { -n.x, -n.y, -n.z };		// out of the surface. The squares of its parts add up to 1
+	out = Rgb4();
+	for (int k = 0; k < 3; k++) { const Rgb4& f = s[k * 2 + (q[k] < 0)]; for (int c = 0; c < 4; c++) out.c[c] += f.c[c] * q[k] * q[k]; }
+	return true;
+}
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
@@ -2031,8 +2251,15 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		}
 		if (g_option_ambient && !glass) {
 			float above = 0.5f + 0.5f * nrm.y, k = g_option_ao ? openness(MyFace, ii, -face_n, bestU, bestV) : 1.0f;	// y points down, and nrm into the surface
-			const float day = !g_ground.on ? 0 : MyFace->indoors ? g_ground.daylight(ii.z) : 1, room = k * (1 - day);
+			const float day = !g_ground.on ? 0 : MyFace->indoors ? g_ground.daylight(ii.z) : 1;
+			float plain = 1;
+			if (Rgb4 b; day < 1 && g_bounce_on && bounced(MyFace, bestU, bestV, nrm, b)) {
+				const float q = (g_option_ao ? movers_open(MyFace, ii, -face_n) : 1.0f) * (1 - day) * nrm.dot(face_n);
+				tpixel.r += q * b.c[0]; tpixel.g += q * b.c[1]; tpixel.b += q * b.c[2];
+				plain = g_bounce_ambient;
+			}
 			if (day < 1) {
+				const float room = k * (1 - day) * plain;
 				tpixel.r += room * (g_ambient_below.r + (g_ambient_above.r - g_ambient_below.r) * above);
 				tpixel.g += room * (g_ambient_below.g + (g_ambient_above.g - g_ambient_below.g) * above);
 				tpixel.b += room * (g_ambient_below.b + (g_ambient_above.b - g_ambient_below.b) * above);
@@ -2274,8 +2501,38 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 	if (g_option_ambient) {
 		Row op, day; bool sunny = false;
 		for (int k = 0; k < W; k++) { op.v[k] = 1; day.v[k] = !g_ground.on ? 0 : face->indoors ? g_ground.daylight(Z.v[k]) : 1; sunny |= day.v[k] > 0; }
-		if (g_option_ao) for (int k = 0; k < n; k++) op.v[k] = openness(face, { X.v[k], Y.v[k], Z.v[k] }, -fn, h[k]->u, h[k]->v);
-		const vf above = vadd(vset(0.5f), vmul(vset(0.5f), ny)), k = vld(op.v), D = vld(day.v), room = vmul(k, vsub(one, D)), sky = vmul(k, D);
+		const bool bounce = g_bounce_on && bounced_on(face), moves = is_dynamic_object(face);
+		vf movers = one;		// what the ball and the box leave open
+		if (g_option_ao) {
+			if (moves) {
+				Row mo; for (int k = 0; k < W; k++) mo.v[k] = 1;
+				for (int k = 0; k < n; k++) { const Vec3 p = { X.v[k], Y.v[k], Z.v[k] }; op.v[k] = openness(face, p, -fn, h[k]->u, h[k]->v); if (bounce) mo.v[k] = movers_open(face, p, -fn); }
+				movers = vld(mo.v);
+			}
+			else {
+				const AoGrid& G = g_ao[obj_id(face)];
+				if (G.W) for (int k = 0; k < n; k++) op.v[k] = G.at(h[k]->u, h[k]->v);
+				auto blocks = [&](const AoMover& m) ZRAY_FN {		// as ball_blocks()
+					if (m.R2 <= 0) return zero;
+					const vf dx = vsub(vset(m.c.x), px), dy = vsub(vset(m.c.y), py), dz = vsub(vset(m.c.z), pz), up = vadd(vadd(vmul(dx, vset(-fn.x)), vmul(dy, vset(-fn.y))), vmul(dz, vset(-fn.z)));
+					const vf d2 = vmax(vadd(vadd(vmul(dx, dx), vmul(dy, dy)), vmul(dz, dz)), vset(m.R2));
+					return vpick(vgt(up, zero), vdiv(vmul(vset(m.R2), up), vmul(d2, vsqrt(d2))), zero);
+				};
+				movers = vmul(vsub(one, blocks(g_ao_ball)), vsub(one, blocks(g_ao_box)));
+			}
+		}
+		const vf above = vadd(vset(0.5f), vmul(vset(0.5f), ny)), k = moves ? vld(op.v) : vmul(vld(op.v), movers), D = vld(day.v), sky = vmul(k, D);
+		vf room = vmul(k, vsub(one, D));
+		if (bounce) {
+			Row br, bg, bb;
+			for (int k = 0; k < W; k++) {
+				Rgb4 b; if (k < n) bounced(face, h[k]->u, h[k]->v, fn, b);
+				br.v[k] = b.c[0]; bg.v[k] = b.c[1]; bb.v[k] = b.c[2];
+			}
+			const vf q = vmul(vmul(movers, vsub(one, D)), vadd(vadd(vmul(nx, vset(fn.x)), vmul(ny, vset(fn.y))), vmul(nz, vset(fn.z))));
+			lr = vadd(lr, vmul(q, vld(br.v))); lg = vadd(lg, vmul(q, vld(bg.v))); lb = vadd(lb, vmul(q, vld(bb.v)));
+			room = vmul(room, vset(g_bounce_ambient));
+		}
 		auto mix = [&](vf& to, vf part, float lo, float hi) ZRAY_FN { to = vadd(to, vmul(part, vadd(vset(lo), vmul(vset(hi - lo), above)))); };
 		mix(lr, room, g_ambient_below.r, g_ambient_above.r); mix(lg, room, g_ambient_below.g, g_ambient_above.g); mix(lb, room, g_ambient_below.b, g_ambient_above.b);
 		if (sunny) { mix(lr, sky, g_day_below.r, g_day_above.r); mix(lg, sky, g_day_below.g, g_day_above.g); mix(lb, sky, g_day_below.b, g_day_above.b); }
@@ -2875,6 +3132,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("D", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
 		flag("E", "Ambient light (soft, all round)", g_option_ambient),
 		flag("J", "Corner shading (needs ambient)", g_option_ao),
+		flag("F3", "Bounced light (needs ambient)", g_option_bounce && g_bounce > 0),
 		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num("0-9", "Lights", ""),		// drawn below
@@ -3023,6 +3281,7 @@ inline void transform_camera()
 		}
 	}
 	g_lights_active_cnt = b;
+	add_up_bounce();
 	extern void build_opt_lists(); build_opt_lists();
 
 
@@ -3161,6 +3420,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
+	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -3592,6 +3852,12 @@ void load_world(void)
 	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
 	if (g_sky_on) set_sun();
 	bake_ao();
+	g_bounce = 0;
+	if (world.hasKey("bounce")) {
+		g_bounce = static_cast<float>(world["bounce"]["strength"].ToFloat());
+		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());
+	}
+	bake_bounce();
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
 	for (auto& o : g_objects)

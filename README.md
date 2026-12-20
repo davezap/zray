@@ -51,6 +51,7 @@ example, neither of which I have really looked at much.
 | V | Reflection bounces, 0 to 8 |
 | F | Full-detail reflections (slower) |
 | F2 | Glowing things: the vending machine and the neon sign |
+| F3 | Bounced light |
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |

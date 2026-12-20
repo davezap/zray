@@ -444,9 +444,9 @@ struct ReflGrid {
 struct PixelPos { ReflGrid* grid; int x, y; };	// grid = null: always trace in full
 
 // What the fog needs to know about each pixel of a tile (see fog_tile).
-struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; };
+struct FogPixel { Colour<float> pixel, glow, caught; Vec3 r; float T; const ZRay_Object* hit; bool done = false; };	// done: a reflection that's been worked out (see see_in)
 static void fog_tile(std::vector<FogPixel>& px, int W, int H);
-// A pixel that has found its wall but hasn't been lit yet (see light_tile).
+// A pixel that has found its wall (or ball) but hasn't been lit yet (see light_tile).
 struct EyeHit { Vec3 r, p; float R, dist, u, v; struct ZRay_Object* face; int next; };	// R along r to the point p; dist = all the way from the eye
 static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
 static void fog_start_tile(int x0, int y0, int size);
@@ -1857,9 +1857,9 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
 }
 // The same for what's seen in a mirror (see mirror_layer). `at` says where on the mirror each pixel is.
-static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, int W, const PlaneView& view)
+static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, int W, const PlaneView* view)
 {
-	const std::vector<FogLight>& near_here = fog_near(&view, FOG_FAR);
+	const std::vector<FogLight>& near_here = view ? fog_near(view, FOG_FAR) : g_fog_lights;
 	auto way = [&](int k) { return fog_way(at[k].p, px[k].r, px[k].T, g_ground.inside(at[k].p), px[k].hit); };
 	fill_fog(px, W, static_cast<int>(px.size()) / W, [&](int x, int y) {
 		const int k = y * W + x; FogPixel& p = px[k];
@@ -1908,7 +1908,7 @@ float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share o
 
 // The light falling on a point: what shade() works out first.
 // kept: what the neon tubes keep off the wall with their shadows. They're lit by it themselves.
-struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }, kept = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr; };
+struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }, kept = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr, * through = nullptr; bool done = false; };	// done: the light has been worked out
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
@@ -2171,7 +2171,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	Colour<float> kept = { 0,0,0,0 };		// see Lit
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
-	if (lit) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; kept = lit->kept; }	// worked out already, 8 pixels at a time
+	if (lit && lit->done) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; kept = lit->kept; }	// worked out already, 8 pixels at a time
 	else if (g_option_lighting && MyFace->casts_shadows)
 	{
 		Vec3 sphere_n;
@@ -2288,9 +2288,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		const Vec3 out = (ii - MyFace->s).unitary();
 		const float f0 = (mat.glass - 1) / (mat.glass + 1), e = 1 - std::min(std::max(-r.dot(out), 0.0f), 1.0f);
 		const float mirror = f0 * f0 + (1 - f0 * f0) * e * e * e * e * e, clear = (1 - mirror) * 0.97f;
-		auto add = [&](const Vec3& p, const Vec3& dir, float d, int left, float share, const Colour<float>& tint) {
+		auto add = [&](const Vec3& p, const Vec3& dir, float d, int left, float share, const Colour<float>& tint, const FogPixel* known) {
 			Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-			trace_reflection(p, dir, nullptr, d, left, weight * share, seen, shine);
+			if (known) { seen = known->pixel; shine = known->glow; }
+			else trace_reflection(p, dir, nullptr, d, left, weight * share, seen, shine);
 			Colour<float>& into = seen.a != 0 ? glow : pixel;
 			into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
 			glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
@@ -2298,9 +2299,9 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		if (weight * clear >= g_reflect_cutoff) {
 			Vec3 p, dir;
 			const float inside = through_glass(r, out, std::sqrt(MyFace->radius_squared), mat.glass, MyFace, ii, p, dir);
-			add(p, dir, dist + inside, depth, clear, MyFace->colour);
+			add(p, dir, dist + inside, depth, clear, MyFace->colour, lit ? lit->through : nullptr);
 		}
-		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r + out * (-2 * r.dot(out)), dist, depth - 1, mirror, { 1,1,1,1 });
+		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r + out * (-2 * r.dot(out)), dist, depth - 1, mirror, { 1,1,1,1 }, lit ? lit->mirrored : nullptr);
 		return;
 	}
 
@@ -2571,9 +2572,9 @@ static void sort_by_wall(std::vector<EyeHit>& hits, std::vector<TileWall>& walls
 	}
 }
 // Light and colour all the pixels of one wall. `mirrored`: what they reflect, if that's been worked out.
-static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid, int depth, float weight, const std::vector<FogPixel>* mirrored)
+static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid, int depth, float weight, const std::vector<FogPixel>* mirrored, const std::vector<FogPixel>* through = nullptr)
 {
-	const bool wide = g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
+	const bool wide = w.face->pType == 1 && g_option_lighting && w.face->casts_shadows && w.face->material.upright == 0;
 	for (int k = w.first; k >= 0;) {
 		EyeHit* group[ZRAY_SIMD]; int at[ZRAY_SIMD], n = 0;
 		for (; k >= 0 && n < ZRAY_SIMD; k = hits[k].next) { group[n] = &hits[k]; at[n++] = k; }
@@ -2583,8 +2584,10 @@ static void light_wall(const TileWall& w, std::vector<EyeHit>& hits, std::vector
 			const EyeHit& e = *group[q];
 			FogPixel& p = px[at[q]];
 			const PixelPos pos = { grid, at[q] % W, at[q] / W };
-			if (mirrored) lit[q].mirrored = &(*mirrored)[at[q]];
-			shade(e.r, e.p, w.face, e.u, e.v, e.dist, depth, weight, grid ? &pos : nullptr, p.pixel, p.glow, wide ? &lit[q] : nullptr);
+			lit[q].done = wide;
+			if (mirrored && (*mirrored)[at[q]].done) lit[q].mirrored = &(*mirrored)[at[q]];
+			if (through && (*through)[at[q]].done) lit[q].through = &(*through)[at[q]];
+			shade(e.r, e.p, w.face, e.u, e.v, e.dist, depth, weight, grid ? &pos : nullptr, p.pixel, p.glow, &lit[q]);
 		}
 	}
 }
@@ -2598,7 +2601,7 @@ static void faint_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 	auto exact = [&](int k) {
 		const EyeHit& e = hits[k]; FogPixel& p = seen[k];
 		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 };
-		p.hit = trace_reflection(e.p, e.r - n * (2 * e.r.dot(n)), nullptr, e.dist, depth, weight, p.pixel, p.glow);
+		p.hit = trace_reflection(e.p, e.r - n * (2 * e.r.dot(n)), nullptr, e.dist, depth, weight, p.pixel, p.glow); p.done = true;
 	};
 	for (int k = w.first; k >= 0; k = hits[k].next) if (!(k % W & 1) && !(k / W & 1)) exact(k);
 	for (int k = w.first; k >= 0; k = hits[k].next) {
@@ -2609,7 +2612,7 @@ static void faint_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		for (int q = 0; q < 4 && same; q++) same = hits[c[q]].face == w.face && seen[c[q]].hit == seen[c[0]].hit;
 		if (!same) { exact(k); continue; }
 		FogPixel& p = seen[k];
-		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.hit = seen[c[0]].hit;
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.hit = seen[c[0]].hit; p.done = true;
 		for (int q : c) {
 			const FogPixel& f = seen[q];
 			p.pixel.r += f.pixel.r * 0.25f; p.pixel.g += f.pixel.g * 0.25f; p.pixel.b += f.pixel.b * 0.25f;
@@ -2618,21 +2621,23 @@ static void faint_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		p.pixel.a = seen[c[0]].pixel.a;
 	}
 }
-// What the pixels of a mirror see in it, done as a picture of its own: find everything, light it wall by wall, then
-// fog it. Pixels that aren't in the mirror, or that see a ball or the sky in it, are left out of the last two.
-static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, const PlaneView& view, int depth, float weight)
+// What some points on something shiny see in it, done as a picture of its own: find everything, light it wall by wall, then
+// fog it. `at` is a grid of points W wide, `which` the ones that matter, and way(k) the direction in which point k looks.
+// `view` is for flat mirrors, where all the rays seem to come from one place. A ball or the sky is finished
+// when it's found, and takes no part in the last two steps. `what`, if it's wanted, is what each point sees.
+template<class Way> static void see_in(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, std::vector<const ZRay_Object*>* what, int W, const PlaneView* view, int depth, float weight)
 {
 	static thread_local std::vector<EyeHit> far_;
 	static thread_local std::vector<TileWall> walls;
-	far_.resize(hits.size()); seen.resize(hits.size());
+	far_.resize(at.size()); seen.resize(at.size());
 	for (auto& e : far_) e.face = nullptr;
-	for (auto& p : seen) p.hit = &NOTHING;
-	const Vec3& n = w.face->nu;
-	for (int k = w.first; k >= 0; k = hits[k].next) {
-		const EyeHit& e = hits[k];
+	for (auto& p : seen) { p.hit = &NOTHING; p.done = false; }
+	for (int k : which) {
+		const EyeHit& e = at[k];
 		FogPixel& p = seen[k];
-		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 };
-		trace_reflection(e.p, e.r - n * (2 * e.r.dot(n)), &view, e.dist, depth, weight, p.pixel, p.glow, 0, &far_[k]);
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.done = true;
+		const ZRay_Object* hit = trace_reflection(e.p, way(k), view, e.dist, depth, weight, p.pixel, p.glow, 0, &far_[k]);
+		if (what) (*what)[k] = hit;
 		if (far_[k].face) { p.hit = far_[k].face; p.r = far_[k].r; p.T = far_[k].R; }
 	}
 	sort_by_wall(far_, walls);
@@ -2644,7 +2649,95 @@ static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std
 		if (faint) faint_layer(q, far_, again, W, depth - 1, weight * m.reflect);
 		light_wall(q, far_, seen, W, nullptr, depth, weight, faint ? &again : nullptr);
 	}
-	if (g_fog_sigma > 0) fog_layer(seen, hits, W, view);
+	if (g_fog_sigma > 0) fog_layer(seen, at, W, view);
+}
+static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, const PlaneView& view, int depth, float weight)
+{
+	static thread_local std::vector<int> which;
+	which.clear();
+	for (int k = w.first; k >= 0; k = hits[k].next) which.push_back(k);
+	const Vec3 n = w.face->nu;
+	see_in([&](int k) { return hits[k].r - n * (2 * hits[k].r.dot(n)); }, which, hits, seen, nullptr, W, &view, depth, weight);
+}
+// The same for a faint reflection, at half the detail (see g_option_reflect_full): a grid of points two pixels apart, and the
+// pixels between take the average of their neighbours if those all see the same thing. The rest are done in full.
+static void shiny_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, float x0, float y0, const PlaneView& view, int depth, float weight)
+{
+	static thread_local std::vector<int> which, rest;
+	static thread_local std::vector<EyeHit> at;
+	static thread_local std::vector<FogPixel> half;
+	static thread_local std::vector<const ZRay_Object*> what;
+	const int G = W / 2 + 1;
+	const ZRay_Object* const MISSES = &NOTHING;		// the ray doesn't meet the floor at all
+	at.resize(static_cast<size_t>(G) * G); what.assign(at.size(), nullptr); which.clear(); rest.clear();
+	for (auto& e : at) e.next = 0;
+	const Camera& C = gtl_camera;
+	const Vec3 n = w.face->nu, corner = C.screen.s - C.fp;
+	const float away = (w.face->s - C.fp).dot(n);
+	auto want = [&](int i, int j) {
+		EyeHit& e = at[static_cast<size_t>(j) * G + i];
+		if (e.next) return;
+		e.next = 1;
+		// The ray through that pixel, carried on to the floor. It doesn't matter if something else is in front there, or
+		// if it's just past the floor's edge: this is only what the floor would show.
+		e.r = (corner + (C.screen.dA * (x0 + 2 * i)) + (C.screen.dB * (y0 + 2 * j))).unitary();
+		const float D = e.r.dot(n);
+		if (D < 1e-4f) { what[static_cast<size_t>(j) * G + i] = MISSES; return; }
+		e.R = e.dist = away / D; e.p = C.fp + e.r * e.R;
+		which.push_back(j * G + i);
+	};
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const int x = k % W, y = k / W, i = x / 2, j = y / 2;
+		want(i, j); if (x & 1) want(i + 1, j); if (y & 1) want(i, j + 1); if (x & y & 1) want(i + 1, j + 1);
+	}
+	see_in([&](int k) { return at[k].r - n * (2 * at[k].r.dot(n)); }, which, at, half, &what, G, &view, depth, weight);
+
+	auto near_by = [&](int k, int* c) {		// the points round a pixel: 1, 2 or 4
+		const int x = k % W, y = k / W, m = (y / 2) * G + x / 2; int count = 0;
+		for (int b = 0; b <= (y & 1); b++) for (int a = 0; a <= (x & 1); a++) c[count++] = m + b * G + a;
+		return count;
+	};
+	auto same = [&](const int* c, int count) { bool ok = what[c[0]] != MISSES; for (int q = 1; q < count; q++) ok &= what[c[q]] == what[c[0]]; return ok; };
+	int c[4];
+	for (int k = w.first; k >= 0; k = hits[k].next) if (const int count = near_by(k, c); !same(c, count)) rest.push_back(k);
+	see_in([&](int k) { return hits[k].r - n * (2 * hits[k].r.dot(n)); }, rest, hits, seen, nullptr, W, &view, depth, weight);
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const int count = near_by(k, c);
+		if (!same(c, count)) continue;
+		FogPixel& p = seen[k];
+		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.done = true;
+		const float s = 1.0f / count;
+		for (int q = 0; q < count; q++) {
+			const FogPixel& f = half[c[q]];
+			p.pixel.r += f.pixel.r * s; p.pixel.g += f.pixel.g * s; p.pixel.b += f.pixel.b * s;
+			p.glow.r += f.glow.r * s; p.glow.g += f.glow.g * s; p.glow.b += f.glow.b * s;
+		}
+		p.pixel.a = half[c[0]].pixel.a;
+	}
+}
+// A ball: what it reflects and, if it's glass, what's behind it. The sums are the ones in shade().
+static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, std::vector<FogPixel>& through, int W)
+{
+	static thread_local std::vector<int> back, on;
+	static thread_local std::vector<EyeHit> exits;
+	const ZRay_Object* ball = w.face; const Material& mat = ball->material;
+	const bool glass = mat.glass > 0;
+	back.clear(); on.clear();
+	if (glass) exits.resize(hits.size());
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const EyeHit& e = hits[k];
+		if (!glass) { back.push_back(k); continue; }
+		const Vec3 out = (e.p - ball->s).unitary();
+		const float f0 = (mat.glass - 1) / (mat.glass + 1), q = 1 - std::min(std::max(-e.r.dot(out), 0.0f), 1.0f);
+		const float mirror = f0 * f0 + (1 - f0 * f0) * q * q * q * q * q;
+		if (g_reflect_depth > 0 && mirror >= g_reflect_cutoff) back.push_back(k);
+		if ((1 - mirror) * 0.97f < g_reflect_cutoff) continue;
+		EyeHit& x = exits[k];
+		x.dist = e.dist + through_glass(e.r, out, std::sqrt(ball->radius_squared), mat.glass, ball, e.p, x.p, x.r);
+		on.push_back(k);
+	}
+	see_in([&](int k) { const Vec3 n = (ball->s - hits[k].p).unitary(); return hits[k].r - n * (2 * hits[k].r.dot(n)); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, glass ? 0.2f : mat.reflect);
+	if (glass) see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f);
 }
 #endif
 
@@ -2653,14 +2746,21 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 {
 #ifdef ZRAY_SIMD
 	static thread_local std::vector<TileWall> walls;
-	static thread_local std::vector<FogPixel> seen;
+	static thread_local std::vector<FogPixel> seen, through;
 	sort_by_wall(hits, walls);
 	for (const TileWall& w : walls) {
 		const Material& mat = w.face->material;
+		if (w.face->pType == 2) {
+			const bool glass = mat.glass > 0, shiny = glass || (g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff && mat.reflect > 0);
+			if (shiny) ball_layer(w, hits, seen, through, W);
+			light_wall(w, hits, px, W, grid, g_reflect_depth, 1, shiny ? &seen : nullptr, glass ? &through : nullptr);
+			continue;
+		}
 		const int v = g_mirror_view_of[obj_id(w.face)];
-		const bool mirror = v >= 0 && mat.reflect > 0 && g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff && (mat.reflect >= 0.5f || g_option_reflect_full)
+		const bool mirror = v >= 0 && mat.reflect > 0 && g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff
 			&& g_option_lighting && w.face->casts_shadows && mat.upright == 0;
-		if (mirror) mirror_layer(w, hits, seen, W, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		if (mirror && (mat.reflect >= 0.5f || g_option_reflect_full)) mirror_layer(w, hits, seen, W, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		else if (mirror) shiny_layer(w, hits, seen, W, grid->x0, grid->y0, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
 		light_wall(w, hits, px, W, grid, g_reflect_depth, 1, mirror ? &seen : nullptr);
 	}
 #endif
@@ -2878,8 +2978,8 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	}
 
 	Vec3 ii = o + r * R;
-	if (later && MyFace->pType == 1) { *later = { r, ii, R, R, bestU, bestV, MyFace, -1 }; return R; }
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
+	if (later && MyFace->pType != 3) { *later = { r, ii, R, R, bestU, bestV, MyFace, -1 }; return R; }
 	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
 
 	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);

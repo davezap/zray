@@ -552,6 +552,42 @@ faster, so it uses them all.
 > **Lesson:** ask the machine, don't assume. The tiles (change 5) already let any number of threads share the work, so
 > the only thing holding this processor back was a constant.
 
+### 13. Reflections a tile at a time (20 Dec 2026)
+
+**The problem.** Reflections were the biggest part of the starting view (about 9 of 24.8 ms). The flat mirrors were already
+done a tile at a time, so their light was worked out 8 pixels at once and their fog blended, but three things still
+traced, lit and fogged every reflected ray on its own: the polished floor, the panda ball and the glass ball.
+
+**The change.**
+
+* `see_in()` is the mirror code made general: find everything a tile's rays hit, light it wall by wall, then fog it.
+* `shiny_layer()` uses it for faint flat reflections, still at half detail.
+* `ball_layer()` uses it for balls: what they reflect and, for glass, what's behind them.
+
+**Result**, ms per frame, desktop PC, 24 threads, best of 3, run twice in turn with the version before:
+
+| View | Before | After |
+|---|---|---|
+| Start | 24.8 | 22.2 |
+| Vending machine and glass ball | 28.6 | 23.0 |
+| Hall | 17.0 | 16.5 |
+| Neon sign | 18.7 | 18.0 |
+| Junction | 18.7 | 17.8 |
+| Neon sign, from the side | 20.8 | 20.5 |
+| Mirror | 25.8 | 25.9 |
+| Outside | 17.1 | 17.2 |
+| Neon sign, close | 18.9 | 19.1 |
+
+The last three are no faster: there's little of the floor or the balls in them.
+
+**The picture.** Seven of the nine views are the same as before, apart from 5 pixels outside. The other two differ only
+inside the balls (pixels off by more than 8 of 255: 187 in the start view, 950 by the machine). Most of that is the
+floor's faint reflection, when seen in a ball, now being at half detail as well: with full detail (F) it falls to 21 and
+93. What causes those last few hasn't been tracked down.
+
+**Looked at and left alone:** the part of a frame that only one core works on is about half a millisecond (0.15 setting
+up, 0.35 copying to the screen), so there's nothing to win there.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):

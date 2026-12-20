@@ -131,6 +131,7 @@ and [OPTIMIZATIONS.md](OPTIMIZATIONS.md):
 | One program for any processor (lights 5 and 6) | 34.1 | 35.5 |
 | Pixel order and no spinning between frames | no measurable change | |
 | Start with every thread, not 6 (desktop PC, Ryzen 9 3900X, 24 threads, lights 5 and 6) | 75.5 | 22.4 |
+| Reflections a tile at a time (desktop PC, 24 threads; by the glass ball 28.6 to 23.0) | 24.8 | 22.2 |
 
 To re-measure everything: close zray, then run `C:\Claude\zt\perf\feature-costs.sh <bench exe>` in Git Bash. It takes
 about 15 minutes.

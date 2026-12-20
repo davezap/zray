@@ -52,6 +52,7 @@ example, neither of which I have really looked at much.
 | F | Full-detail reflections (slower) |
 | F2 | Glowing things: the vending machine and the neon sign |
 | F3 | Bounced light |
+| F4 | Show what's far too bright in pink |
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |

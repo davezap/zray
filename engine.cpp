@@ -54,8 +54,68 @@ float gro_sub_sample_size = 0;
 long g_eye;						// fp distance from screen
 long gro_eye;					// read only copy for threads if needed.
 Colour<float> g_light_ambient;	// global additive illumination 
-std::atomic<float> gatm_luminance(0.0f);
 std::atomic<float> gatm_exposure(1.0f);
+// ---- Auto-exposure --------------------------------------------------------------------------------------------
+// Like an eye or a camera: it meters the whole picture, not its brightest pixel, so a small bright thing (a caustic,
+// a lamp-lit box, daylight at the end of a corridor) is allowed to be bright instead of darkening everything else.
+// Each frame every thread counts its pixels' brightness, before exposure, into a histogram of quarter stops. The
+// exposure aims to put the picture's average (in stops, leaving out the darkest 2% and brightest 5%) at EXPO_KEY,
+// unless that would push the brightest 10% near white, then moves there smoothly: faster when it has to darken, as eyes do.
+// What's still too bright rolls off gently to white (see tone()), and only well past white turns pink.
+const int EXPO_BINS = 80;					// quarter stops from 2^-12 up to 2^8
+const float EXPO_KEY = 0.36f;				// where the average goes (0 to 1 on screen)
+const float EXPO_BRIGHT_SHARE = 0.9f, EXPO_BRIGHT_TOP = -0.25f;	// this share of the picture is kept below this many stops under white
+const float EXPO_MIN = -5, EXPO_MAX = 1.5f;	// the exposure's range, in stops
+const float EXPO_DARKEN = 0.35f, EXPO_BRIGHTEN = 0.9f;	// seconds it takes to get two thirds of the way there
+std::atomic<uint32_t> g_meter[EXPO_BINS];
+float g_exposure_stops = 0;					// the exposure now, in stops (log2 of gatm_exposure)
+bool g_exposure_snap = true;				// jump straight to the right exposure next frame (at the start, or a jump)
+bool g_option_overexposed = true;			// show what's far too bright in pink
+Uint64 g_exposure_ticks = 0;
+static inline int meter_bin(float l)
+{
+	uint32_t bits; std::memcpy(&bits, &l, 4);
+	const int i = static_cast<int>(bits >> 21) - (115 << 2);		// 4 x (stops above 2^-12) + the top 2 bits of the mantissa
+	return i < 0 ? 0 : i >= EXPO_BINS ? EXPO_BINS - 1 : i;
+}
+// Once a frame, from the last frame's histogram.
+static void update_exposure()
+{
+	uint32_t h[EXPO_BINS]; uint64_t n = 0;
+	for (int i = 0; i < EXPO_BINS; i++) { h[i] = g_meter[i].exchange(0, std::memory_order_relaxed); n += h[i]; }
+	const Uint64 now = SDL_GetTicks();
+	const float dt = std::min((now - g_exposure_ticks) * 0.001f, 0.1f);
+	g_exposure_ticks = now;
+	if (n == 0) return;
+	// Average stops, leaving out the ends.
+	const double lo = n * 0.02, hi = n * 0.95;
+	double seen = 0, sum = 0, w = 0; float bright = -12;
+	for (int i = 0; i < EXPO_BINS; i++) {
+		const double a = std::max(lo - seen, 0.0), b = std::min(hi - seen, static_cast<double>(h[i]));
+		if (b > a) { sum += (b - a) * ((i + 0.5) / 4 - 12); w += b - a; }
+		if (seen < n * EXPO_BRIGHT_SHARE) bright = (i + 1.0f) / 4 - 12;
+		seen += h[i];
+	}
+	if (w <= 0) return;
+	// ...but a big bright patch (a lit wall filling a quarter of the view) isn't let go past white.
+	const float target = std::clamp(std::min(std::log2(EXPO_KEY) - static_cast<float>(sum / w), EXPO_BRIGHT_TOP - bright), EXPO_MIN, EXPO_MAX);
+	if (g_exposure_snap) { g_exposure_stops = target; g_exposure_snap = false; }
+	else g_exposure_stops += (target - g_exposure_stops) * (1 - std::exp(-dt / (target < g_exposure_stops ? EXPO_DARKEN : EXPO_BRIGHTEN)));
+	gatm_exposure = std::exp2(g_exposure_stops);
+}
+// Bright parts roll off towards white instead of stopping dead at it, so a white box in lamplight keeps some shading.
+// Up to TONE_KNEE nothing changes. Past white, it fades to pink by TONE_PINK times white, if that's switched on.
+const float TONE_KNEE = 0.7f, TONE_PINK0 = 2.5f, TONE_PINK = 5.0f;
+static inline float tone(float x) { return x <= TONE_KNEE ? x : TONE_KNEE + (1 - TONE_KNEE) * (1 - std::exp(-(x - TONE_KNEE) / (1 - TONE_KNEE))); }
+// `matte`: how bright the part that may turn pink is (0 for none).
+static inline void tone_map(Colour<float>& p, float matte)
+{
+	const float m = std::max(p.r, std::max(p.g, p.b));
+	if (m <= TONE_KNEE) return;
+	const float over = std::clamp((matte - TONE_PINK0) / (TONE_PINK - TONE_PINK0), 0.0f, 1.0f);
+	p.r = tone(p.r); p.g = tone(p.g); p.b = tone(p.b);
+	if (over > 0) { p.r += (1 - p.r) * over; p.g -= p.g * over; p.b += (1 - p.b) * over; }
+}
 thread_local Vec3  gtl_intersect;	// ray plane intersection point
 thread_local UV gtl_surface_uv;
 thread_local float gtl_matrix[4][4];
@@ -189,6 +249,7 @@ void dbg(const wchar_t* szFormat, ...)
 // called once by SDL_AppInit()
 bool init_world()
 {
+	g_exposure_snap = true;
 #if defined(__AVX512F__) && defined(ZRAY_X86)
 	g_use_simd = SDL_HasAVX512F();
 #elif defined(ZRAY_X86)
@@ -310,10 +371,7 @@ void main_loop(ScreenPixel* src_pixels)
 	gro_screen_divisor = g_screen_divisor;
 	gro_eye = g_eye;
 
-	// update auto-expusure to prevent clipping (pink)
-	gatm_exposure += (0.98 - gatm_luminance)/10;
-	if (gatm_exposure > 2) gatm_exposure = 2;
-	gatm_luminance = 0;
+	update_exposure();
 
 
 	// Render the next frame into the other buffer.
@@ -356,7 +414,10 @@ Vec3 g_sun = { 0,-1,0 };				// towards the sun
 Colour<float> g_sun_light = { 0,0,0,0 };
 static float g_sky_air[257][3], g_sky_glow[257][3];	// r, g, b by height: index = 256 * sqrt(height)
 static float g_sky_up = 0;				// how strong the sun is, 0 at night
-const float SUN_FAR = 100000;			// the sun is a lamp this far off, so everything that works for lamps works for it
+const float SUN_FAR = 100000;
+// How much brighter daylight is than the room's lamps. Real daylight is hundreds of times brighter than a room; an
+// eye copes by adapting, and so does auto-exposure. Seen from a dark corridor, the outside is then properly bright.
+float g_daylight = 1;					// world.json: "sky": { "daylight" }			// the sun is a lamp this far off, so everything that works for lamps works for it
 
 static inline Colour<float> sky_colour(const Vec3& d)
 {
@@ -366,7 +427,7 @@ static inline Colour<float> sky_colour(const Vec3& d)
 	float c[3];
 	for (int k = 0; k < 3; k++) {
 		const float x = (g_sky_air[i][k] + (g_sky_air[i + 1][k] - g_sky_air[i][k]) * f) * air + (g_sky_glow[i][k] + (g_sky_glow[i + 1][k] - g_sky_glow[i][k]) * f) * glow;
-		c[k] = x / (1 + x);		// ease off as it gets bright, as film does
+		c[k] = x / (1 + x) * g_daylight;		// ease off as it gets bright, as film does
 	}
 	return { 0, c[2], c[1], c[0] };		// a, b, g, r
 }
@@ -407,7 +468,7 @@ static void set_sun()
 			g_sky_air[i][k] = air[k] * caught; g_sky_glow[i][k] = g_sky_mist * caught;
 		}
 	}
-	const float shine = 1.15f * ramp(high / 0.06f);
+	const float shine = 1.15f * g_daylight * ramp(high / 0.06f);
 	g_sun_light = { 0, shine * std::exp(-0.5f * way[2] * to_sun), shine * std::exp(-0.5f * way[1] * to_sun), shine * std::exp(-0.5f * way[0] * to_sun) };
 	for (auto& L : g_lights) if (L.Type == 3) { L.s = g_sun * SUN_FAR; L.colour = g_sun_light; }
 
@@ -475,9 +536,9 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		Colour<float> pixel = { 0.0f, 0.0f, 0.0f, 0.0f };		// Temp Color
 		Colour<float> glow = { 0.0f, 0.0f, 0.0f, 0.0f };		// Shine, added after exposure
-		float luminance_max = 0.0f;
-		float l = 0.0f;
+		uint32_t meter[EXPO_BINS] = {};		// this thread's share of the exposure meter
 		float exposure = gatm_exposure.load();
+		const bool pink = g_option_overexposed;
 
 		// Define out fixed FP in space
 		gtl_camera = g_camera;
@@ -493,15 +554,20 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			// to indicate if the pixel contributes to our overall scene luminance.
 			if(pixel.a < 0.01f)
 			{
-				pixel *= exposure;
-				l = pixel.luminance();
-				if(l > luminance_max) luminance_max = l;
-				if (pixel.a == 0) pixel.limit_rgba();
+				// The meter sees the shine too: a neon sign's light on its wall is shine, and it's what makes it bright.
+				const float r = pixel.r + glow.r, g = pixel.g + glow.g, b = pixel.b + glow.b;
+				meter[meter_bin(0.2126f * r + 0.7152f * g + 0.0722f * b)]++;
+				// Only the matte part can turn pink: a glint of the sun is meant to be too bright. The sky goes white.
+				const float matte = std::max(pixel.r, std::max(pixel.g, pixel.b)) * exposure;
+				const bool sky = pixel.a != 0;
+				pixel.r = r * exposure; pixel.g = g * exposure; pixel.b = b * exposure;
+				tone_map(pixel, pink && !sky ? matte : 0);
 			}
-			// Highlights clip to white (limit_rgba() above turns anything too bright pink).
-			pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
-			pixel.g = std::min(pixel.g + glow.g * exposure, 1.0f);
-			pixel.b = std::min(pixel.b + glow.b * exposure, 1.0f);
+			else {		// a lamp: as it is
+				pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
+				pixel.g = std::min(pixel.g + glow.g * exposure, 1.0f);
+				pixel.b = std::min(pixel.b + glow.b * exposure, 1.0f);
+			}
 
 			//int sd = gro_screen_divisor;
 			z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
@@ -608,10 +674,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		}
 		} // OPT tile loop
 		
-		float global_luminance_max = gatm_luminance.load();
-		while (luminance_max > global_luminance_max && !gatm_luminance.compare_exchange_weak(global_luminance_max, luminance_max)) {
-			// The loop will continue if another thread updates global_max before us
-		}
+		for (int i = 0; i < EXPO_BINS; i++) if (meter[i]) g_meter[i].fetch_add(meter[i], std::memory_order_relaxed);
 
 		// Last thread out wakes main.
 		if (gatm_threads_busy.fetch_sub(1) == 1) {
@@ -1449,8 +1512,8 @@ static inline float ipow(float x, int n)
 }
 
 // Colour of the point ii on MyFace, seen along the unit ray r. Adds the matte colour to `pixel` and the
-// shine to `glow`. They are kept apart because auto-exposure follows the brightest matte pixel: shine in
-// there would darken the whole room whenever a highlight came into view.
+// shine to `glow`. They are kept apart because only the matte part is shown in pink when it's far too bright:
+// a highlight is meant to be.
 static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries = 0, EyeHit* later = nullptr);
 
 // ---- Half-detail reflections ----
@@ -2590,7 +2653,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.g += focused.g * MyFace->colour.g;
 		glow.b += focused.b * MyFace->colour.b;
 	}
-	// Light of its own goes in with the shine, so a bright sign doesn't make auto-exposure darken the room.
+	// Light of its own goes in with the shine, so it never shows pink.
 	const bool shining = g_option_glow && g_option_lighting;
 	if (shining && mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
 	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, { 0, tpixel.b + kept.b, tpixel.g + kept.g, tpixel.r + kept.r }, was, was_glow, pixel, glow);
@@ -3489,6 +3552,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("U", "Glass ball", g_option_glass),
 		flag("F", "Full-detail reflections", g_option_reflect_full),
 		flag("F2", "Glowing things (signs, machine)", g_option_glow),
+		flag("F4", "Show far too bright in pink", g_option_overexposed),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -3765,6 +3829,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
 	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
+	if (key_get_clear(SDL_SCANCODE_F4)) g_option_overexposed = !g_option_overexposed;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -3782,6 +3847,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F1) && g_ground.on) {
 		const CameraSpot& to = g_ground.inside(g_camera_position) ? g_spot_out : g_spot_in;
 		g_camera_position = to.s; g_camera_angle.y = to.turn; g_camera_angle.x = to.tilt;
+		g_exposure_snap = true;
 	}
 
 	if (key_get_clear(SDL_SCANCODE_R)) g_render_timer_lowest = 10000;
@@ -4220,6 +4286,7 @@ void load_world(void)
 		if (k.hasKey("mist")) g_sky_mist = static_cast<float>(k["mist"].ToFloat());
 		if (k.hasKey("ground")) g_sky_ground.fromJSON(k["ground"]);
 		if (k.hasKey("haze")) g_haze_density = static_cast<float>(k["haze"].ToFloat());
+		g_daylight = k.hasKey("daylight") ? static_cast<float>(k["daylight"].ToFloat()) : 1.0f;
 	}
 	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
 	if (g_sky_on) set_sun();

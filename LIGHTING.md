@@ -335,3 +335,42 @@ at a time. Doing it once, 8 pixels at a time, paid for the whole feature.
 that moved would need it all worked out again.
 
 > **Lesson:** what never changes should only be worked out once, however slow the proper way is.
+
+### 9. Auto-exposure like an eye (21 Dec 2026)
+
+**Before:** the exposure followed the single brightest pixel, moving a tenth of the way to put it at white each
+frame. One bright spot (a caustic, a lamp-lit white box, a sun glint) darkened everything else, and a very bright
+pixel could push the exposure below zero for a frame, so the picture went nearly black and crept back. It was capped
+at 2, so the dark corridor couldn't be lifted, and the outside, seen down the corridor, was no brighter than the walls.
+
+**After:**
+
+* **Meter the whole picture.** Every pixel's brightness (before exposure, shine included) is counted in a histogram
+  of quarter stops, 80 counters per thread, added up at the end of the frame. The exposure puts the average, in
+  stops, leaving out the darkest 2% and brightest 5%, at 0.36. A small bright thing is allowed to be bright.
+* **But not a big one.** If that would take the brightest 10% of the picture past a quarter stop under white
+  (a lit wall filling the view, as at the neon sign), the exposure comes down to keep it there.
+* **Adapt smoothly.** The exposure moves towards that in stops, by time rather than by frames: two thirds of the
+  way in 0.35 s when it has to darken, 0.9 s when it has to brighten. Its range is 1/32 to 2.8. Jumping outside
+  with F1, or starting, sets it at once.
+* **Roll off highlights.** Above 0.7, colours ease towards white (an exponential shoulder) instead of stopping dead,
+  so a white box in lamplight keeps its shading. Matte surfaces fade to pink between 2.5 and 5 times white. F4
+  turns the pink off. Shine (highlights, glows) and the sky never go pink.
+* **Daylight is brighter than lamps.** `"sky": { "daylight": 4 }` in world.json makes the sun and sky four times
+  brighter. Outdoors the exposure drops to match, so it looks the same, but from the dark corridor the outside now
+  glows, as it does to an eye.
+
+**Results** (exposure the views settle on; same speed, within 0.3 ms, in all 12 test views):
+
+| View | Before | After |
+|---|---|---|
+| Start (the room) | 1.12 | 1.10 |
+| Neon sign | 1.69 | 1.68 |
+| Corridor | 2.00 (at the cap) | 2.68 |
+| Outside | 0.58 | 0.42 (with daylight x4; 1.69 with x1) |
+| Tank, close | 0.58 | 0.29 (1.17 with x1) |
+
+Looking at the tank for 4 s the exposure moved by at most 0.001 stops from one frame to the next. Turning from the
+corridor to the outside, it settles in about a second instead of jumping.
+
+> **Lesson:** metering the brightest pixel is metering the noise. Meter the picture, and let the highlights roll off.

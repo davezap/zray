@@ -1515,6 +1515,7 @@ static inline float ipow(float x, int n)
 // shine to `glow`. They are kept apart because only the matte part is shown in pink when it's far too bright:
 // a highlight is meant to be.
 static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const PlaneView* view, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, int tries = 0, EyeHit* later = nullptr);
+thread_local float tl_hit = 0;		// how far the last trace_reflection() went before it hit something
 
 // ---- Half-detail reflections ----
 // A faint reflection (a polished floor, not a mirror) doesn't need a ray for every pixel. It's traced at
@@ -2421,7 +2422,7 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 		const Vec3 from = ii + dir * 0.05f;
 		trace_reflection(from, dir, nullptr, dist, left, weight * share, seen, shine);
-		if (wet) through_water(water_left(K, from, dir), seen, shine);
+		if (wet) through_water(std::min(water_left(K, from, dir), tl_hit), seen, shine);
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * share * tint[0]; into.g += seen.g * share * tint[1]; into.b += seen.b * share * tint[2];
 		glow.r += shine.r * share * tint[0]; glow.g += shine.g * share * tint[1]; glow.b += shine.b * share * tint[2];
@@ -2445,11 +2446,12 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 	if (depth > 0 && weight * mirror >= TANK_MIRROR_CUTOFF) add(back, depth - 1, mirror, starts_wet, CLEAR);
 	else guess(back, mirror, starts_wet);
 }
-// The sun on the bottom of a tank: bent into bright lines by the waves, and coloured by the water it came through.
+// The sun on the bottom of a tank, or on anything under its water: bent into bright lines by the waves, and coloured by the water it came through.
 static inline Colour<float> tank_sun(const ZRay_Object* F, const Vec3& ii, const Colour<float>& light)
 {
 	const Tank& K = g_tanks[F->tank];
-	const float down = std::max(-g_sun.y, 0.05f), L = (K.bottom - K.level) / down * 1.1f;		// a little longer: it's bent
+	if (ii.y <= K.level || ii.x < K.x0 || ii.x > K.x1 || ii.z < K.z0 || ii.z > K.z1) return light;		// out of the water
+	const float down = std::max(-g_sun.y, 0.05f), L = (ii.y - K.level) / down * 1.1f;		// a little longer: it's bent
 	const float c = caustic_at(ii.x - K.x0, ii.z - K.z0);
 	return { light.a, light.b * c * std::exp(-WATER_ABSORB[2] * L), light.g * c * std::exp(-WATER_ABSORB[1] * L), light.r * c * std::exp(-WATER_ABSORB[0] * L) };
 }
@@ -3202,6 +3204,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 
 	const bool in = g_ground.inside(o);
 	const bool crack = meet_ground(o, r, in, R, MyFace);
+	struct Report { float& to; const float& R; ~Report() { to = R; } } report{ tl_hit, R };	// on the way out, after any rays it led to
 	if (!MyFace) {	// sky, as in trace()
 		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1, later);
 		if (crack && g_ground.on) return nullptr;
@@ -4246,6 +4249,18 @@ void load_world(void)
 		// A box is six planes sharing one material; its front face can have its own.
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
+	}
+	// Anything standing in a tank's water is lit as its bottom is: through the waves (see tank_sun).
+	for (z_size_t k = 0; k < g_objects_cnt; k++) {
+		ZRay_Object& q = g_objects[k];
+		if (q.pType != 1 || q.tank >= 0) continue;
+		const Vec3 c[4] = { q.s, q.s + q.dA, q.s + q.dB, q.s + q.dA + q.dB };
+		float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+		for (const Vec3& v : c) { const float a[3] = { v.x, v.y, v.z }; for (int i = 0; i < 3; i++) { lo[i] = std::min(lo[i], a[i]); hi[i] = std::max(hi[i], a[i]); } }
+		for (size_t i = 0; i < g_tanks.size(); i++) {
+			const Tank& K = g_tanks[i];
+			if (lo[0] < K.x1 && hi[0] > K.x0 && lo[2] < K.z1 && hi[2] > K.z0 && hi[1] > K.level && lo[1] < K.bottom) { q.tank = static_cast<int32_t>(i); q.tank_part = TANK_FLOOR; break; }
+		}
 	}
 	
 

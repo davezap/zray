@@ -305,6 +305,12 @@ Light goes through the tank, so the panels throw no shadow; the bottom throws th
 Tracing no glass reflections at all saves about a quarter (low view 68 to 48 ms), but then the walls seen from inside
 the water go black where they should mirror the bottom, so the 20% cut-off stays.
 
+**A pillar in the water** (added the same day) shows the bending directly: seen through the surface or the glass,
+the part under water is shifted from the part above it. Anything standing in a tank's water is found when the world
+loads and lit like the bottom, through the waves and coloured by the depth of water above it. The water's colour on
+the way to the eye is now taken over the distance to what the ray hits, not to the far side of the tank, so the
+pillar isn't tinted as if it were at the back. Same speed (in front of the tank 43.7 ms before, 44.3 ms after).
+
 **What it's not:** the waves don't move the surface up and down, only tilt it; the sun's light under water ignores
 the glass walls; caustics are only on the bottom, not on the ground beside the tank or on the walls; nothing floats.
 

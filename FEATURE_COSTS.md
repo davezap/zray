@@ -68,6 +68,16 @@ With the **neon sign** and its two lamps as well:
 |---|---|---|---|---|---|---|---|
 | All glow off | 20.9 | 24.2 | 24.3 | 15.5 | 15.6 | 15.8 | 17.0 |
 | All glow on | 23.9 (+14%) | 27.7 (+14%) | 25.5 (+5%) | 17.5 (+13%) | 18.5 (+19%) | 18.0 (+14%) | 17.2 (+1%) |
+**The sign in real tubes**, against the version before anything glowed (same PC, best of 6, ms per frame):
+
+| | Start | Corridor | Sign, head on | Junction | Close up | Along the wall |
+|---|---|---|---|---|---|---|
+| Before any glow | 20.3 | 15.2 | 15.4 | 15.6 | 14.6 | 15.3 |
+| Tubes, unlit (F2) | 20.7 | 15.7 | 17.0 | 17.1 | 17.9 | 19.4 |
+| Tubes, lit | 24.0 | 17.6 | 18.8 | 18.9 | 19.3 | 21.1 |
+
+Looking along the wall costs the most, because more tubes could be in the way. A quick test for tubes wholly to one side
+of the ray brought that down from 26.6.
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

@@ -228,7 +228,27 @@ It isn't an object. The wall is still one flat plane, so no ray has anything new
 the start, from how far each texel is from the nearest tube: close in is glass, further out is a halo. The halo is
 multiplied by the wall's own colour, so the stone shows in it. Two lamps, one blue and one pink, light the corridor.
 
-**What it's not:** the tubes are flat on the wall. Close up and from the side they don't stick out.
+**What it's not:** the tubes are flat on the wall. Close up and from the side they don't stick out. (Entry 10 fixed that.)
+
+### 10. The neon sign in real glass (20 Dec 2026)
+
+**Before:** the sign was a picture of light on a flat wall.
+
+**After:** it's 60 or so round tubes standing off the wall on black posts, so they shift against the stone as you walk past,
+cross in front of each other, and show from the side. With F2 off they're unlit milky glass.
+
+**How:** the wall looks after them. They'd be slow as ordinary objects, because every ray and every shadow in the world
+would have to ask about them. But a ray that hits a tube would nearly always have gone on to hit the wall just behind. So
+only when a ray reaches that wall does `tube_at()` look back along its last few units. Looking along the ray turns it into a
+point, and the question becomes how far that point is from each tube's middle line. A grid on the wall says which tubes are
+close enough to ask about. The wall's reflections in the polished floor and in mirrors go through the same code.
+
+The edges are smooth without anti-aliasing, because that distance also says how much of the pixel the tube covers.
+
+**What it's not:** the tubes cast no shadows on the wall. A ray that passes a tube but then hits something other than
+that wall misses it, which takes a view almost flat along the stone.
+
+> **Lesson:** small detail close to a surface can belong to the surface. You pay for it only where it is.
 
 ## Not done
 

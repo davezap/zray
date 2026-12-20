@@ -1,9 +1,10 @@
 #pragma once
-// The neon sign: "zRay" in bent glass tubes, drawn as light on a wall.
+// The neon sign: "zRay" in bent glass tubes, held off a wall on posts.
 //
-// It isn't an object. The wall it hangs on stays one flat plane, so rays cost the same as before, and shade() adds the
-// sign's light to the pixels inside its rectangle. The picture is worked out once at the start, from a list of lines:
-// each texel's brightness depends only on how far it is from the nearest tube. No picture file is needed.
+// The tubes are round and really stand in front of the wall, but they aren't in the list of objects, so rays that go
+// nowhere near the sign cost the same as before. Instead, the wall looks after them: a ray that reaches the wall works out
+// which way it came, and whether a tube was in the way over the last few units. Mirrors and the polished floor get that for
+// nothing, because their rays end at the wall in the same way. It's all made at the start from a list of lines.
 
 #include <algorithm>
 #include <cmath>
@@ -13,115 +14,153 @@
 
 struct NeonSign
 {
-	// `tube` is the glowing glass, seen as it is. `halo` is light falling on the wall round it, so it's multiplied by the
-	// wall's own colour and the stone shows up in it.
-	struct Texel { float tube[3] = {}, halo[3] = {}; };		// r, g, b
-	struct Mip { int W, H; std::vector<Texel> t; };
-	std::vector<Mip> mips;									// [0] is full size, each one after it is half as big
-	float u0 = 0, v0 = 0, du = 1, dv = 1;					// its rectangle, in the wall's own u, v
-	float texels_per_unit = 1;								// of [0], per unit of world
+	// The drawing is in its own units: the lettering is about 100 wide and 45 high, with y downwards and z out of the wall.
+	static constexpr float LEFT = -14, TOP = -12, WIDE = 128, HIGH = 74;	// the part of the wall it lights up
+	static constexpr float THICK = 0.7f, OUT = 4.5f;						// radius of the glass, and how far out its middle is
+	enum { BLUE, PINK, AMBER, POST };
+	struct Tube { Vec3 a, b; int colour; };
+	std::vector<Tube> tubes;
 
-	// The drawing is in its own units: the lettering is about 100 wide and 45 high, with y downwards.
-	static constexpr float LEFT = -14, TOP = -12, WIDE = 128, HIGH = 74;
-	struct Line { float x0, y0, x1, y1; int colour; };
+	// Light on the wall behind, multiplied by the wall's own colour, so the stone shows up in it.
+	struct Halo { float c[3] = {}; };		// r, g, b
+	int W = 0, H = 0; std::vector<Halo> halo;
 
-	static std::vector<Line> lines()
-	{
-		std::vector<Line> L;
-		const float PI = 3.14159265f;
-		auto path = [&](int c, std::initializer_list<UV> p) { for (auto a = p.begin(), b = a + 1; b != p.end(); a++, b++) L.push_back({ a->u, a->v, b->u, b->v, c }); };
-		auto arc = [&](int c, float x, float y, float r, float from, float to) {
-			const int N = 16;
-			for (int k = 0; k < N; k++) {
-				const float a = (from + (to - from) * k / N) * PI / 180, b = (from + (to - from) * (k + 1) / N) * PI / 180;
-				L.push_back({ x + r * std::cos(a), y + r * std::sin(a), x + r * std::cos(b), y + r * std::sin(b), c });
-			}
-		};
-		path(0, { { 5, 7 }, { 27, 7 }, { 6, 44 }, { 96, 44 } });				// z, its foot shooting off as a ray of light
-		path(1, { { 35, 34 }, { 35, 10 }, { 42, 10 } });						// R
-		arc(1, 42, 16, 6, -90, 90);
-		path(1, { { 42, 22 }, { 35, 22 } }); path(1, { { 41, 22 }, { 49, 34 } });
-		arc(1, 59, 27, 7, 0, 360); path(1, { { 66, 19.5f }, { 66, 34 } });		// a
-		path(1, { { 72, 19.5f }, { 78.5f, 32 } }); path(1, { { 85, 19.5f }, { 75, 39 } });	// y
-		for (int k = 0; k < 8; k++) {											// a spark
-			const float a = k * PI / 4, in = 2.6f, out = k & 1 ? 5.0f : 7.0f;
-			L.push_back({ 93 + in * std::cos(a), 11 + in * std::sin(a), 93 + out * std::cos(a), 11 + out * std::sin(a), 2 });
-		}
-		return L;
-	}
+	// Which tubes are within NEAR of each small square of the wall.
+	static constexpr float CELL = 2, NEAR_ = 6;
+	int cw = 0, ch = 0; std::vector<std::vector<uint8_t>> cells;
+
+	float u0 = 0, v0 = 0, du = 1, dv = 1;	// the lit part of the wall, in the wall's own u, v
+	float scale = 1;						// drawing units per unit of world
 
 	static const float* colour(int c)
 	{
-		static const float C[3][3] = { { 0.02f, 0.6f, 1.0f }, { 1.0f, 0.08f, 0.55f }, { 1.0f, 0.6f, 0.1f } };	// blue-green, pink, amber
+		static const float C[3][3] = { { 0.02f, 0.6f, 1.0f }, { 1.0f, 0.08f, 0.55f }, { 1.0f, 0.6f, 0.1f } };
 		return C[c];
 	}
 
-	void draw(int W)
+	void bend()
 	{
-		const int H = static_cast<int>(W * HIGH / WIDE);
-		const std::vector<Line> L = lines();
-		Mip M = { W, H, std::vector<Texel>(static_cast<size_t>(W) * H) };
+		const float PI = 3.14159265f;
+		tubes.clear();
+		auto line = [&](int c, float x0, float y0, float x1, float y1) { tubes.push_back({ { x0, y0, OUT }, { x1, y1, OUT }, c }); };
+		auto path = [&](int c, std::initializer_list<UV> p) { for (auto a = p.begin(), b = a + 1; b != p.end(); a++, b++) line(c, a->u, a->v, b->u, b->v); };
+		auto arc = [&](int c, float x, float y, float r, float from, float to, int N) {
+			for (int k = 0; k < N; k++) {
+				const float a = (from + (to - from) * k / N) * PI / 180, b = (from + (to - from) * (k + 1) / N) * PI / 180;
+				line(c, x + r * std::cos(a), y + r * std::sin(a), x + r * std::cos(b), y + r * std::sin(b));
+			}
+		};
+		auto post = [&](float x, float y) { tubes.push_back({ { x, y, 0 }, { x, y, OUT - THICK }, POST }); };
+		path(BLUE, { { 5, 7 }, { 27, 7 }, { 6, 44 }, { 96, 44 } });				// z, its foot shooting off as a ray of light
+		post(5, 7); post(50, 44); post(96, 44);
+		path(PINK, { { 35, 34 }, { 35, 10 }, { 42, 10 } });						// R
+		arc(PINK, 42, 16, 6, -90, 90, 12);
+		path(PINK, { { 42, 22 }, { 35, 22 } }); path(PINK, { { 41, 22 }, { 49, 34 } });
+		post(35, 34); post(49, 34);
+		arc(PINK, 59, 27, 7, 0, 360, 24); path(PINK, { { 66, 19.5f }, { 66, 34 } });		// a
+		post(66, 34); post(52, 27);
+		path(PINK, { { 72, 19.5f }, { 78.5f, 32 } }); path(PINK, { { 85, 19.5f }, { 75, 39 } });	// y
+		post(72, 19.5f); post(85, 19.5f); post(75, 39);
+		for (int k = 0; k < 8; k++) {											// a spark, on one post
+			const float a = k * PI / 4, in = 0.2f, out = k & 1 ? 5.0f : 7.0f;
+			line(AMBER, 93 + in * std::cos(a), 11 + in * std::sin(a), 93 + out * std::cos(a), 11 + out * std::sin(a));
+		}
+		post(93, 11);
+	}
+
+	static float flat_distance2(const Tube& t, float x, float y)
+	{
+		const float dx = t.b.x - t.a.x, dy = t.b.y - t.a.y, l2 = dx * dx + dy * dy;
+		const float s = l2 > 0 ? std::min(std::max(((x - t.a.x) * dx + (y - t.a.y) * dy) / l2, 0.0f), 1.0f) : 0;
+		const float ex = x - t.a.x - dx * s, ey = y - t.a.y - dy * s;
+		return ex * ex + ey * ey;
+	}
+
+	// Hang it on a wall, with the middle at u, v and the lit part `width` units of world across.
+	void hang(const ZRay_Object& wall, float u, float v, float width)
+	{
+		bend();
+		du = width / wall.dA_len; dv = width * HIGH / WIDE / wall.dB_len;
+		u0 = u - du / 2; v0 = v - dv / 2;
+		scale = WIDE / width;
+
+		W = 512; H = static_cast<int>(W * HIGH / WIDE);
+		halo.assign(static_cast<size_t>(W) * H, Halo());
 		for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) {
 			const float x = LEFT + (i + 0.5f) * WIDE / W, y = TOP + (j + 0.5f) * HIGH / H;
 			float near2[3] = { 1e9f, 1e9f, 1e9f };		// squared distance to the nearest tube of each colour
-			for (const Line& l : L) {
-				const float dx = l.x1 - l.x0, dy = l.y1 - l.y0, t = std::min(std::max(((x - l.x0) * dx + (y - l.y0) * dy) / (dx * dx + dy * dy), 0.0f), 1.0f);
-				const float ex = x - l.x0 - dx * t, ey = y - l.y0 - dy * t;
-				near2[l.colour] = std::min(near2[l.colour], ex * ex + ey * ey);
-			}
-			// The halo has to reach nothing by the edge of the rectangle, or the edge would show.
+			for (const Tube& t : tubes) if (t.colour != POST) near2[t.colour] = std::min(near2[t.colour], flat_distance2(t, x, y));
+			// It has to reach nothing by the edge of the rectangle, or the edge would show.
 			const float edge = std::min(std::min(i + 0.5f, W - i - 0.5f) * WIDE / W, std::min(j + 0.5f, H - j - 0.5f) * HIGH / H) / 11;
 			const float fade = edge >= 1 ? 1 : edge * edge * (3 - 2 * edge);
-			Texel& T = M.t[static_cast<size_t>(j) * W + i];
-			for (int c = 0; c < 3; c++) {
-				const float d2 = near2[c], glass = std::exp(-d2 / 0.75f), core = std::exp(-d2 / 0.16f), halo = 0.45f * fade / (1 + d2 / 7);
-				for (int k = 0; k < 3; k++) { T.tube[k] += colour(c)[k] * glass * 1.2f + core * 0.55f; T.halo[k] += colour(c)[k] * halo; }
-			}
+			for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) halo[static_cast<size_t>(j) * W + i].c[k] += colour(c)[k] * 0.6f * fade / (1 + near2[c] / 9);
 		}
-		mips.clear(); mips.push_back(std::move(M));
-		while (mips.back().W > 8 && mips.back().H > 8) {
-			const Mip& A = mips.back();
-			Mip B = { A.W / 2, A.H / 2, {} }; B.t.resize(static_cast<size_t>(B.W) * B.H);
-			for (int j = 0; j < B.H; j++) for (int i = 0; i < B.W; i++) {
-				Texel& T = B.t[static_cast<size_t>(j) * B.W + i];
-				for (int q = 0; q < 4; q++) {
-					const Texel& S = A.t[static_cast<size_t>(j * 2 + (q >> 1)) * A.W + i * 2 + (q & 1)];
-					for (int k = 0; k < 3; k++) { T.tube[k] += S.tube[k] * 0.25f; T.halo[k] += S.halo[k] * 0.25f; }
-				}
-			}
-			mips.push_back(std::move(B));
-		}
+
+		cw = static_cast<int>(WIDE / CELL); ch = static_cast<int>(HIGH / CELL);
+		cells.assign(static_cast<size_t>(cw) * ch, {});
+		const float most = NEAR_ + CELL * 0.7072f;
+		for (int j = 0; j < ch; j++) for (int i = 0; i < cw; i++)
+			for (size_t k = 0; k < tubes.size(); k++)
+				if (flat_distance2(tubes[k], LEFT + (i + 0.5f) * CELL, TOP + (j + 0.5f) * CELL) < most * most) cells[static_cast<size_t>(j) * cw + i].push_back(static_cast<uint8_t>(k));
 	}
 
-	// Hang it on a wall, with the middle at u, v and `width` units of world across.
-	void hang(const ZRay_Object& wall, float u, float v, float width)
-	{
-		du = width / wall.dA_len; dv = width * HIGH / WIDE / wall.dB_len;
-		u0 = u - du / 2; v0 = v - dv / 2;
-		texels_per_unit = mips[0].W / width;
-	}
-
-	// The sign at u, v on its wall. `size` is how much of the world one screen pixel covers there. False = outside it.
-	bool at(float u, float v, float size, Texel& out) const
+	// The halo at u, v on the wall. False = outside it.
+	bool light_at(float u, float v, float* out) const
 	{
 		const float x = (u - u0) / du, y = (v - v0) / dv;
 		if (x <= 0 || x >= 1 || y <= 0 || y >= 1) return false;
-		const float texels = size * texels_per_unit, level = std::min(texels > 1 ? std::log2(texels) : 0.0f, static_cast<float>(mips.size() - 1));
-		const int l = static_cast<int>(level); const float f = level - l;
-		out = Texel();
-		auto add = [&](int k, float share) {
-			const Mip& M = mips[k];
-			const float px = std::max(x * M.W - 0.5f, 0.0f), py = std::max(y * M.H - 0.5f, 0.0f);
-			const int i = std::min(static_cast<int>(px), M.W - 2), j = std::min(static_cast<int>(py), M.H - 2);
-			const float a = std::min(px - i, 1.0f), b = std::min(py - j, 1.0f);
-			for (int q = 0; q < 4; q++) {
-				const float w = share * (q & 1 ? a : 1 - a) * (q & 2 ? b : 1 - b);
-				const Texel& S = M.t[static_cast<size_t>(j + (q >> 1)) * M.W + i + (q & 1)];
-				for (int c = 0; c < 3; c++) { out.tube[c] += S.tube[c] * w; out.halo[c] += S.halo[c] * w; }
-			}
-		};
-		add(l, 1 - f);
-		if (f > 0) add(l + 1, f);
+		const float px = std::max(x * W - 0.5f, 0.0f), py = std::max(y * H - 0.5f, 0.0f);
+		const int i = std::min(static_cast<int>(px), W - 2), j = std::min(static_cast<int>(py), H - 2);
+		const float a = std::min(px - i, 1.0f), b = std::min(py - j, 1.0f);
+		for (int c = 0; c < 3; c++) {
+			const Halo* S = &halo[static_cast<size_t>(j) * W + i];
+			out[c] = (S[0].c[c] * (1 - a) + S[1].c[c] * a) * (1 - b) + (S[W].c[c] * (1 - a) + S[W + 1].c[c] * a) * b;
+		}
 		return true;
+	}
+
+	// Did the ray that reached the wall at u, v pass through a tube on its way? `back` is the way it came from (unit length:
+	// x along the wall's u, y along its v, z out of the wall). `size` is how much of the world one screen pixel covers.
+	struct Hit { float cover = 0; Vec3 n; float facing = 0; int colour = POST; };	// cover: share of the pixel. facing: 1 in the middle of the tube, 0 at its rim
+	bool tube_at(float u, float v, const Vec3& back, float size, Hit& hit) const
+	{
+		if (back.z < 1e-3f) return false;
+		const Vec3 P = { LEFT + (u - u0) / du * WIDE, TOP + (v - v0) / dv * HIGH, 0 };
+		// Seen from straight in front, the last stretch of the ray is a short line on the wall. Most are nowhere near a tube.
+		const float far_ = (OUT + THICK) / back.z, mx = P.x + back.x * far_ * 0.5f, my = P.y + back.y * far_ * 0.5f;
+		const float half = 0.5f * far_ * std::sqrt(back.x * back.x + back.y * back.y), pixel = std::max(size * scale, 1e-3f), room = half + THICK + pixel;
+		if (mx < -2 - room || mx > 102 + room || my < 2 - room || my > 47 + room) return false;
+		float nearest = -1e9f;
+		// Seen from in front the ray is a straight line, and most tubes lie wholly to one side of it: a quick test.
+		const float flat = std::sqrt(back.x * back.x + back.y * back.y), sx = flat > 1e-6f ? -back.y / flat : 1, sy = flat > 1e-6f ? back.x / flat : 0;
+		const float middle = P.x * sx + P.y * sy, beside = THICK + pixel * 0.5f;
+		auto test = [&](const Tube& t) {
+			const float ta = t.a.x * sx + t.a.y * sy - middle, tb = t.b.x * sx + t.b.y * sy - middle;
+			if ((ta > beside && tb > beside) || (ta < -beside && tb < -beside)) return;
+			// Look along the ray, so it's a point: how far is that from the tube's middle line?
+			const Vec3 along = t.b - t.a, w = t.a - P;
+			const Vec3 A = along - back * along.dot(back), B = w - back * w.dot(back);
+			const float l2 = A.dot(A), s = l2 > 1e-9f ? std::min(std::max(-B.dot(A) / l2, 0.0f), 1.0f) : 1;
+			const Vec3 e = B + A * s;
+			const float d2 = e.dot(e), rim = THICK + pixel * 0.5f;
+			if (d2 >= rim * rim) return;
+			const float d = std::sqrt(d2), cover = std::min((rim - d) / pixel, 1.0f) * std::min(2 * THICK / pixel, 1.0f);
+			const float facing = std::sqrt(std::max(1 - d2 / (THICK * THICK), 0.0f));
+			// How near to you the ray meets the glass: bigger is nearer. A tube seen end on is met earlier than its thickness.
+			const float slope = s > 0 && s < 1 ? std::max(std::sqrt(l2 / along.dot(along)), 0.2f) : 1;
+			const float depth = std::min((t.a + along * s).dot(back) + THICK * facing / slope, std::max(t.a.dot(back), t.b.dot(back)) + THICK * facing);
+			if (cover < hit.cover - 0.01f || (cover < hit.cover + 0.01f && depth <= nearest)) return;
+			nearest = depth;
+			hit.cover = cover; hit.colour = t.colour;
+			hit.facing = facing;
+			hit.n = back * hit.facing - e * (1 / THICK);
+		};
+		if (room <= NEAR_) {
+			const int i = static_cast<int>(std::floor((mx - LEFT) / CELL)), j = static_cast<int>(std::floor((my - TOP) / CELL));
+			if (i < 0 || j < 0 || i >= cw || j >= ch) return false;
+			for (uint8_t k : cells[static_cast<size_t>(j) * cw + i]) test(tubes[k]);
+		}
+		else for (const Tube& t : tubes) test(t);		// seen from the side, or from far away
+		return hit.cover > 0;
 	}
 };

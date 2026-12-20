@@ -1902,6 +1902,37 @@ struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
 // the ray came straight from the eye, or null.
+// The neon sign on a wall: its light on the stone, and then the tubes in front (see neon.h). `own` is the stone's colour
+// here and `light` the light that falls on it; `was` is what the pixel held before the wall was added.
+static void draw_sign(const NeonSign& S, const ZRay_Object& wall, const Vec3& r, float u, float v, float dist, bool shining, const Colour<float>& own, const Colour<float>& light,
+	const Colour<float>& was, const Colour<float>& was_glow, Colour<float>& pixel, Colour<float>& glow)
+{
+	float halo[3];
+	if (shining && S.light_at(u, v, halo)) { glow.r += halo[0] * own.r; glow.g += halo[1] * own.g; glow.b += halo[2] * own.b; }
+
+	const Vec3 back = { -r.dot(wall.dAu), -r.dot(wall.dBu), r.dot(wall.nu) };	// the way the ray came, as the wall sees it
+	NeonSign::Hit h;
+	if (!S.tube_at(u, v, back, dist / std::fabs(static_cast<float>(gro_eye)), h)) return;
+	const float wall_share = 1 - h.cover;		// the tube hides the rest of the wall
+	pixel.r = was.r + (pixel.r - was.r) * wall_share; pixel.g = was.g + (pixel.g - was.g) * wall_share; pixel.b = was.b + (pixel.b - was.b) * wall_share;
+	glow.r = was_glow.r + (glow.r - was_glow.r) * wall_share; glow.g = was_glow.g + (glow.g - was_glow.g) * wall_share; glow.b = was_glow.b + (glow.b - was_glow.b) * wall_share;
+
+	const bool glass = h.colour != NeonSign::POST;
+	const float up = std::max(h.n.dot({ -0.3f, -0.6f, 0.74f }), 0.0f);
+	// The shape shows by daylight: milky glass, or a black post, with a small highlight.
+	const float body = (glass ? 0.7f : 0.06f) * (0.35f + 0.65f * up) * h.cover, shine = 0.35f * ipow(up, 40) * h.cover;
+	if (!(glass && shining)) {
+		pixel.r += light.r * body; pixel.g += light.g * body; pixel.b += light.b * body;
+		glow.r += light.r * shine; glow.g += light.g * shine; glow.b += light.b * shine;
+		return;
+	}
+	// Lit: nearly white along the middle, where you look through the most gas, and its own deep colour at the rim. Divided by
+	// the exposure, so it looks the same in a dark corridor, where everything else is turned up.
+	const float* c = NeonSign::colour(h.colour);
+	const float f2 = h.facing * h.facing, k = h.cover / std::max(gatm_exposure.load(std::memory_order_relaxed), 0.1f), rim = 0.5f + 0.5f * h.facing, white = 0.9f * f2 * f2;
+	glow.r += k * (c[0] * rim + white); glow.g += k * (c[1] * rim + white); glow.b += k * (c[2] * rim + white);
+}
+
 // How much of a glowing panel's light goes towards a point d away from it: most straight ahead, none behind, and fading
 // to exactly nothing at its reach, so everything further off can be skipped.
 static inline float panel_light(const Light& L, const Vec3& d, float len)
@@ -1913,6 +1944,7 @@ static inline float panel_light(const Light& L, const Vec3& d, float len)
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
+	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;
 	const bool shiny = g_option_specular && mat.specular > 0, glass = mat.glass > 0 && MyFace->pType == 2;
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
@@ -2093,16 +2125,9 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.b += focused.b * MyFace->colour.b;
 	}
 	// Light of its own goes in with the shine, so a bright sign doesn't make auto-exposure darken the room.
-	if (g_option_glow && g_option_lighting) {
-		if (mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
-		if (MyFace->sign >= 0) {
-			NeonSign::Texel t;
-			const float slant = std::max(std::fabs(r.dot(MyFace->nu)), 0.02f);
-			if (g_signs[MyFace->sign].at(bestU, bestV, dist / std::fabs(static_cast<float>(gro_eye)) / std::sqrt(slant), t)) {
-				glow.r += t.tube[0] + t.halo[0] * own.r; glow.g += t.tube[1] + t.halo[1] * own.g; glow.b += t.tube[2] + t.halo[2] * own.b;
-			}
-		}
-	}
+	const bool shining = g_option_glow && g_option_lighting;
+	if (shining && mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
+	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, tpixel, was, was_glow, pixel, glow);
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
 
@@ -3366,7 +3391,7 @@ static void load_glow(json::JSON& world)
 	if (at >= g_objects.size() || g_objects[at].pType != 1) { SDL_Log("world.json: the neon sign's wall isn't a flat object"); return; }
 	ZRay_Object& wall = g_objects[at];
 	const float u = num(j["at"][0]), v = num(j["at"][1]), width = num(j["width"]), cast = num(j["cast"]), reach = std::max(num(j["reach"]), 1.0f);
-	NeonSign S; S.draw(1024); S.hang(wall, u, v, width);
+	NeonSign S; S.hang(wall, u, v, width);
 	// One lamp for the blue-green part and one for the pink, so the two colours mix on the floor.
 	if (cast > 0) for (int c = 0; c < 2; c++) {
 		const float* k = NeonSign::colour(c), x = c ? 60.0f : 18.0f, y = c ? 24.0f : 30.0f;		// in the drawing's units

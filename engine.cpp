@@ -1814,33 +1814,80 @@ template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int
 	// Fog is smooth nearly everywhere, so work it out at every 8th pixel and then halve the gaps. A pixel in a gap gets
 	// the blend of the four round it if they all see the same thing and nearly agree; otherwise it's worked out too.
 	// The last gap, one pixel wide, is filled in without asking whether they agree.
+	// Most blocks of 8 by 8 see one thing all over and agree at their corners. Those are blended in one go, which gives
+	// the same as halving the gaps would, only quicker.
 	const int FIRST = 8;
 	auto on = [](int x, int size, int step) { return x % step == 0 || x == size - 1; };
 	for (int y = 0; y < H; y++) if (on(y, H, FIRST)) for (int x = 0; x < W; x++) if (on(x, W, FIRST)) exact(x, y);
-	for (int step = FIRST; step > 1; step /= 2) {
-		for (int y = 0; y < H; y++) {
-			if (!on(y, H, step / 2)) continue;
-			const bool yn = on(y, H, step);
-			const int y0 = yn ? y : y - y % step, y1 = yn ? y : std::min(y0 + step, H - 1);
-			for (int x = 0; x < W; x++) {
-				const bool xn = on(x, W, step);
-				if ((xn && yn) || !on(x, W, step / 2)) continue;
-				const int x0 = xn ? x : x - x % step, x1 = xn ? x : std::min(x0 + step, W - 1);
-				FogPixel& p = px[y * W + x];
-				if (p.hit == &NOTHING) continue;
-				const FogPixel& a = px[y0 * W + x0], & b = px[y0 * W + x1], & c = px[y1 * W + x0], & d = px[y1 * W + x1];
-				if (a.hit != p.hit || b.hit != p.hit || c.hit != p.hit || d.hit != p.hit) { exact(x, y); continue; }
-				if (step > 2) {
-					auto spread = [&](float q, float r, float s, float t) { const float hi = std::max(std::max(q, r), std::max(s, t)); return hi - std::min(std::min(q, r), std::min(s, t)) > FOG_AGREE * hi; };
-					if (spread(a.caught.r, b.caught.r, c.caught.r, d.caught.r) || spread(a.caught.b, b.caught.b, c.caught.b, d.caught.b) || spread(a.caught.a, b.caught.a, c.caught.a, d.caught.a)) { exact(x, y); continue; }
+	auto spread = [](float q, float r, float s, float t) { const float hi = std::max(std::max(q, r), std::max(s, t)); return hi - std::min(std::min(q, r), std::min(s, t)) > FOG_AGREE * hi; };
+	auto differ = [&](const FogPixel& a, const FogPixel& b, const FogPixel& c, const FogPixel& d) {
+		return spread(a.caught.r, b.caught.r, c.caught.r, d.caught.r) || spread(a.caught.b, b.caught.b, c.caught.b, d.caught.b) || spread(a.caught.a, b.caught.a, c.caught.a, d.caught.a);
+	};
+	for (int Y0 = 0; Y0 < H - 1; Y0 += FIRST) for (int X0 = 0; X0 < W - 1; X0 += FIRST) {
+		const int X1 = std::min(X0 + FIRST, W - 1), Y1 = std::min(Y0 + FIRST, H - 1);
+		const FogPixel& A = px[Y0 * W + X0], & B = px[Y0 * W + X1], & C = px[Y1 * W + X0], & D = px[Y1 * W + X1];
+		bool one = !differ(A, B, C, D);
+		for (int y = Y0; y <= Y1 && one; y++) for (int x = X0; x <= X1; x++) if (px[y * W + x].hit != A.hit) { one = false; break; }
+		if (one) {
+			if (A.hit == &NOTHING) continue;
+			const float du = 1.0f / (X1 - X0), dv = 1.0f / (Y1 - Y0);
+			for (int y = Y0; y <= Y1; y++) {
+				const float v = (y - Y0) * dv;
+				const Colour<float> left = { A.caught.a + (C.caught.a - A.caught.a) * v, A.caught.b + (C.caught.b - A.caught.b) * v, A.caught.g + (C.caught.g - A.caught.g) * v, A.caught.r + (C.caught.r - A.caught.r) * v };
+				const Colour<float> right = { B.caught.a + (D.caught.a - B.caught.a) * v, B.caught.b + (D.caught.b - B.caught.b) * v, B.caught.g + (D.caught.g - B.caught.g) * v, B.caught.r + (D.caught.r - B.caught.r) * v };
+				const bool yn = y == Y0 || y == Y1;
+				for (int x = X0; x <= X1; x++) {
+					if (yn && (x == X0 || x == X1)) continue;
+					const float u = (x - X0) * du;
+					px[y * W + x].caught = { left.a + (right.a - left.a) * u, left.b + (right.b - left.b) * u, left.g + (right.g - left.g) * u, left.r + (right.r - left.r) * u };
 				}
-				const float u = x1 > x0 ? static_cast<float>(x - x0) / (x1 - x0) : 0, v = y1 > y0 ? static_cast<float>(y - y0) / (y1 - y0) : 0;
-				auto mix = [&](float q, float r, float s, float t) { const float up = q + (r - q) * u, down = s + (t - s) * u; return up + (down - up) * v; };
-				p.caught = { mix(a.caught.a, b.caught.a, c.caught.a, d.caught.a), mix(a.caught.b, b.caught.b, c.caught.b, d.caught.b), mix(a.caught.g, b.caught.g, c.caught.g, d.caught.g), mix(a.caught.r, b.caught.r, c.caught.r, d.caught.r) };
+			}
+			continue;
+		}
+		for (int step = FIRST; step > 1; step /= 2) {
+			for (int y = Y0; y <= Y1; y++) {
+				if (!on(y, H, step / 2)) continue;
+				const bool yn = on(y, H, step);
+				const int y0 = yn ? y : y - y % step, y1 = yn ? y : std::min(y0 + step, H - 1);
+				for (int x = X0; x <= X1; x++) {
+					const bool xn = on(x, W, step);
+					if ((xn && yn) || !on(x, W, step / 2)) continue;
+					const int x0 = xn ? x : x - x % step, x1 = xn ? x : std::min(x0 + step, W - 1);
+					FogPixel& p = px[y * W + x];
+					if (p.hit == &NOTHING) continue;
+					const FogPixel& a = px[y0 * W + x0], & b = px[y0 * W + x1], & c = px[y1 * W + x0], & d = px[y1 * W + x1];
+					if (a.hit != p.hit || b.hit != p.hit || c.hit != p.hit || d.hit != p.hit) { exact(x, y); continue; }
+					if (step > 2 && differ(a, b, c, d)) { exact(x, y); continue; }
+					const float u = x1 > x0 ? static_cast<float>(x - x0) / (x1 - x0) : 0, v = y1 > y0 ? static_cast<float>(y - y0) / (y1 - y0) : 0;
+					auto mix = [&](float q, float r, float s, float t) { const float up = q + (r - q) * u, down = s + (t - s) * u; return up + (down - up) * v; };
+					p.caught = { mix(a.caught.a, b.caught.a, c.caught.a, d.caught.a), mix(a.caught.b, b.caught.b, c.caught.b, d.caught.b), mix(a.caught.g, b.caught.g, c.caught.g, d.caught.g), mix(a.caught.r, b.caught.r, c.caught.r, d.caught.r) };
+				}
 			}
 		}
 	}
 }
+// put_fog() for a whole tile. Most pixels see only mist, none of the haze outside, and those have a short way of their own.
+template<class Way> static void apply_fog(std::vector<FogPixel>& px, const Way& way_of)
+{
+	static thread_local std::vector<FogWay> ways;
+	ways.resize(px.size());
+	for (size_t i = 0; i < px.size(); i++) ways[i] = way_of(px[i]);
+	const float sigma = g_fog_sigma, lit = g_fog_light * g_fog_sigma, all = g_option_ambient ? 0.25f : 0;
+	const Colour<float> F = g_fog_colour, A = { 0, g_ambient_above.b + g_ambient_below.b, g_ambient_above.g + g_ambient_below.g, g_ambient_above.r + g_ambient_below.r };
+	for (size_t i = 0; i < px.size(); i++) {
+		FogPixel& p = px[i]; const FogWay& w = ways[i];
+		if (p.hit == &NOTHING) continue;
+		if (w.out.b > w.out.a || (g_sky_on && w.in.b >= 1e6f)) { put_fog(p.caught, p.r, w, p.pixel, p.glow); continue; }
+		const float T = std::min(w.in.b, FOG_FAR) - w.in.a;
+		if (T <= 0) continue;
+		const float clear = std::exp(-sigma * T), in = lit * (1 - clear) / (sigma * T), amb = all * (1 - clear);
+		p.pixel.r *= clear; p.pixel.g *= clear; p.pixel.b *= clear;
+		p.glow.r = p.glow.r * clear + F.r * (p.caught.r * in + amb * A.r);
+		p.glow.g = p.glow.g * clear + F.g * (p.caught.g * in + amb * A.g);
+		p.glow.b = p.glow.b * clear + F.b * (p.caught.b * in + amb * A.b);
+	}
+}
+
 static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 {
 	float far_ = 0;
@@ -1854,7 +1901,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	return;
 #endif
 	fill_fog(px, W, H, exact);
-	for (auto& p : px) put_fog(p.caught, p.r, fog_way(o, p.r, p.T, g_eye_in, p.hit), p.pixel, p.glow);
+	apply_fog(px, [&](const FogPixel& p) { return fog_way(o, p.r, p.T, g_eye_in, p.hit); });
 }
 // The same for what's seen in a mirror (see mirror_layer). `at` says where on the mirror each pixel is.
 static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, int W, const PlaneView* view)
@@ -1865,7 +1912,7 @@ static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, 
 		const int k = y * W + x; FogPixel& p = px[k];
 		if (p.hit != &NOTHING) p.caught = fog_light(near_here, at[k].p, p.r, p.T, false, way(k));
 	});
-	for (int k = 0; k < static_cast<int>(px.size()); k++) if (px[k].hit != &NOTHING) put_fog(px[k].caught, px[k].r, way(k), px[k].pixel, px[k].glow);
+	apply_fog(px, [&](const FogPixel& p) { const int k = static_cast<int>(&p - px.data()); return p.hit == &NOTHING ? FogWay{} : way(k); });
 }
 
 static const ReflNode& reflection_node(ReflGrid& G, int i, int j, const ZRay_Object* M, const PlaneView& V, int depth, float weight)

@@ -588,6 +588,32 @@ floor's faint reflection, when seen in a ball, now being at half detail as well:
 **Looked at and left alone:** the part of a frame that only one core works on is about half a millisecond (0.15 setting
 up, 0.35 copying to the screen), so there's nothing to win there.
 
+### 14. Cheaper fog blending (21 Dec 2026)
+
+**The problem.** Fog is worked out exactly for only about 1 pixel in 27 and blended in between, yet turning it off saved
+about 5 ms. Cycle counters round each step showed the fog maths was the smaller part. Most of the time went on blending,
+and on putting the fog onto each pixel. Per frame, one thread, start view:
+
+| Step | Before | After |
+|---|---|---|
+| Blending, including the exact pixels | 25.3 ms | 12.6 ms |
+| Putting the fog on each pixel | 26.9 ms | 20.6 ms |
+
+**The change.**
+
+* Blending: most 8 by 8 blocks show one thing all over, and their corners agree. Those are now blended in one go, which
+  gives the same as halving the gaps three times. Only the other blocks go through the gap halving.
+* Putting it on: first work out which part of each ray is in the mist, then a short path for the pixels that see only
+  mist, which is nearly all of them indoors. Splitting the loop in two was most of the gain here.
+
+**Tried and dropped:** a quicker `exp()` (no gain), and flushing tiny numbers to zero (no gain).
+
+**The picture** is the same: no pixel in the nine views is off by more than 1 of 255.
+
+**Result:** about 19 ms less per frame on one thread, 7% of the start view. That should be about 1 ms with all 24
+threads, but the PC was busy with other programs during the comparison, and both versions wandered by 1 to 2 ms between
+runs, so it couldn't be confirmed there.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):

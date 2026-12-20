@@ -1907,7 +1907,8 @@ static bool blend_reflection(const PixelPos& P, const ZRay_Object* M, const Plan
 float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share of a pixel is not traced
 
 // The light falling on a point: what shade() works out first.
-struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr; };
+// kept: what the neon tubes keep off the wall with their shadows. They're lit by it themselves.
+struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }, kept = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr; };
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
@@ -2167,9 +2168,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;
 	const bool shiny = g_option_specular && mat.specular > 0, glass = mat.glass > 0 && MyFace->pType == 2;
+	Colour<float> kept = { 0,0,0,0 };		// see Lit
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
-	if (lit) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; }	// worked out already, 8 pixels at a time
+	if (lit) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; kept = lit->kept; }	// worked out already, 8 pixels at a time
 	else if (g_option_lighting && MyFace->casts_shadows)
 	{
 		Vec3 sphere_n;
@@ -2227,6 +2229,11 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 						vis = 1;
 					}
 					F *= vis;
+					if (MyFace->sign >= 0 && F > 0) {
+						const float q = F * g_signs[MyFace->sign].shade_at(MyLS - g_lights.data(), bestU, bestV);
+						kept.r += MyLS->colour.r * q; kept.g += MyLS->colour.g * q; kept.b += MyLS->colour.b * q;
+						F -= q;
+					}
 				}
 				if (F > 0)
 				{
@@ -2354,7 +2361,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	// Light of its own goes in with the shine, so a bright sign doesn't make auto-exposure darken the room.
 	const bool shining = g_option_glow && g_option_lighting;
 	if (shining && mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
-	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, tpixel, was, was_glow, pixel, glow);
+	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, { 0, tpixel.b + kept.b, tpixel.g + kept.g, tpixel.r + kept.r }, was, was_glow, pixel, glow);
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
 
@@ -2483,6 +2490,11 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 					vis = 1;
 				}
 				f.v[k] *= vis;
+			}
+			if (face->sign >= 0) for (int k = 0; k < n; k++) if (f.v[k] > 0) {
+				const float q = f.v[k] * g_signs[face->sign].shade_at(Lidx, h[k]->u, h[k]->v);
+				out[k].kept.r += L->colour.r * q; out[k].kept.g += L->colour.g * q; out[k].kept.b += L->colour.b * q;
+				f.v[k] -= q;
 			}
 		}
 		F = vld(f.v);
@@ -3858,6 +3870,18 @@ void load_world(void)
 		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());
 	}
 	bake_bounce();
+
+	// The neon tubes' shadows on the wall behind, one lamp per thread.
+	for (auto& wall : g_objects) if (wall.sign >= 0) {
+		NeonSign& S = g_signs[wall.sign];
+		S.shade.assign(g_lights.size(), {});
+		std::vector<std::thread> pool;
+		for (size_t l = 0; l < g_lights.size(); l++) if (const Light& L = g_lights[l]; L.Type != 3 && L.reach == 0) pool.emplace_back([&S, &wall, &L, l]() {
+			const Vec3 d = L.s - wall.s;
+			S.cast_shadow(l, { d.dot(wall.dAu), d.dot(wall.dBu), -d.dot(wall.nu) }, L.size, wall.dA_len, wall.dB_len);
+		});
+		for (auto& th : pool) th.join();
+	}
 
 	// Bumpy materials whose texture came without a normal map get one worked out from the colours.
 	for (auto& o : g_objects)

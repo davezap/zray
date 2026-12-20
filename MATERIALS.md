@@ -245,10 +245,27 @@ close enough to ask about. The wall's reflections in the polished floor and in m
 
 The edges are smooth without anti-aliasing, because that distance also says how much of the pixel the tube covers.
 
-**What it's not:** the tubes cast no shadows on the wall. A ray that passes a tube but then hits something other than
+**What it's not:** the tubes cast no shadows on the wall (entry 11 fixed that). A ray that passes a tube but then hits something other than
 that wall misses it, which takes a view almost flat along the stone.
 
 > **Lesson:** small detail close to a surface can belong to the surface. You pay for it only where it is.
+
+### 11. Shadows of the neon tubes (20 Dec 2026)
+
+**Before:** the tubes stood off the wall but left no shadow on it, so they seemed to float.
+
+**After:** every room lamp that reaches the sign throws the tubes' shadow on the stone. It shows best close up and from the side.
+
+**How:** standing on the wall and looking towards a lamp is the same question as looking from the eye towards the wall: is there a tube in
+between? So `cast_shadow()` asks `tube_at()`, the code that draws the tubes. Neither the lamps nor the tubes move, so each lamp's shadow is
+worked out once at the start and kept as a small picture. That takes 38 ms. While lighting the wall, each lamp's light is dimmed by
+its own picture, so switching a lamp switches its shadow. The glass lets a fifth of the light through, the posts none.
+
+The tubes are lit by the light at the wall behind them, so what the shadow takes away is remembered and given back to the tube in front.
+
+**What it's not:** the tubes' own glow isn't blocked by the posts, and their shadow falls only on the wall they hang on.
+
+> **Lesson:** "can the eye see it?" and "can the lamp see it?" are the same question, so one piece of code can answer both.
 
 ## Not done
 

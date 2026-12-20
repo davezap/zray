@@ -29,6 +29,9 @@ struct NeonSign
 	static constexpr float CELL = 2, NEAR_ = 6;
 	int cw = 0, ch = 0; std::vector<std::vector<uint8_t>> cells;
 
+	// The shadow each lamp throws on the wall: 255 = dark. Worked out once, as neither the lamps nor the tubes move.
+	int sw = 0, sh = 0; std::vector<std::vector<uint8_t>> shade;	// [lamp], empty for the ones that don't need it
+
 	float u0 = 0, v0 = 0, du = 1, dv = 1;	// the lit part of the wall, in the wall's own u, v
 	float scale = 1;						// drawing units per unit of world
 
@@ -162,5 +165,34 @@ struct NeonSign
 		}
 		else for (const Tube& t : tubes) test(t);		// seen from the side, or from far away
 		return hit.cover > 0;
+	}
+
+	// The shadow of a lamp at L (in world units, as the wall sees it: along u, along v, and out), `lamp` across from its middle.
+	// Looking from the wall towards the lamp is the same as looking from the eye towards the wall: is there a tube in between?
+	void cast_shadow(size_t which, const Vec3& L, float lamp, float wallA, float wallB)
+	{
+		if (L.z <= OUT / scale) return;		// behind the sign
+		sw = 1024; sh = static_cast<int>(sw * HIGH / WIDE);
+		if (shade.size() <= which) shade.resize(which + 1);
+		std::vector<uint8_t>& S = shade[which];
+		S.assign(static_cast<size_t>(sw) * sh, 0);
+		for (int j = 0; j < sh; j++) for (int i = 0; i < sw; i++) {
+			const float u = u0 + (i + 0.5f) / sw * du, v = v0 + (j + 0.5f) / sh * dv;
+			const Vec3 d = { L.x - u * wallA, L.y - v * wallB, L.z };
+			const float len = d.length(), gap = OUT / scale * len / L.z;		// from the wall to the tube, along the ray
+			const float soft = std::max(2 * lamp * gap / len, 2 / (scale * sw / WIDE));	// the lamp's width, seen past the tube
+			Hit h;
+			if (tube_at(u, v, d * (1 / len), soft, h)) S[static_cast<size_t>(j) * sw + i] = static_cast<uint8_t>(255 * h.cover * (h.colour == POST ? 1.0f : 0.8f));	// milky glass lets a little through
+		}
+	}
+
+	inline float shade_at(size_t which, float u, float v) const
+	{
+		if (which >= shade.size() || shade[which].empty()) return 0;
+		const float x = (u - u0) / du * sw - 0.5f, y = (v - v0) / dv * sh - 0.5f;
+		if (!(x >= 0 && y >= 0 && x < sw - 1 && y < sh - 1)) return 0;
+		const int i = static_cast<int>(x), j = static_cast<int>(y); const float a = x - i, b = y - j;
+		const uint8_t* s = &shade[which][static_cast<size_t>(j) * sw + i];
+		return ((s[0] * (1 - a) + s[1] * a) * (1 - b) + (s[sw] * (1 - a) + s[sw + 1] * a) * b) * (1.0f / 255);
 	}
 };

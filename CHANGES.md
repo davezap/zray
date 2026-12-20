@@ -123,7 +123,7 @@ it can forget the hill and the sun.
 | **Bumps** | The wall stays flat, but the lighting tilts with a second texture. With no such texture, it's guessed from the colours | B |
 | **Reflections** | See above. Faint ones are traced at every second pixel and blended | V, F |
 | **Glow** | A surface that shines by itself, with a short-range lamp in front so it lights what's near it | F2 |
-| **Neon sign** | Round glass tubes on posts, worked out by the wall behind them. At the end of the first corridor | F2 |
+| **Neon sign** | Round glass tubes on posts, worked out by the wall behind them, with shadows. At the end of the first corridor | F2 |
 | **Bounced light** | Worked out once at the start, for each lamp, on a coarse grid over every wall indoors | F3 |
 | **Soft shadows** | Not many rays. A formula for how much of the lamp's disc is hidden | D |
 | **Ambient light and corner shading** | A faint light from all round, less in corners. Fixed surfaces are worked out at the start, moving things live | E, J |

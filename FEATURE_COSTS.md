@@ -89,6 +89,15 @@ running about 10% slower than for the table above, so only compare within this o
 
 It also adds about 0.08 seconds to start-up.
 
+**Shadows of the neon tubes**, against the version just before (same PC, average of two runs taken in turn, ms per frame):
+
+| | Start | Corridor | Sign, head on | Junction | Close up | Along the wall |
+|---|---|---|---|---|---|---|
+| Before | 24.6 | 16.8 | 18.2 | 18.3 | 18.2 | 20.5 |
+| With shadows | 24.8 | 17.1 | 18.7 | 18.7 | 19.0 | 20.9 |
+
+They add 38 ms to start-up.
+
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

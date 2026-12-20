@@ -131,7 +131,7 @@ z_size_t g_lights_cnt;				// Number of lights
 z_size_t g_lights_active_cnt;
 
 z_size_t g_textures_cnt = 0;
-Texture g_textures[10];
+std::shared_ptr<Texture> g_textures[10];		// shared with g_texture_cache, so a picture is in memory once
 
 Vec3 g_camera_angle = { 0, 0, 0 };				// View Point Angle
 Vec3 g_camera_position;				// View Point Pos
@@ -222,8 +222,8 @@ void deinit_world()
 	threads_clear();
 
 	for (z_size_t i = 0; i < g_textures_cnt; i++) {
-		if (g_textures[i].pixels_normal) SDL_free(g_textures[i].pixels_normal);
-		g_textures[i].pixels_normal = NULL;
+		if (g_textures[i] && g_textures[i]->pixels_normal) SDL_free(g_textures[i]->pixels_normal);
+		if (g_textures[i]) g_textures[i]->pixels_normal = NULL;
 		
 	}
 }
@@ -2052,9 +2052,9 @@ static void bake_bounce()
 		if (o.pType != 1 || !o.casts_shadows || is_dynamic_object(&o) || (g_ground.on && !o.indoors) || o.dA_len > BIG_PLANE || o.dB_len > BIG_PLANE) continue;
 		Wall w = { &o, { o.colour.r, o.colour.g, o.colour.b }, 0 };
 		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {		// the picture's average colour
-			const Texture& T = g_textures[o.SurfaceTexture];
+			const Texture& T = *g_textures[o.SurfaceTexture];
 			double sum[3] = { 0,0,0 }; size_t n = 0;
-			for (size_t k = 0; k < static_cast<size_t>(T.bmWidth) * T.bmHeight; k += 97, n++) { const Colour<BYTE>& c = T.pixels_colour[k]; sum[0] += c.r; sum[1] += c.g; sum[2] += c.b; }
+			for (size_t k = 0; k < static_cast<size_t>(T.bmWidth) * T.bmHeight; k += 97, n++) { const Colour<BYTE>& c = T.pixels()[k]; sum[0] += c.r; sum[1] += c.g; sum[2] += c.b; }
 			for (int c = 0; c < 3; c++) w.albedo[c] *= static_cast<float>(sum[c] / (255.0 * std::max<size_t>(n, 1)));
 		}
 		for (float& a : w.albedo) a = std::min(a * (1 - o.material.reflect) + 0.5f * o.material.reflect, 0.9f);
@@ -2229,9 +2229,9 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
 		// and everything to do with the real shape keep the true normal.
 		Vec3 nrm = face_n;
-		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture].normal_mips.empty();
+		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture]->normal_mips.empty();
 		if (bumpy) {
-			Texture& T = g_textures[MyFace->SurfaceTexture];
+			Texture& T = *g_textures[MyFace->SurfaceTexture];
 			// Texels per screen pixel: the pixel's width out at this distance, stretched when the wall is seen at
 			// a shallow angle (square root: a compromise, as it's only stretched one way).
 			float slant = std::max(std::fabs(r.dot(face_n)), 0.02f);
@@ -2374,7 +2374,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	Colour<float> own = MyFace->colour;		// the surface's own colour here
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
-		Texture& T = g_textures[MyFace->SurfaceTexture];
+		Texture& T = *g_textures[MyFace->SurfaceTexture];
 		Colour<float> pXColor;
 		if (mat.blend && !T.colour_mips.empty()) {
 			const Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
@@ -2436,7 +2436,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 		for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; tu.v[k] = e.u; tv.v[k] = e.v; }
 		vf u = vadd(vmul(vld(tu.v), vset(face->SurfaceMultW)), vset(face->SurfaceStartW)), v = vadd(vmul(vld(tv.v), vset(face->SurfaceMultH)), vset(face->SurfaceStartH));
 		vst(tu.v, vsub(u, vfloor(u))); vst(tv.v, vsub(v, vfloor(v)));
-		const Texture& T = g_textures[face->SurfaceTexture];
+		const Texture& T = *g_textures[face->SurfaceTexture];
 		if (g_option_textures && !mat.blend && !T.colour_mips.empty()) {
 			Row size; vst(size.v, vmul(away, vset(std::min(T.bmWidth * std::fabs(face->SurfaceMultW) / face->dA_len, T.bmHeight * std::fabs(face->SurfaceMultH) / face->dB_len))));
 			for (int k = 0; k < n; k++) { out[k].texel = T.find_sized(tu.v[k], tv.v[k], size.v[k]); _mm_prefetch(reinterpret_cast<const char*>(out[k].texel), _MM_HINT_T0); }
@@ -2444,9 +2444,9 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 	}
 
 	vf nx = vset(fn.x), ny = vset(fn.y), nz = vset(fn.z);
-	const bool bumpy = g_option_bump && mat.bump != 0 && face->SurfaceTexture != -1 && !g_textures[face->SurfaceTexture].normal_mips.empty();
+	const bool bumpy = g_option_bump && mat.bump != 0 && face->SurfaceTexture != -1 && !g_textures[face->SurfaceTexture]->normal_mips.empty();
 	if (bumpy) {
-		const Texture& T = g_textures[face->SurfaceTexture];
+		const Texture& T = *g_textures[face->SurfaceTexture];
 		const vf d = vadd(vadd(vmul(rx, nx), vmul(ry, ny)), vmul(rz, nz)), slant = vmax(vmax(d, vsub(zero, d)), vset(0.02f));
 		Row tex, ta, tb, tz;
 		vst(tex.v, vdiv(vdiv(vmul(vmul(away, vset(T.bmWidth)), vset(std::fabs(face->SurfaceMultW))), vset(face->dA_len)), vsqrt(slant)));
@@ -3767,7 +3767,7 @@ void bench_tree(int rays)
 
 bool shut_in(const Vec3& eye) { return g_ground.inside(eye) && !sees_tunnel(eye, g_ground.mouth_z + 600); }
 
-std::map<std::string, Texture> g_texture_cache;		// so changing worlds doesn't load them again
+std::map<std::string, std::shared_ptr<Texture>> g_texture_cache;		// so changing worlds doesn't load them again
 
 // A lamp for a panel that lights what's in front of it: `out` in front of u, v on the wall.
 static void add_panel_light(const ZRay_Object& wall, float u, float v, float out, float size, const Colour<float>& colour, float reach)
@@ -3788,10 +3788,10 @@ static void load_glow(json::JSON& world)
 		// The light has the panel's average colour, as bright as `cast` says.
 		float c[3] = { o.colour.r, o.colour.g, o.colour.b };
 		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {
-			const Texture& T = g_textures[o.SurfaceTexture];
+			const Texture& T = *g_textures[o.SurfaceTexture];
 			double sum[3] = {};
 			const size_t n = static_cast<size_t>(T.bmWidth) * T.bmHeight;
-			for (size_t k = 0; k < n; k++) { const Colour<BYTE>& p = T.pixels_colour[k]; sum[0] += p.r; sum[1] += p.g; sum[2] += p.b; }
+			for (size_t k = 0; k < n; k++) { const Colour<BYTE>& p = T.pixels()[k]; sum[0] += p.r; sum[1] += p.g; sum[2] += p.b; }
 			for (int k = 0; k < 3; k++) c[k] *= static_cast<float>(sum[k] / n);
 		}
 		const float most = std::max(std::max(c[0], c[1]), std::max(c[2], 1e-6f)), k = o.material.cast / most;
@@ -3977,14 +3977,16 @@ void load_world(void)
 	// Textures
 
 	g_textures_cnt = 0;
+	for (auto& s : g_textures) if (!s) s = std::make_shared<Texture>();		// a slot no world fills is an empty texture, as before
 	for (auto& j : world.at("textures").ArrayRange())
 	{
 		const auto known = g_texture_cache.find(j.ToString());
-		Texture& T = g_textures[g_textures_cnt++];		// every name gets a slot, as objects refer to them by number
-		if (known != g_texture_cache.end()) T = known->second;
-		else if (!load_texture(T = Texture(), j.ToString())) {
+		std::shared_ptr<Texture>& slot = g_textures[g_textures_cnt++];		// every name gets a slot, as objects refer to them by number
+		if (known != g_texture_cache.end()) { slot = known->second; continue; }
+		slot = std::make_shared<Texture>();
+		if (!load_texture(*slot, j.ToString())) {
 			SDL_Log("No picture %s%s, so a plain pattern stands in for it.", ASSETS_PATH, j.ToString().c_str());
-			stand_in_texture(T, j.ToString());
+			stand_in_texture(*slot, j.ToString());
 		}
 	}
 
@@ -4034,11 +4036,11 @@ void load_world(void)
 	for (auto& o : g_objects)
 		if (o.material.bump != 0 && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt))
 		{
-			derive_normals(g_textures[o.SurfaceTexture], o.material.joints);
-			build_normal_mips(g_textures[o.SurfaceTexture]);
+			derive_normals(*g_textures[o.SurfaceTexture], o.material.joints);
+			build_normal_mips(*g_textures[o.SurfaceTexture]);
 		}
-	for (auto& o : g_objects) if ((o.material.blend || o.pType == 1) && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) build_colour_mips(g_textures[o.SurfaceTexture]);
-	for (z_size_t k = 0; k < g_textures_cnt; k++) g_texture_cache[g_textures[k].filename] = g_textures[k];
+	for (auto& o : g_objects) if ((o.material.blend || o.pType == 1) && o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) build_colour_mips(*g_textures[o.SurfaceTexture]);
+	for (z_size_t k = 0; k < g_textures_cnt; k++) g_texture_cache[g_textures[k]->filename] = g_textures[k];
 	
 
 }

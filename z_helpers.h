@@ -10,6 +10,7 @@
 #include "z_types.h"
 #include "config.h"
 #include "z_helpers.h"
+#include <cstring>
 
 
 
@@ -97,7 +98,7 @@ inline void derive_normals(Texture& T, float joints = 0)
 	const int px = std::max(1, std::min(W, H) / 1024);	// sizes below are for a 1024 texture
 	std::vector<float> h(n), wide(n);
 	for (size_t a = 0; a < n; a++) {
-		const Colour<BYTE>& c = T.pixels_colour[a];
+		const Colour<BYTE>& c = T.pixels()[a];
 		h[a] = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) / 255;
 	}
 	blur(h, W, H, px);	// or single-pixel grain turns into sparkle
@@ -113,7 +114,7 @@ inline void derive_normals(Texture& T, float joints = 0)
 		for (int y = 0; y < hh; y++) for (int x = 0; x < w; x++) {
 			float s = 0;
 			for (int dy = 0; dy < q; dy++) for (int dx = 0; dx < q; dx++) {
-				const Colour<BYTE>& c = T.pixels_colour[std::min(y * q + dy, H - 1) * static_cast<size_t>(W) + std::min(x * q + dx, W - 1)];
+				const Colour<BYTE>& c = T.pixels()[std::min(y * q + dy, H - 1) * static_cast<size_t>(W) + std::min(x * q + dx, W - 1)];
 				s += std::min(c.r, std::min(c.g, c.b)) / 255.0f;
 			}
 			m[static_cast<size_t>(y) * w + x] = s / (q * q);
@@ -166,9 +167,8 @@ inline void build_normal_mips(Texture& T)
 
 inline void build_colour_mips(Texture& T)
 {
-	if (!T.colour_mips.empty() || !T.pixels_colour) return;
+	if (T.colour_mips.size() != 1) return;		// already done, or no picture
 	int W = T.bmWidth, H = T.bmHeight;
-	T.colour_mips.push_back({ W, H, std::vector<Colour<BYTE>>(T.pixels_colour, T.pixels_colour + static_cast<size_t>(W) * H) });
 	while (W > 1 && H > 1) {
 		Texture::ColourMip N{ W / 2, H / 2, {} };
 		const Texture::ColourMip& P = T.colour_mips.back();
@@ -193,7 +193,11 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 	{
 		SDL_Surface* bm = SDL_ConvertSurface(bm2, SDL_PIXELFORMAT_ABGR32);
 		SDL_DestroySurface(bm2);
-		MyTexture.pixels_colour = (Colour<BYTE>*)bm->pixels;
+		if (!bm) return false;
+		// Copied into the texture's own memory, row by row (SDL may pad the rows), and SDL's copy let go.
+		std::vector<Colour<BYTE>> c(static_cast<size_t>(bm->w) * bm->h);
+		for (int y = 0; y < bm->h; y++) std::memcpy(&c[static_cast<size_t>(y) * bm->w], static_cast<const BYTE*>(bm->pixels) + static_cast<size_t>(y) * bm->pitch, static_cast<size_t>(bm->w) * sizeof(Colour<BYTE>));
+		MyTexture.colour_mips.push_back({ bm->w, bm->h, std::move(c) });
 		MyTexture.pixels_normal = NULL;
 
 		MyTexture.bmBytesPixel = bm->pitch / bm->w;
@@ -206,6 +210,7 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 		MyTexture.mat_diffuse = { 100,0,0 };
 
 		MyTexture.hasAlpha = false;
+		SDL_DestroySurface(bm);
 
 
 		//  Try load surface normal texture.
@@ -244,7 +249,7 @@ inline void stand_in_texture(Texture& T, const std::string& name)
 {
 	const int N = 512;
 	T = Texture();
-	T.pixels_colour = static_cast<Colour<BYTE>*>(SDL_calloc(static_cast<size_t>(N) * N, sizeof(Colour<BYTE>)));
+	T.colour_mips.push_back({ N, N, std::vector<Colour<BYTE>>(static_cast<size_t>(N) * N) });
 	T.filename = name;
 	T.bmWidth = T.bmHeight = N;
 	T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmType = SDL_PIXELFORMAT_ABGR32; T.bmWidthBytes = N * 4;
@@ -281,7 +286,7 @@ inline void stand_in_texture(Texture& T, const std::string& name)
 			if (dx * dx + dy * dy < 22 * 22) { const float* p = SWEETS[static_cast<int>(noise(c + 3, w + 17) * 5.99f)]; r = p[0]; g = p[1]; b = p[2]; }
 		}
 		auto byte = [&](float v) { return static_cast<BYTE>(std::min(std::max(v * s, 0.0f), 255.0f)); };
-		Colour<BYTE>& px = T.pixels_colour[x + y * N];
+		Colour<BYTE>& px = T.colour_mips[0].c[x + y * N];
 		px.r = byte(r); px.g = byte(g); px.b = byte(b); px.a = 255;
 	}
 }

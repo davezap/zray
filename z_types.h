@@ -669,12 +669,14 @@ inline float rough_log2(float x)
 struct Texture
 {
 	std::string filename;
-	Colour<BYTE>* pixels_colour = NULL;
 	PackedNormal* pixels_normal = NULL;		// only while loading: build_normal_mips() moves it into normal_mips
 	std::vector<NormalMip> normal_mips;		// [0] is full size, each one after it is half as big
 
 	struct ColourMip { int W, H; std::vector<Colour<BYTE>> c; };
-	std::vector<ColourMip> colour_mips;		// the same for the colours, only for materials that ask for it ("blend")
+	std::vector<ColourMip> colour_mips;		// the colours: [0] is the picture itself, at full size. The smaller ones are only made
+											// for the textures that need them: on walls, or for materials that ask ("blend").
+	Colour<BYTE>* pixels() { return colour_mips.empty() ? nullptr : colour_mips[0].c.data(); }
+	const Colour<BYTE>* pixels() const { return colour_mips.empty() ? nullptr : colour_mips[0].c.data(); }
 
 	unsigned char bmBitsPixel = 0;
 	unsigned char bmBytesPixel = 0;
@@ -689,7 +691,7 @@ struct Texture
 	{
 		x %= bmWidth;
 		y %= bmHeight;
-		return pixels_colour[x + y * bmWidth];
+		return colour_mips[0].c[x + y * bmWidth];
 	}
 
 	// One texel at u, v, from the copy whose texels are nearest to a pixel in size without being bigger. Far away that's a

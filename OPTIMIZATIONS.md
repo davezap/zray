@@ -637,8 +637,25 @@ two threads.
 * **Scene data.** The 101 objects are 19 KB, and the plane tests use packed copies (8 at a time). Textures are read from a
   copy sized to the pixel, with the next texel fetched ahead. Bumps are 4 bytes a texel, and shadow masks are 1 bit a
   cell. All of that already fits the cache well.
-* **Memory, not speed:** the textures take 290 MB, because each picture is kept twice at full size (once as loaded, once
-  as the first of its smaller copies) and widened to 4 bytes a pixel. Halving that wouldn't make frames faster.
+* **Memory, not speed:** the textures took 290 MB, because each picture was kept twice at full size (once as loaded, once
+  as the first of its smaller copies). Fixed in change 15.
+
+### 15. Each picture in memory once (21 Dec 2026)
+
+Each texture used to be in memory up to three times at full size: SDL's copy as loaded (never let go), the first of
+its smaller copies, and the whole texture again in the cache that saves reloading when the world changes.
+
+* The full-size picture is now just the first of the smaller copies (`colour_mips[0]`). SDL's copy is let go once it's
+  copied in. `pixels()` gives the full-size picture where it's still wanted (the balls, and working out bumps).
+* The world and the cache share one copy of each texture (`std::shared_ptr`).
+
+| | Before | After |
+|---|---|---|
+| Memory in use, start view | 540 MB | 277 MB |
+| Frame time, nine views | same to 0.2 ms either way | |
+| Pictures | | identical, every pixel |
+
+Missing pictures still get their stand-ins, and the plain (non-SIMD) build gives the same pictures.
 
 ### How to reproduce
 

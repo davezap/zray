@@ -614,6 +614,32 @@ and on putting the fog onto each pixel. Per frame, one thread, start view:
 threads, but the PC was busy with other programs during the comparison, and both versions wandered by 1 to 2 ms between
 runs, so it couldn't be confirmed there.
 
+### Cache check (21 Dec 2026, no change made)
+
+Looked for places where the processor waits on memory. Ryzen 9 3900X: each core has 512 KB of level-2 cache, shared by its
+two threads.
+
+* **Tile size.** Each pixel of a tile carries about 230 bytes while it's worked on (`FogPixel` 80, `EyeHit` 56, `Lit`
+  96), so a 40 by 40 tile is about 370 KB. Timed with tiles of 16, 20, 40 and 80, twice each, all threads (ms):
+
+  | Tile | Start | Machine | Hall | Outside |
+  |---|---|---|---|---|
+  | 16 | 22.3 | 22.0 | 16.7 | 18.0 |
+  | 20 | 22.2 | 21.8 | 16.4 | 17.8 |
+  | 40 | 21.5 | 22.0 | 15.9 | 17.5 |
+  | 80 | 22.9 | 25.0 | 17.3 | 19.0 |
+
+  80 (1.5 MB a tile) is clearly slower: that's the cache running out. Smaller tiles aren't faster, because each tile has
+  work of its own (which walls and shadows it can see), so 40 stays.
+* **Sharing between threads.** The only things all threads write are the tile counter (once per tile), the brightest
+  pixel (once per thread per frame) and the screen. Neighbouring tiles share a cache line of the screen at some edges,
+  but each tile writes its pixels once, at the end. Nothing here is worth changing.
+* **Scene data.** The 101 objects are 19 KB, and the plane tests use packed copies (8 at a time). Textures are read from a
+  copy sized to the pixel, with the next texel fetched ahead. Bumps are 4 bytes a texel, and shadow masks are 1 bit a
+  cell. All of that already fits the cache well.
+* **Memory, not speed:** the textures take 290 MB, because each picture is kept twice at full size (once as loaded, once
+  as the first of its smaller copies) and widened to 4 bytes a pixel. Halving that wouldn't make frames faster.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):

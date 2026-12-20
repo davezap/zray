@@ -445,6 +445,7 @@ struct ZRay_Object
 	bool casts_shadows = true;
 	bool indoors = false;		// inside the hill
 	z_size_t linked_light = 0;
+	int32_t sign = -1;			// the neon sign on it, if any
 	Material material;
 
 	inline void pre_compute() {

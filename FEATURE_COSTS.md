@@ -62,6 +62,12 @@ One lamp in front of the vending machine:
 | On | 23.3 (+11%) | 27.1 (+12%) |
 
 The glow itself is about half of that at the start view and nearly nothing at the machine. The rest is the lamp.
+With the **neon sign** and its two lamps as well:
+
+| | Start | Machine | Wall mirror | Corridor | Sign close up | Junction | Outside |
+|---|---|---|---|---|---|---|---|
+| All glow off | 20.9 | 24.2 | 24.3 | 15.5 | 15.6 | 15.8 | 17.0 |
+| All glow on | 23.9 (+14%) | 27.7 (+14%) | 25.5 (+5%) | 17.5 (+13%) | 18.5 (+19%) | 18.0 (+14%) | 17.2 (+1%) |
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

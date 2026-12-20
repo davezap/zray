@@ -212,6 +212,24 @@ right beside it less evenly than a real one would.
 > **Lesson:** let things fade to exactly zero, not nearly zero. Then "too far to matter" is a fact you can test for, and
 > skipping it changes nothing you can see.
 
+### 9. A neon sign (20 Dec 2026)
+
+"zRay" in neon, on the wall at the end of the first corridor. `neon.h` holds the drawing as a list of lines, and the
+`"neon"` entry in `world.json` says where it hangs:
+
+| Field | Meaning |
+|---|---|
+| `wall` | which object it's on, counting `"objects"` from 0. It must be a flat one (type 1) |
+| `at` | where its middle is on that wall, 0 to 1 across and down |
+| `width` | how wide, in units of world |
+| `cast`, `reach` | how brightly and how far it lights what's near it |
+
+It isn't an object. The wall is still one flat plane, so no ray has anything new to test. The picture is worked out once at
+the start, from how far each texel is from the nearest tube: close in is glass, further out is a halo. The halo is
+multiplied by the wall's own colour, so the stone shows in it. Two lamps, one blue and one pink, light the corridor.
+
+**What it's not:** the tubes are flat on the wall. Close up and from the side they don't stick out.
+
 ## Not done
 
 * Mipmaps for the colour textures, which still shimmer a little far away.

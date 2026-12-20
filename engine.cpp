@@ -28,6 +28,7 @@
 #include "z_helpers.h"
 #include "config.h"
 #include "engine.h"
+#include "neon.h"
 
 
 
@@ -153,6 +154,7 @@ bool g_option_textures;
 bool g_option_specular = true;
 bool g_option_bump = true;
 bool g_option_glow = true;	// things that shine by themselves
+std::vector<NeonSign> g_signs;
 int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections off
 
 
@@ -2093,6 +2095,13 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	// Light of its own goes in with the shine, so a bright sign doesn't make auto-exposure darken the room.
 	if (g_option_glow && g_option_lighting) {
 		if (mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
+		if (MyFace->sign >= 0) {
+			NeonSign::Texel t;
+			const float slant = std::max(std::fabs(r.dot(MyFace->nu)), 0.02f);
+			if (g_signs[MyFace->sign].at(bestU, bestV, dist / std::fabs(static_cast<float>(gro_eye)) / std::sqrt(slant), t)) {
+				glow.r += t.tube[0] + t.halo[0] * own.r; glow.g += t.tube[1] + t.halo[1] * own.g; glow.b += t.tube[2] + t.halo[2] * own.b;
+			}
+		}
 	}
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
@@ -2852,7 +2861,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("V", "Reflection bounces", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
 		flag("U", "Glass ball", g_option_glass),
 		flag("F", "Full-detail reflections", g_option_reflect_full),
-		flag("F2", "Glowing things", g_option_glow),
+		flag("F2", "Glowing things (signs, machine)", g_option_glow),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -3328,7 +3337,7 @@ static void add_panel_light(const ZRay_Object& wall, float u, float v, float out
 	g_lights.push_back(L); g_lights_cnt++;
 }
 
-static void load_glow()
+static void load_glow(json::JSON& world)
 {
 	for (const ZRay_Object& o : g_objects) {
 		if (o.pType != 1 || o.material.emit <= 0 || o.material.cast <= 0) continue;
@@ -3344,6 +3353,27 @@ static void load_glow()
 		const float most = std::max(std::max(c[0], c[1]), std::max(c[2], 1e-6f)), k = o.material.cast / most;
 		add_panel_light(o, 0.5f, 0.5f, 10, std::min(o.dA_len, o.dB_len) * 0.25f, { 0, c[2] * k, c[1] * k, c[0] * k }, o.material.reach);
 	}
+
+	g_signs.clear();
+	if (!world.hasKey("neon")) return;
+	json::JSON& j = world["neon"];
+	auto num = [&](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+	const size_t id = static_cast<size_t>(j["wall"].ToInt());		// counting the world file's objects from 0
+	size_t at = 0;
+	for (; at < g_objects.size() && g_objects[at].linked_light; at++) {}	// the lamps come first
+	size_t n = 0;
+	for (auto& o : world.at("objects").ArrayRange()) { if (n++ == id) break; at += o["type"].ToInt() == 3 ? 6 : 1; }
+	if (at >= g_objects.size() || g_objects[at].pType != 1) { SDL_Log("world.json: the neon sign's wall isn't a flat object"); return; }
+	ZRay_Object& wall = g_objects[at];
+	const float u = num(j["at"][0]), v = num(j["at"][1]), width = num(j["width"]), cast = num(j["cast"]), reach = std::max(num(j["reach"]), 1.0f);
+	NeonSign S; S.draw(1024); S.hang(wall, u, v, width);
+	// One lamp for the blue-green part and one for the pink, so the two colours mix on the floor.
+	if (cast > 0) for (int c = 0; c < 2; c++) {
+		const float* k = NeonSign::colour(c), x = c ? 60.0f : 18.0f, y = c ? 24.0f : 30.0f;		// in the drawing's units
+		add_panel_light(wall, S.u0 + S.du * (x - NeonSign::LEFT) / NeonSign::WIDE, S.v0 + S.dv * (y - NeonSign::TOP) / NeonSign::HIGH, 10, width * 0.06f, { 0, k[2] * cast, k[1] * cast, k[0] * cast }, reach);
+	}
+	wall.sign = static_cast<int32_t>(g_signs.size());
+	g_signs.push_back(std::move(S));
 }
 
 void load_world(void)
@@ -3528,7 +3558,7 @@ void load_world(void)
 		}
 	}
 
-	load_glow();		// before the hill, which works out which lamps can shine out of the tunnel
+	load_glow(world);		// before the hill, which works out which lamps can shine out of the tunnel
 
 	g_ambient_above = g_ambient_below = { 0,0,0,0 };
 	if (world.hasKey("ambient")) { g_ambient_above.fromJSON(world["ambient"]["above"]); g_ambient_below.fromJSON(world["ambient"]["below"]); }

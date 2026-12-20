@@ -594,7 +594,9 @@ change 10 `NOCACHE`, `TEXEL=<units>`, `WARMUP=<frames>`, `COOL=<ms>`. `perf\app-
 * **A missing texture shifted every texture after it.** In `load_world()`, when a
   texture fails to load, the slot counter isn't advanced, so every later texture
   moves down one index. The last one ends up empty (`bmWidth = 0`), and
-  `get_pixel()`'s `x %= bmWidth` then crashes with divide-by-zero.
+  `get_pixel()`'s `x %= bmWidth` then crashes with divide-by-zero. **Fixed:** every name now gets its slot, and a
+  plain pattern is drawn for any picture that isn't there (`stand_in_texture()`), so zray runs without the textures.
+  No effect on the picture or the frame time when they're all there: it happens once, at the start.
 * **`long SurfaceTexture` isn't portable.** It's 32-bit on Windows but 64-bit on
   Linux and macOS, where the "no texture" value `-1` becomes 4294967295 and crashes.
   Use `int32_t`.

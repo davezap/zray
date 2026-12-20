@@ -3561,25 +3561,11 @@ void load_world(void)
 	for (auto& j : world.at("textures").ArrayRange())
 	{
 		const auto known = g_texture_cache.find(j.ToString());
-		if (known != g_texture_cache.end()) g_textures[g_textures_cnt++] = known->second;
-		else if (!load_texture(g_textures[g_textures_cnt] = Texture(), j.ToString()))
-		{
-			if (g_textures_cnt == g_box_texture) {
-				g_box_texture = -1;
-			}
-			else {
-
-				for (z_size_t b = 0; b < g_objects_cnt; b++)
-				{
-					if (g_objects[b].SurfaceTexture == g_textures_cnt)
-					{
-						g_objects[b].SurfaceTexture = -1;
-					}
-				}
-			}
-		}
-		else {
-			g_textures_cnt++;
+		Texture& T = g_textures[g_textures_cnt++];		// every name gets a slot, as objects refer to them by number
+		if (known != g_texture_cache.end()) T = known->second;
+		else if (!load_texture(T = Texture(), j.ToString())) {
+			SDL_Log("No picture %s%s, so a plain pattern stands in for it.", ASSETS_PATH, j.ToString().c_str());
+			stand_in_texture(T, j.ToString());
 		}
 	}
 

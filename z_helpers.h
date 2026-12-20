@@ -235,9 +235,55 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 		return true;
 	}
 
-
-
 	return false;
+}
+
+// When a picture isn't there: a plain pattern in its place, so the world still works. The pictures aren't in the repo,
+// because most of them aren't ours to give away. Which pattern depends on words in the file's name.
+inline void stand_in_texture(Texture& T, const std::string& name)
+{
+	const int N = 512;
+	T = Texture();
+	T.pixels_colour = static_cast<Colour<BYTE>*>(SDL_calloc(static_cast<size_t>(N) * N, sizeof(Colour<BYTE>)));
+	T.filename = name;
+	T.bmWidth = T.bmHeight = N;
+	T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmType = SDL_PIXELFORMAT_ABGR32; T.bmWidthBytes = N * 4;
+	T.mat_diffuse = { 100,0,0 };
+
+	auto has = [&](const char* word) { return name.find(word) != std::string::npos; };
+	auto noise = [](int a, int b) { uint32_t h = a * 374761393u + b * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return ((h ^ (h >> 16)) & 255) / 255.0f; };	// 0..1, the same every time
+	static const float SWEETS[6][3] = { { 220,60,50 }, { 240,190,40 }, { 50,110,210 }, { 60,170,80 }, { 235,120,40 }, { 190,80,180 } };
+	for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+		float r, g, b, s = 0.94f + 0.06f * noise(x, y);		// s: shade, with a little grain
+		if (has("tile")) { r = g = b = x % 64 < 3 || y % 64 < 3 ? 170.0f : 235.0f; }
+		else if (has("Stone") || has("stone") || has("Brick") || has("wall")) {
+			const int row = y / 64, xx = (x + (row & 1) * 64) % N, col = xx / 128;
+			if (y % 64 < 5 || xx % 128 < 5) { r = 95; g = 90; b = 82; }
+			else { r = 150; g = 138; b = 120; s *= 0.75f + 0.35f * noise(row + 7, col); }
+		}
+		else if (has("pexels") || has("wood")) {
+			const int plank = y / 64;
+			r = 176; g = 122; b = 58; s *= y % 64 < 3 ? 0.35f : 0.8f + 0.2f * noise(plank, 3) + 0.06f * std::sin(x * 0.05f + y * 0.6f + plank * 2.0f);
+		}
+		else if (has("grass")) { r = 88; g = 125; b = 48; s *= 0.8f + 0.2f * noise(x / 3, y / 5); }
+		else if (has("vending")) {		// a black machine with rows of packets behind glass
+			r = g = b = 28;
+			const int sx = x - 118, sy = y - 150;
+			if (sx >= 0 && sx < 358 && sy >= 0 && sy < 346) {
+				const int c = sx / 45, w = sy / 58;
+				if (sx % 45 > 5 && sy % 58 > 10 && c < 8) { const float* p = SWEETS[static_cast<int>(noise(c + 11, w + 5) * 5.99f)]; r = p[0]; g = p[1]; b = p[2]; }
+				else r = g = b = 12;
+			}
+		}
+		else {							// anything else: coloured dots on cream
+			r = 240; g = 235; b = 222;
+			const int c = x / 64, w = y / 64, dx = x % 64 - 32, dy = y % 64 - 32;
+			if (dx * dx + dy * dy < 22 * 22) { const float* p = SWEETS[static_cast<int>(noise(c + 3, w + 17) * 5.99f)]; r = p[0]; g = p[1]; b = p[2]; }
+		}
+		auto byte = [&](float v) { return static_cast<BYTE>(std::min(std::max(v * s, 0.0f), 255.0f)); };
+		Colour<BYTE>& px = T.pixels_colour[x + y * N];
+		px.r = byte(r); px.g = byte(g); px.b = byte(b); px.a = 255;
+	}
 }
 
 

@@ -156,8 +156,8 @@ reflections, then fog.
 
 You need three things:
 
-1. **The textures.** They aren't in the repo, except `grass.bmp`. Copy the `textures` folder from a computer that has
-   it, and keep `grass.bmp`.
+1. **The textures**, if you want the real ones. They aren't in the repo, except `grass.bmp`. Copy the `textures` folder from
+   a computer that has it, and keep `grass.bmp`. Without them, plain patterns stand in.
 2. **SDL3**, the development package for Visual C++ (`SDL3-devel-3.x.x-VC.zip`) from
    [the SDL releases page](https://github.com/libsdl-org/SDL/releases). These notes were made with 3.4.22.
 3. **Visual Studio** with "Desktop development with C++".

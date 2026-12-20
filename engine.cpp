@@ -75,7 +75,7 @@ int gro_screen_divisor; // ... All other pixels are made the same colour.
 BYTE g_threads_requested = 1;	// It's way easyer to debug a single thread.
 int g_screen_divisor = 3;	// This is the step the x/y pixel loops, 2 = half screen resolution
 #else
-BYTE g_threads_requested = 6;	// Standard I used for benchmarking.
+BYTE g_threads_requested = 6;	// Only if the processor won't say how many it can run: see init_world().
 int g_screen_divisor = 1;	// This is the step the x/y pixel loops, 2 = half screen resolution
 #endif
 
@@ -200,6 +200,11 @@ bool init_world()
 	g_option_textures = true;
 	g_option_lighting = true;
 	g_option_render_lights = true;
+
+#ifndef _DEBUG
+	// One render thread for each one the processor can run. 0 means it couldn't tell, so keep the default.
+	if (const unsigned n = std::thread::hardware_concurrency()) g_threads_requested = static_cast<BYTE>(std::min<unsigned>(n, MAX_THREADS));
+#endif
 
 	g_light_ambient = { 1.0, 0.08, 0.08, 0.08 };
 

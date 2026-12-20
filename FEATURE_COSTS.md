@@ -85,6 +85,7 @@ and [OPTIMIZATIONS.md](OPTIMIZATIONS.md):
 | Soft shadows | 23.9 | 29.1 |
 | One program for any processor (lights 5 and 6) | 34.1 | 35.5 |
 | Pixel order and no spinning between frames | no measurable change | |
+| Start with every thread, not 6 (desktop PC, Ryzen 9 3900X, 24 threads, lights 5 and 6) | 75.5 | 22.4 |
 
 To re-measure everything: close zray, then run `C:\Claude\zt\perf\feature-costs.sh <bench exe>` in Git Bash. It takes
 about 15 minutes.

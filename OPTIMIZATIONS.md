@@ -526,6 +526,32 @@ can differ from the AVX2 one by the amounts in the last two rows.
 > **Lesson:** when no line of code stands out any more, change the order of the work. Finding everything first, then
 > lighting it wall by wall, is what let one instruction do 8 pixels' sums.
 
+### 12. Use every thread the processor has (20 Dec 2026)
+
+**Before:** zray always started with 6 render threads, left over from benchmarking. Anything above that had to be added
+by hand with M, so a bigger processor sat mostly idle.
+
+**After:** `init_world()` asks `std::thread::hardware_concurrency()` how many threads the processor can run and starts
+that many. If it can't tell, it's 6 as before. N and M still change it. Debug builds still start with 1.
+
+Measured on Dave's desktop PC, **not the laptop**: Ryzen 9 3900X, 12 cores / 24 threads, 1280x720, starting view with
+everything on, no window, best of 4 passes of 60 frames:
+
+| Threads | ms/frame | fps | Against 6 |
+|---|---|---|---|
+| 6 (old start) | 75.5 | 13.2 | |
+| 12 | 40.1 | 24.9 | 1.9x |
+| 16 | 30.2 | 33.1 | 2.5x |
+| 20 | 24.9 | 40.2 | 3.0x |
+| 23 | 23.3 | 42.9 | 3.2x |
+| 24 (new start) | 22.4 | 44.6 | 3.4x |
+
+In the real window Dave saw 18 fps at 6 threads and 43 at 24. Leaving one thread free for the main thread (23) was no
+faster, so it uses them all.
+
+> **Lesson:** ask the machine, don't assume. The tiles (change 5) already let any number of threads share the work, so
+> the only thing holding this processor back was a constant.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):

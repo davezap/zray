@@ -43,7 +43,7 @@ example, neither of which I have really looked at much.
 | Shift / Ctrl | Move faster / slower |
 | Y / H | Look down / up |
 | [ / ] | Mouse sensitivity |
-| N / M | Fewer / more threads |
+| N / M | Fewer / more threads (starts with all the processor can run) |
 | Z / X | Finer / coarser pixel step |
 | 0-9 | Lights on and off |
 | A, T, S, C, L | Anti-aliasing, textures, shadows, shadow cache, lighting |

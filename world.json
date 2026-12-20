@@ -14,7 +14,7 @@
 		"polished wood": { "specular": 0.25, "shininess": 40, "reflect": 0.2 },
 		"glossy":        { "specular": 0.7, "shininess": 60, "reflect": 0.15 },
 		"gift wrap":     { "specular": 0.5, "shininess": 24 },
-		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2 },
+		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2, "emit": 0.45, "cast": 0.8, "reach": 350 },
 		"poster":        { "specular": 0.3, "shininess": 30 },
 		"mirror":        { "reflect": 0.92 },
 		"marble":        { "specular": 0.2, "shininess": 50 },

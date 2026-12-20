@@ -23,8 +23,11 @@ A box can also have a `"front_material"`. No material means plain matte, as befo
 | `bump` | surface relief; negative turns it inside out | 0 |
 | `joints` | how deep to sink thin pale lines (mortar), when the relief is worked out from the colours | 0 |
 | `reflect` | 0 = none, 1 = perfect mirror | 0 |
+| `emit` | shines by itself, in its own colours | 0 |
+| `cast` | how brightly it also lights what's in front of it (flat surfaces) | 0 |
+| `reach` | how far that light goes | 300 |
 
-Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 8), **F** full-detail reflections.
+Keys: **G** highlights, **B** bumps, **V** reflection bounces (0 to 8), **F** full-detail reflections, **F2** glowing things.
 
 ## What they cost
 
@@ -188,6 +191,26 @@ So at the start view and 16 threads, the extra cost of reflections fell by nearl
 
 > **Lesson:** measure before optimising. The elegant trick sped up the part that was already cheap. Doing less work
 > where nobody will notice beat doing the same work faster.
+
+### 8. Things that glow (20 Dec 2026)
+
+**Before:** a surface could only show light that fell on it. The lamp balls were a special case.
+
+**After:** `emit` adds the surface's own colour on top, whatever light falls on it. It goes in with the highlights, after
+auto-exposure, so something bright doesn't make the room go dark. It's in `shade()`, so mirrors show it too.
+
+That alone lights nothing round it. `cast` adds a lamp 10 units in front of the panel, in the panel's average colour. It's
+not like the other lamps in two ways: it shines one way, and it fades to exactly nothing at `reach`. The second is what
+keeps it cheap, because walls, shadows and fog further off are skipped. The vending machine's front is the first to use it.
+
+**What it's not:** the light comes from one soft lamp, not from every part of the panel, so a wide panel lights what's
+right beside it less evenly than a real one would.
+
+**Checked:** with F2 off, seven views were bit-identical to the build before. Costs are in
+[FEATURE_COSTS.md](FEATURE_COSTS.md).
+
+> **Lesson:** let things fade to exactly zero, not nearly zero. Then "too far to matter" is a fact you can test for, and
+> skipping it changes nothing you can see.
 
 ## Not done
 

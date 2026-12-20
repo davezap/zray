@@ -53,6 +53,15 @@ See [LIGHTING.md](LIGHTING.md), entry 7.
 Fog now adds about 10 ms in the room and 13 ms facing the mirror. See [OPTIMIZATIONS.md](OPTIMIZATIONS.md), change 11.
 The per-feature tables above are from before it.
 
+**Glowing things (F2)**, on the **desktop PC** (Ryzen 9 3900X, 24 threads, no window, best of 3, 20 Dec 2026, ms per frame).
+One lamp in front of the vending machine:
+
+| | Start | Facing the machine |
+|---|---|---|
+| Off | 20.9 | 24.2 |
+| On | 23.3 (+11%) | 27.1 (+12%) |
+
+The glow itself is about half of that at the start view and nearly nothing at the machine. The rest is the lamp.
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

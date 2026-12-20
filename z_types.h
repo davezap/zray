@@ -395,6 +395,9 @@ struct Material
 	float upright = 0;		// 0 = a flat sheet, 1 = covered in upright blades, like grass: they catch a low sun that skims a flat sheet
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
+	float emit = 0;			// shines by itself, in its own colours: how brightly, 0 = not at all
+	float cast = 0;			// and how brightly it lights the things in front of it (flat surfaces only)
+	float reach = 300;		// how far that light goes
 
 	void fromJSON(json::JSON& j)
 	{
@@ -410,6 +413,9 @@ struct Material
 		joints = num("joints", joints);
 		glass = num("glass", glass);
 		blend = num("blend", 0) != 0;
+		emit = std::max(num("emit", emit), 0.0f);
+		cast = std::max(num("cast", cast), 0.0f);
+		reach = std::max(num("reach", reach), 1.0f);
 		upright = num("upright", upright);
 		if (glass != 0) glass = std::max(glass, 1.01f);
 	}
@@ -591,6 +597,10 @@ struct Light
 	float size = 5;	// Radius of the lamp. Bigger means softer shadows.
 
 	bool stays_in = false;	// a lamp inside the hill whose light can't get out through the tunnel mouth
+
+	// The light of a glowing panel or sign: a lamp just in front of it that shines one way and fades out. 0 = an ordinary lamp.
+	float reach = 0;
+	Vec3 faces = { 0, 0, 0 };
 
 	long LastPolyHit;	// This is for an optimization that was not used, it is being recorded.
 

@@ -122,6 +122,7 @@ it can forget the hill and the sun.
 | **Highlights** | Brightest where the surface faces halfway between the lamp and you (Blinn-Phong) | G |
 | **Bumps** | The wall stays flat, but the lighting tilts with a second texture. With no such texture, it's guessed from the colours | B |
 | **Reflections** | See above. Faint ones are traced at every second pixel and blended | V, F |
+| **Glow** | A surface that shines by itself, with a short-range lamp in front so it lights what's near it | F2 |
 | **Soft shadows** | Not many rays. A formula for how much of the lamp's disc is hidden | D |
 | **Ambient light and corner shading** | A faint light from all round, less in corners. Fixed surfaces are worked out at the start, moving things live | E, J |
 | **Glass ball** | Bends the view through it, reflects more at the rim, and focuses a bright spot in its own shadow | U |

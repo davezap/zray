@@ -152,6 +152,7 @@ bool g_option_antialias;
 bool g_option_textures;
 bool g_option_specular = true;
 bool g_option_bump = true;
+bool g_option_glow = true;	// things that shine by themselves
 int g_reflect_depth = 2;	// most bounces a reflection may take, 0 = reflections off
 
 
@@ -1633,6 +1634,13 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 		const Vec3 q = o - L.s;
 		// The light caught between a and b is an angle: the one that stretch covers, seen from H to the side.
 		const float tp = -q.dot(r), H2 = std::max(q.dot(q) - tp * tp, 0.0f) + g_fog_reach * g_fog_reach, H = std::sqrt(H2);
+		float faded = 1;
+		if (L.reach > 0) {		// a glowing panel: by how near the ray comes to it
+			const Vec3 d = q + r * std::min(std::max(tp, part.a), part.b);
+			const float left = 1 - d.dot(d) / (L.reach * L.reach);
+			if (left <= 0) continue;
+			faded = left * left;
+		}
 		const bool sun = L.Type == 3;		// its light is as strong everywhere, so what's caught is just the length
 		auto caught = [&](float a, float b) { return sun ? b - a : quick_angle(H * (b - a), H2 + (a - tp) * (b - tp)); };
 
@@ -1685,7 +1693,7 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 			for (int i = 0; i < m; i++) { float a = std::max(s[i].a, cone[c].a), b = std::min(s[i].b, cone[c].b); if (a < b) sum -= caught(a, b); }
 		}
 		if (sun) { sunlit += std::max(sum, 0.0f); continue; }
-		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H;
+		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H * faded;
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
 	}
 	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_haze_sigma * far_out)) / far_out;
@@ -1757,6 +1765,17 @@ static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_
 		F.near_.resize(A.padded);
 		for (int e = 0; e < 5; e++) for (auto* v : { &F.x[e], &F.y[e], &F.z[e], &F.eye[e] }) v->resize(A.padded);
 		F.n = 0;
+		if (const Light& L = *g_lights_active[li]; L.reach > 0) {	// a glowing panel too far off to one side: fog_light() will skip it
+			const Vec3 to = L.s - (mirror ? mirror->eye : gtl_camera.fp), middle = corner[0] + corner[1] + corner[2] + corner[3];
+			const int round[5] = { 0, 1, 3, 2, 0 };
+			bool out = false;
+			for (int k = 0; k < 4 && !out; k++) {
+				Vec3 n = corner[round[k]].cross_product(corner[round[k + 1]]).unitary();
+				if (n.dot(middle) < 0) n = n * -1;		// pointing into the tile
+				out = to.dot(n) < -L.reach;
+			}
+			if (out) { F.balls.clear(); continue; }
+		}
 		for (int k = 0; k < A.n; k++) {
 			bool out = false;
 			for (int e = 0; e < 5 && !out; e++) {
@@ -1881,6 +1900,14 @@ struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
 // allowed, `weight` how much of the final pixel this point makes up. `px` is the screen pixel if
 // the ray came straight from the eye, or null.
+// How much of a glowing panel's light goes towards a point d away from it: most straight ahead, none behind, and fading
+// to exactly nothing at its reach, so everything further off can be skipped.
+static inline float panel_light(const Light& L, const Vec3& d, float len)
+{
+	const float left = 1 - len * len / (L.reach * L.reach), ahead = L.faces.dot(d) / len;
+	return left > 0 && ahead > 0 ? left * left * ahead : 0;
+}
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
@@ -1918,7 +1945,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			Vec3 s_minus_ii = ii - MyLS->s;
 			float len = s_minus_ii.length();
 			float inv = 1.0f / len;
-			float F = 1;
+			float F = MyLS->reach > 0 ? panel_light(*MyLS, s_minus_ii, len) : 1;
 			if (MyLS->Type == 2)
 			{
 				Vec3 ld = MyLS->s - MyLS->direction;
@@ -2028,6 +2055,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		tpixel.r *= keep; tpixel.g *= keep; tpixel.b *= keep;
 	}
 
+	Colour<float> own = MyFace->colour;		// the surface's own colour here
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
 		Texture& T = g_textures[MyFace->SurfaceTexture];
@@ -2052,6 +2080,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.r += focused.r * pXColor.r * lit * MyFace->colour.r;
 		glow.g += focused.g * pXColor.g * lit * MyFace->colour.g;
 		glow.b += focused.b * pXColor.b * lit * MyFace->colour.b;
+		own.r *= pXColor.r * k; own.g *= pXColor.g * k; own.b *= pXColor.b * k;
 	}
 	else {
 		pixel.r += tpixel.r * MyFace->colour.r;
@@ -2060,6 +2089,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.r += focused.r * MyFace->colour.r;
 		glow.g += focused.g * MyFace->colour.g;
 		glow.b += focused.b * MyFace->colour.b;
+	}
+	// Light of its own goes in with the shine, so a bright sign doesn't make auto-exposure darken the room.
+	if (g_option_glow && g_option_lighting) {
+		if (mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
 	}
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
@@ -2122,6 +2155,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 		const LightLists& Q = g_light_shadowers[me];
 		const bool sun_in = g_ground.on && face->indoors && L->Type == 3;
 		if (g_ground.on && !face->indoors && L->stays_in) continue;
+		if (L->reach > 0 && std::fabs((face->s - L->s).dot(fn)) >= L->reach) continue;		// too far from all of this wall
 		unsigned skip = 0;
 		if (sun_in) {
 			for (int k = 0; k < n; k++) if (sun_shut_out({ X.v[k], Y.v[k], Z.v[k] }, Q.lamp / SUN_FAR)) skip |= 1u << k;
@@ -2130,6 +2164,12 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 		const vf dx = vsub(px, vset(L->s.x)), dy = vsub(py, vset(L->s.y)), dz = vsub(pz, vset(L->s.z));
 		const vf len2 = vadd(vadd(vmul(dx, dx), vmul(dy, dy)), vmul(dz, dz)), len = vsqrt(len2), inv = vdiv(one, len);
 		vf F = one;
+		if (L->reach > 0) {		// as panel_light()
+			const vf left = vmax(vsub(one, vdiv(len2, vset(L->reach * L->reach))), zero);
+			const vf ahead = vmax(vmul(vadd(vadd(vmul(vset(L->faces.x), dx), vmul(vset(L->faces.y), dy)), vmul(vset(L->faces.z), dz)), inv), zero);
+			F = vmul(vmul(left, left), ahead);
+			if (!vbits(vgt(F, zero))) continue;
+		}
 		if (L->Type == 2) {
 			const Vec3 ld = L->s - L->direction;
 			const float C = L->Cone, full = 1 - (L->FuzFactor * C), edge = 1 - C;
@@ -2738,6 +2778,7 @@ void build_opt_lists()
 				Vec3 sr = o->s - ls;
 				float D1 = sr.dot(o->nu);
 				if (D1 < 0) continue;	// plane only blocks rays from its front side (same test as original D>0)
+				if (const float reach = g_lights_active[i]->reach; reach > 0 && (D1 >= reach || (sr + o->dA * 0.5f + o->dB * 0.5f).length() - 0.5f * (o->dA_len + o->dB_len) >= reach)) continue;
 				LL.planes.push_back({ o->nu, o->dAu, o->dBu, D1, sr.dot(o->dAu), sr.dot(o->dBu), o->dA_len, o->dB_len, o });
 				(is_dynamic_object(o) ? LL.dyn_planes : LL.st_planes).push_back(LL.planes.back());
 			}
@@ -2811,6 +2852,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("V", "Reflection bounces", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
 		flag("U", "Glass ball", g_option_glass),
 		flag("F", "Full-detail reflections", g_option_reflect_full),
+		flag("F2", "Glowing things", g_option_glow),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -2940,7 +2982,7 @@ inline void transform_camera()
 	g_lights_active.clear();
 	for (Light &light : g_lights)
 	{
-		if (light.Enabled && !(no_outside && light.Type == 3))
+		if (light.Enabled && !(no_outside && light.Type == 3) && (light.reach == 0 || g_option_glow))
 		{
 			g_lights_active.push_back(&light);
 			b++;
@@ -3084,6 +3126,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
+	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -3272,6 +3315,37 @@ void bench_tree(int rays)
 bool shut_in(const Vec3& eye) { return g_ground.inside(eye) && !sees_tunnel(eye, g_ground.mouth_z + 600); }
 
 std::map<std::string, Texture> g_texture_cache;		// so changing worlds doesn't load them again
+
+// A lamp for a panel that lights what's in front of it: `out` in front of u, v on the wall.
+static void add_panel_light(const ZRay_Object& wall, float u, float v, float out, float size, const Colour<float>& colour, float reach)
+{
+	Light L;
+	L.Type = 1; L.Enabled = true;
+	L.faces = wall.nu * -1;		// nu points into the wall
+	L.s = wall.s + wall.dA * u + wall.dB * v + L.faces * out;
+	L.direction = L.s; L.Cone = L.FuzFactor = 0;
+	L.colour = colour; L.size = size; L.reach = reach;
+	g_lights.push_back(L); g_lights_cnt++;
+}
+
+static void load_glow()
+{
+	for (const ZRay_Object& o : g_objects) {
+		if (o.pType != 1 || o.material.emit <= 0 || o.material.cast <= 0) continue;
+		// The light has the panel's average colour, as bright as `cast` says.
+		float c[3] = { o.colour.r, o.colour.g, o.colour.b };
+		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {
+			const Texture& T = g_textures[o.SurfaceTexture];
+			double sum[3] = {};
+			const size_t n = static_cast<size_t>(T.bmWidth) * T.bmHeight;
+			for (size_t k = 0; k < n; k++) { const Colour<BYTE>& p = T.pixels_colour[k]; sum[0] += p.r; sum[1] += p.g; sum[2] += p.b; }
+			for (int k = 0; k < 3; k++) c[k] *= static_cast<float>(sum[k] / n);
+		}
+		const float most = std::max(std::max(c[0], c[1]), std::max(c[2], 1e-6f)), k = o.material.cast / most;
+		add_panel_light(o, 0.5f, 0.5f, 10, std::min(o.dA_len, o.dB_len) * 0.25f, { 0, c[2] * k, c[1] * k, c[0] * k }, o.material.reach);
+	}
+}
+
 void load_world(void)
 {
 	z_size_t a = 0;
@@ -3453,6 +3527,8 @@ void load_world(void)
 			g_textures_cnt++;
 		}
 	}
+
+	load_glow();		// before the hill, which works out which lamps can shine out of the tunnel
 
 	g_ambient_above = g_ambient_below = { 0,0,0,0 };
 	if (world.hasKey("ambient")) { g_ambient_above.fromJSON(world["ambient"]["above"]); g_ambient_below.fromJSON(world["ambient"]["below"]); }

@@ -709,7 +709,7 @@ Under the gold ball the floor gets darker and the block beside it picks up gold 
 Frames the same (Cornell box with the ball in it 22.3 / 22.7 ms, with and without); the redo 341 ms (from 351);
 start-up's bounced light 2.6 s (from 2.4: 18 balls, 432 more cells).
 
-**The whale has a name:** the cargo bay sign's small line reads "GRACIE  QUIET PLEASE" (was "HUMPBACK WHALES  QUIET
+**The whale has a name:** the cargo bay sign's small line reads "GRACIE - QUIET PLEASE" (was "HUMPBACK WHALES  QUIET
 PLEASE"), made:signs2 in starship.h.
 
 **Balls, only in the rooms redone.** A ball's box counts only while the ball is in a room "bounce" lists (the Cornell

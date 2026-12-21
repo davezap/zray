@@ -337,7 +337,9 @@ built from the four `feat:` commits on branch `materials` with `build-bench.ps1 
 
 A material can now say `"metal": 1`. What a metal reflects takes on its colour, so a gold ball shows the room in
 gold, not white with a yellow tint. There are six: gold, silver, bronze, copper, aluminium and chrome. They differ in
-colour, in how much they reflect (aluminium 0.65 up to chrome 0.95) and in how tight their highlight is.
+colour, in how much they reflect (bronze 0.72 up to chrome 0.95) and in how tight their highlight is. Aluminium is the
+odd one out: a dull satin metal, mid grey, reflecting only 0.15, with a broad soft sheen (shininess 14), so the room
+has one matte metal among the mirror-bright ones.
 
 They're shown in a new room: through a doorway at the far end of the Cornell box's right (green) wall, along a
 short hall that turns right, into a room 1000 across and 400 high with dark walls, a pale satin floor, two tall mirrors and 18 metal balls of many

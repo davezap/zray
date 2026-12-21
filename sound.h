@@ -5,5 +5,6 @@
 
 void sound_hum(float volume);				// 0 to 1, the hum of the ship's engines; it eases there over a few hundredths of a second
 void sound_whoosh(bool opening, float volume);	// a sliding door, starting now
+void sound_whale(float volume);				// 0 to 1, whale song (it carries on singing its own phrases while this is up)
 void sound_off();							// for tests: no sound device at all
 bool sound_test_wav(const char* path);		// for tests: what you'd hear walking in, written to a file

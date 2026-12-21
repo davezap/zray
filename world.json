@@ -23,7 +23,7 @@
 		{ "name": "starship", "box": [ -3818, -402, -1253, -3469.5, 402, 558 ], "sees": [ "planetarium", "whale bay" ], "fog": 0, "trim": false },
 		{ "name": "whale bay", "box": [ -4302, -602, -2402, -2898, 102, -1253 ], "sees": [ "starship" ], "fog": 0, "trim": false }
 	],
-	"starship": { "room": "starship", "aboard": [ "whale bay" ], "hum": 0.55, "ahead": [ 0, 0, -1 ],
+	"starship": { "room": "starship", "aboard": [ "whale bay" ], "song": "whale bay", "hum": 0.55, "ahead": [ 0, 0, -1 ],
 		"windows": { "at": [ [ -3682, -10, -1144 ], [ -3682, -10, -944 ], [ -3682, -10, -744 ], [ -3682, -10, -544 ], [ -3682, -10, -344 ], [ -3682, -10, -144 ], [ -3682, -10, 56 ], [ -3682, -10, 256 ], [ -3682, -10, 456 ] ], "faces": [ 1, 0, 0 ], "colour": [ 0.12, 0.15, 0.32, 0.0 ], "size": 35, "reach": 330 } },
 	"doors": [ { "leaves": [ "ship door south leaf", "ship door north leaf" ], "slide": [ [ 0, -62 ], [ 0, 62 ] ], "at": [ -3465, -344 ], "near": 230, "between": [ "planetarium", "starship" ] },
 		{ "leaves": [ "whale door west leaf", "whale door east leaf" ], "slide": [ [ -62, 0 ], [ 62, 0 ] ], "at": [ -3580, -1249 ], "near": 230, "between": [ "starship", "whale bay" ] } ],

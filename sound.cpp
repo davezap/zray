@@ -2,6 +2,9 @@
 // The hum: a few low notes a little out of tune with each other, so they beat slowly, over a soft rumble of
 // filtered noise that breathes in and out. A door: a rush of air (noise through a filter whose pitch slides),
 // with a short soft thump when it shuts.
+// Whale song: a humpback's calls, one after another in phrases with long rests between. Each call is a voice whose
+// pitch glides (a slow sad moan that rises and falls, a whoop up, a thin high cry, a low rough groan), with a few
+// harmonics and a little vibrato, dulled as sound is under water and given a long echo, as in a big steel tank.
 #include "sound.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -17,10 +20,12 @@ const float TAU = 6.2831853f;
 
 struct Whoosh { float t = 0; bool opening = true; float vol = 0, b1 = 0, b2 = 0; };	// b1, b2: its filter's state
 
+struct Call { float t = 0, T = 0, f[3] = {}, bright = 1, rough = 0; };		// pitch from f[0] through f[1] to f[2] over T seconds
+
 struct Synth {
 	SDL_AudioStream* out = nullptr;
 	bool tried = false, off = false;
-	std::atomic<float> hum_want{ 0 };
+	std::atomic<float> hum_want{ 0 }, song_want{ 0 };
 	std::atomic<int> door_n{ 0 };				// doors started (the sound thread keeps up with this count)
 	std::atomic<int> door_kind[8];				// and for each of the last 8: 1 = opening, 2 = shutting
 	std::atomic<float> door_vol[8];
@@ -29,11 +34,51 @@ struct Synth {
 	float hum = 0, ph[5] = {}, lfo = 0, rumble[2] = {}, noise_lp = 0;
 	uint32_t seed = 12345;
 	std::vector<Whoosh> playing;
+	float song = 0, rest = 1.5f, ph_song = 0, song_lp = 0, vib = 0;
+	int in_phrase = 0;			// calls left in this phrase
+	Call call;
+	std::vector<float> echo_l = std::vector<float>(size_t(0.41f * RATE)), echo_r = std::vector<float>(size_t(0.53f * RATE));
+	size_t echo_i = 0, echo_j = 0;
+	float r01() { return 0.5f + 0.5f * rnd(); }
+	void next_call()
+	{
+		Call c; const float k = r01();
+		if (k < 0.45f) { c.T = 2.2f + 1.8f * r01(); const float b = 140 + 60 * r01(); c.f[0] = b; c.f[1] = b * (1.6f + 0.5f * r01()); c.f[2] = b * (0.8f + 0.2f * r01()); c.bright = 0.8f; }	// a moan
+		else if (k < 0.65f) { c.T = 0.9f + 0.6f * r01(); c.f[0] = 110 + 30 * r01(); c.f[1] = c.f[0] * 2.5f; c.f[2] = c.f[0] * (4 + 1.5f * r01()); c.bright = 0.7f; }		// a whoop, up
+		else if (k < 0.85f) { c.T = 1.6f + 1.2f * r01(); c.f[0] = 650 + 200 * r01(); c.f[1] = c.f[0] * 1.35f; c.f[2] = c.f[0] * 0.9f; c.bright = 0.25f; }		// a thin high cry
+		else { c.T = 1.2f + 0.8f * r01(); c.f[0] = 55 + 15 * r01(); c.f[1] = c.f[0] * 1.25f; c.f[2] = c.f[0] * 0.85f; c.bright = 1.0f; c.rough = 1; }		// a low groan
+		call = c;
+	}
+	// One sample of song: the call (if one's sounding), its rests worked out as it goes.
+	float sing()
+	{
+		const float dt = 1.0f / RATE;
+		if (call.T <= 0) {		// resting
+			rest -= dt;
+			if (rest <= 0) { if (in_phrase <= 0) in_phrase = 2 + static_cast<int>(3 * r01()); next_call(); in_phrase--; }
+			return 0;
+		}
+		call.t += dt;
+		const float x = call.t / call.T;
+		if (x >= 1) { call.T = 0; rest = in_phrase > 0 ? 0.4f + 0.9f * r01() : 4 + 5 * r01(); return 0; }
+		// pitch: a smooth glide through the three notes; a slow vibrato
+		const float s = x < 0.5f ? x * 2 : (x - 0.5f) * 2, e = s * s * (3 - 2 * s);
+		float f = x < 0.5f ? call.f[0] + (call.f[1] - call.f[0]) * e : call.f[1] + (call.f[2] - call.f[1]) * e;
+		vib += 5.2f * dt; if (vib > 1) vib -= 1;
+		f *= 1 + 0.012f * std::sin(TAU * vib);
+		ph_song += f * dt; if (ph_song > 1) ph_song -= 1;
+		const float p = TAU * ph_song;
+		float v = std::sin(p) + call.bright * (0.45f * std::sin(2 * p) + 0.22f * std::sin(3 * p) + 0.1f * std::sin(4 * p));
+		if (call.rough > 0) v *= 0.6f + 0.4f * std::sin(TAU * 17 * call.t);		// a groan rattles
+		v += 0.08f * rnd() * call.bright;		// breath
+		const float env = std::min(x / 0.18f, 1.0f) * std::min((1 - x) / 0.3f, 1.0f) * (0.75f + 0.25f * std::sin(3.14159265f * x));
+		return v * env * env;
+	}
 	float rnd() { seed = seed * 1664525u + 1013904223u; return static_cast<int32_t>(seed) * (1.0f / 2147483648.0f); }
 
 	void make(float* buf, int frames)
 	{
-		const float want = hum_want.load(), ease = 1 - std::exp(-1.0f / (0.04f * RATE));
+		const float want = hum_want.load(), ease = 1 - std::exp(-1.0f / (0.04f * RATE)), song_want_now = song_want.load();
 		for (int n = door_n.load(); doors_heard < n; doors_heard++) {
 			const int k = doors_heard & 7;
 			Whoosh w; w.opening = door_kind[k].load() == 1; w.vol = door_vol[k].load();
@@ -44,7 +89,17 @@ struct Synth {
 		static const float NOTE[5] = { 41.2f, 41.45f, 82.4f, 123.5f, 164.9f }, LOUD[5] = { 0.30f, 0.26f, 0.16f, 0.07f, 0.035f };
 		for (int i = 0; i < frames; i++) {
 			hum += (want - hum) * ease;
+			song += (song_want_now - song) * ease;
 			float l = 0, r = 0;
+			if (song > 1e-4f || call.T > 0) {
+				const float v = sing();
+				song_lp += (v - song_lp) * 0.18f;					// dulled, as under water
+				const float dry = song_lp * song * 0.32f;
+				const float el = echo_l[echo_i], er = echo_r[echo_j];	// two long echoes, one in each ear
+				echo_l[echo_i] = dry + er * 0.42f; echo_r[echo_j] = dry + el * 0.42f;
+				echo_i = (echo_i + 1) % echo_l.size(); echo_j = (echo_j + 1) % echo_r.size();
+				l += dry + 0.55f * el; r += dry + 0.55f * er;
+			}
 			if (hum > 1e-4f) {
 				lfo += 0.11f / RATE; if (lfo > 1) lfo -= 1;
 				const float breathe = 0.85f + 0.15f * std::sin(TAU * lfo);
@@ -125,6 +180,13 @@ void sound_whoosh(bool opening, float volume)
 	g_synth.door_n.store(n + 1);
 }
 
+void sound_whale(float volume)
+{
+	if (volume <= 0 && !g_synth.tried) return;
+	if (!g_synth.ready()) return;
+	g_synth.song_want.store(std::max(0.0f, std::min(volume, 1.0f)));
+}
+
 void sound_off() { g_synth.off = true; }
 
 // For tests: what you'd hear walking in, with no sound device: two seconds of the door opening and the hum coming up,
@@ -140,6 +202,7 @@ bool sound_test_wav(const char* path)
 	run(0.3f); door(true); run(0.4f); S.hum_want.store(0.55f); run(1.3f); door(false); run(1.0f); run(3.0f);
 	S.hum_want.store(0); run(0.5f);
 	for (int k = 0; k < 10; k++) { door(k % 2 == 0); run(0.8f); }		// back and forth past a door: a whoosh every time
+	S.hum_want.store(0.55f); S.song_want.store(1); S.rest = 0.5f; run(40.0f);		// in the whale bay
 	SDL_IOStream* f = SDL_IOFromFile(path, "wb");
 	if (!f) return false;
 	const uint32_t bytes = static_cast<uint32_t>(all.size() * 4);

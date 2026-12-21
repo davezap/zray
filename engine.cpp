@@ -239,6 +239,7 @@ float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screen
 // The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
 struct Starship {
 	std::string room_name; int room = -1; float hum = 0.5f; Vec3 ahead = { 0, 0, -1 };
+	std::string song_name; int song = -1;		// the room with the whale in ("song"): it sings there, and faintly through an open door
 	std::vector<std::string> aboard_names; uint32_t aboard = 0;		// other rooms on the ship ("aboard"): the hum's there too
 	bool on(int r) const { return r >= 0 && (r == room || (aboard >> r) & 1); }
 } g_ship;
@@ -4043,6 +4044,12 @@ inline void transform_camera()
 			hum = std::max(hum, 0.3f * D.open * std::max(0.0f, 1 - d / 900));
 		}
 		sound_hum(hum * g_ship.hum);
+		float song = g_eye_room >= 0 && g_eye_room == g_ship.song ? 1.0f : 0.0f;
+		for (const Door& D : g_doors) if (g_ship.song >= 0 && ((D.rooms[0] == g_ship.song && D.rooms[1] == g_eye_room) || (D.rooms[1] == g_ship.song && D.rooms[0] == g_eye_room))) {
+			const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
+			song = std::max(song, 0.35f * D.open * std::max(0.0f, 1 - d / 900));
+		}
+		sound_whale(song);
 	}
 
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
@@ -4156,6 +4163,7 @@ static void load_physics(json::JSON& world)
 		json::JSON& S = world["starship"];
 		if (S.hasKey("room")) g_ship.room_name = S["room"].ToString();
 		if (S.hasKey("hum")) g_ship.hum = num(S["hum"]);
+		if (S.hasKey("song")) g_ship.song_name = S["song"].ToString();
 		if (S.hasKey("aboard")) for (auto& a : S["aboard"].ArrayRange()) g_ship.aboard_names.push_back(a.ToString());
 		if (S.hasKey("ahead")) g_ship.ahead = Vec3{ num(S["ahead"][0]), num(S["ahead"][1]), num(S["ahead"][2]) }.unitary();
 	}
@@ -5162,6 +5170,7 @@ void load_world(void)
 			for (Door& D : g_doors) for (int k = 0; k < 2; k++) if (D.between[k] == g_rooms[r].name) D.rooms[k] = static_cast<int>(r);
 			if (g_ship.room_name == g_rooms[r].name) g_ship.room = static_cast<int>(r);
 			for (const std::string& a : g_ship.aboard_names) if (a == g_rooms[r].name) g_ship.aboard |= 1u << r;
+			if (g_ship.song_name == g_rooms[r].name) g_ship.song = static_cast<int>(r);
 		}
 		for (Tank& K : g_tanks) K.room = room_at(Vec3{ (K.x0 + K.x1) / 2, (K.top + K.bottom) / 2, (K.z0 + K.z1) / 2 });
 		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera

@@ -644,3 +644,9 @@ tank's water no longer follows its mirror image: from below, that was bounce aft
 went from 221 ms to 53 ms with that alone).
 - The corridor is about 3 ms slower than before the bay (34 to 37 ms in its slowest view), and I haven't found why:
   removing any one part of the bay doesn't bring it back, only removing all of it.
+
+**Whale song** (sound.cpp, sound_whale): made as it plays, like the hum. Phrases of two to four calls, a rest of
+four to nine seconds between phrases: slow moans that rise and fall, whoops up, thin high cries, low rattling
+groans. Each is a gliding voice with a few harmonics and a slow vibrato, dulled as under water, with two long
+crossed echoes for the steel tank. Heard in the whale bay ("song" in world.json's starship), faintly through the
+open door.

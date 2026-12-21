@@ -33,6 +33,10 @@ NIVIDIA OPTIX (CUDA only) or Vulkan Ray Tracing Extensions for
 example, neither of which I have really looked at much.
 
 
+# Sharing it #
+
+`tools\package.ps1` builds it and puts everything it needs in a folder and a zip (`..\share\zRay.zip`): the program, SDL and FFmpeg's DLLs, world.json, the textures and the dome's video. Unzip it anywhere and run zRay.exe; nothing to install. The textures and video aren't in this repository, so it has to be run where they are.
+
 # Controls #
 
 | Input | Action |

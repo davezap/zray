@@ -245,7 +245,7 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 
 // Pictures made here rather than loaded, named "made:...". "made:disc" is a white disc on black that fills the picture,
 // with a soft edge a texel wide, for a round patch on a floor. "made:pitted" is cast metal: pale grey, mottled, and
-// covered in small dark pits with a pale rim; it tiles, and its relief is worked out from it like any other.
+// grainy with flakes, and scattered with small shallow pits with a pale rim; it tiles, and its relief is worked out from it like any other.
 inline bool made_texture(Texture& T, const std::string& name)
 {
 	if (name == "made:pitted") {
@@ -267,11 +267,11 @@ inline bool made_texture(Texture& T, const std::string& name)
 		};
 		std::vector<float> h(static_cast<size_t>(N) * N);
 		for (int y = 0; y < N; y++) for (int x = 0; x < N; x++)
-			h[static_cast<size_t>(y) * N + x] = 0.74f + 0.08f * (noise(x, y, 128) - 0.5f) + 0.05f * (noise(x, y, 32) - 0.5f) + 0.03f * ((hash(x, y) & 255) / 255.0f - 0.5f);
-		for (uint32_t k = 0; k < 2600; k++) {		// the pits: many small, a few big
+			h[static_cast<size_t>(y) * N + x] = 0.74f + 0.06f * (noise(x, y, 128) - 0.5f) + 0.04f * (noise(x, y, 32) - 0.5f) + 0.07f * ((hash(x / 3, y / 3) & 255) / 255.0f - 0.5f) + 0.05f * ((hash(x, y) & 255) / 255.0f - 0.5f);	// mottled, with a fine grain of flakes
+		for (uint32_t k = 0; k < 600; k++) {		// the pits: mostly small, a few bigger
 			const uint32_t r0 = hash(k, 1), r1 = hash(k, 2), r2 = hash(k, 3);
 			const float cx = static_cast<float>(r0 % N), cy = static_cast<float>(r1 % N), u = (r2 & 1023) / 1023.0f;
-			const float R = 1.5f + 9.0f * u * u * u, deep = 0.18f + 0.22f * ((r2 >> 10) & 255) / 255.0f;
+			const float R = 1.5f + 7.0f * u * u * u, deep = 0.08f + 0.14f * ((r2 >> 10) & 255) / 255.0f;
 			const int span = static_cast<int>(R * 1.5f) + 1;
 			for (int dy = -span; dy <= span; dy++) for (int dx = -span; dx <= span; dx++) {
 				const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy)) / R;

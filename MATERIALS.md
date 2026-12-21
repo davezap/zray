@@ -376,3 +376,6 @@ made at start-up (`"made:pitted"`: pale mottled grey with dark round pits of man
 it tiles), and its relief comes from its colours as for any bumpy material. Relief now works on balls as well as flat
 surfaces: round the ball is across the picture and pole to pole is down it. A bumpy ball's pattern also stays put;
 other balls' patterns turn with the camera, as they always have. Cost: none measurable (31.2 to 31.4 ms close up).
+
+Then matched to a photo of two cast aluminium pucks: fewer and shallower pits, a fine grain of flakes, a slightly
+warmer grey and a broader, brighter sheen (specular 0.8, shininess 9, relief 1.0). Same speed.

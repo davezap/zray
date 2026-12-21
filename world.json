@@ -36,7 +36,7 @@
 		"aluminium": {"specular": 0.8, "shininess": 9, "reflect": 0.12, "metal": 1, "bump": 1.0},
 		"chrome": {"specular": 1.0, "shininess": 250, "reflect": 0.95, "metal": 1},
 		"matte":         { },
-		"glow panel":    { "emit": 1.0, "cast": 1.8, "reach": 460 },
+		"glow panel":    { "emit": 1.0, "cast": 1.8, "reach": 800 },
 		"stone":         { "bump": 1.0, "joints": 0.15 },
 		"polished wood": { "specular": 0.25, "shininess": 40, "reflect": 0.2 },
 		"glossy":        { "specular": 0.7, "shininess": 60, "reflect": 0.15 },

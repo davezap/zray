@@ -574,3 +574,7 @@ with its blocks where the original measurements put them (scaled from its 555): 
 one way, the tall one back left, turned the other, so from the hall you see two faces of each. The light is warmer
 (1, 0.68, 0.36), and no trim. The bit of hall in front of it is as tall as the box, so from the hall you see all of it.
 Looking in from the hall: 19 to 22 ms (18 before).
+
+**And its light reaches the floor.** A glowing panel's light fades to nothing at its "reach" (460), and in the taller
+box the floor is 400 below it, so it got almost none: no clear shadows round the blocks. Reach 800 now: the floor's
+lit and the blocks' shadows show. 18 to 20 ms.

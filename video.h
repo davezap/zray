@@ -16,5 +16,5 @@ struct VideoFrame {
 bool video_open(const char* path, bool sound, double start = 0);	// false: no file, no FFmpeg, or it can't be read. start: seconds in
 void video_close();
 const VideoFrame* video_frame();				// the frame to show now (nullptr until there is one)
-void video_set_volume(float v);					// 0 to 1. At 0 it pauses, picture and all, and costs nothing
+void video_set_volume(float v);					// 0 to 1. Below 0 it pauses, picture and all, and costs nothing
 bool video_playing();

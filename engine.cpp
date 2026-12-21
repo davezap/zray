@@ -721,7 +721,23 @@ bool g_video_sound = true;		// play a video's sound (not in tests)
 ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shaded like an object
 // A video shown on the dome (see video.h): a big curved screen in front of you as you walk in, its middle `up`
 // degrees above the walkway, `across` degrees wide. Round it, the stars.
-struct DomeVideo { std::string file; float across = 150, up = 20, bright = 1; bool on = false; } g_dome_video;
+struct DomeVideo {
+	std::string file; float across = 150, up = 20, bright = 1; bool on = false;
+	// Where it's heard: full in `loud` rooms; in the `rising` room, from nothing at `quiet` to full at `full` (two
+	// points on the floor, x and z); paused anywhere else.
+	std::vector<int> loud; int rising = -1; float quiet[2] = { 0,0 }, full[2] = { 0,0 };
+} g_dome_video;
+
+static float video_volume(const Vec3& eye)
+{
+	const DomeVideo& V = g_dome_video;
+	for (int r : V.loud) if (r == g_eye_room) return 1;
+	if (V.rising < 0 || V.rising != g_eye_room) return -1;
+	const float ax = V.full[0] - V.quiet[0], az = V.full[1] - V.quiet[1];
+	const float t = ((eye.x - V.quiet[0]) * ax + (eye.z - V.quiet[1]) * az) / (ax * ax + az * az);
+	const float k = std::min(std::max(t, 0.0f), 1.0f);
+	return k * k;		// it sounds like it grows evenly
+}
 const VideoFrame* g_video_now = nullptr;	// this frame's picture
 
 static inline Colour<float> dome_colour(const Vec3& d)		// d: unit, from the dome's middle
@@ -3820,7 +3836,7 @@ inline void transform_camera()
 
 	g_dome_seen = g_dome.on && (g_dome.room < 0 || room_seen(g_dome.room));
 	if (g_dome_video.on) {		// heard in the planetarium, faintly from the next room, paused further off
-		video_set_volume(!g_dome_seen ? 0 : g_eye_room == g_dome.room ? 1.0f : 0.3f);
+		video_set_volume(video_volume(g_camera_position));
 		g_video_now = video_frame();
 	}
 
@@ -3877,7 +3893,14 @@ static void keep_out_of_walls(Vec3& now)
 		for (const ZRay_Object& q : g_objects) {
 			if (q.pType == 3 || (!q.casts_shadows && q.tank < 0) || (q.material.glass > 0 && !g_option_glass)) continue;
 			float x, z, keep = YOU;		// the nearest point of it, seen from above
-			if (q.pType == 2) {
+			if (q.pType == 2 && q.material.geodesic > 0) {		// a dome: you're kept out of it only from outdoors, as wide as it is at your eyes
+				const Vec3 d = now - q.s;
+				if ((g_ground.on && g_ground.inside(now)) || d.dot(d) < q.radius_squared) continue;		// from the hall you walk in through it
+				const float h = now.y - q.s.y, w2 = q.radius_squared - h * h;
+				if (w2 <= 0) continue;
+				x = q.s.x; z = q.s.z; keep += std::sqrt(w2);
+			}
+			else if (q.pType == 2) {
 				const float R = std::sqrt(q.radius_squared);
 				if (q.s.y - R > knees || q.s.y + R < head) continue;
 				x = q.s.x; z = q.s.z; keep += R;
@@ -3906,6 +3929,15 @@ static void walk_on_ground(const Vec3& was, Vec3& now)
 	const bool in = G.inside(was), doorway = now.x > G.mouth_x0 + 10 && now.x < G.mouth_x1 - 10;
 	if (in ? now.z > G.mouth_z : doorway && now.z > G.mouth_z && was.z <= G.mouth_z) { now.y = in ? was.y : 0; return; }
 	now.y = G.y_at(now.x, now.z) - 100;
+}
+
+// For tests: walk in a straight line from `from` towards `to`, as the arrow keys would, and say where you got to.
+Vec3 bench_walk(Vec3 from, const Vec3& to)
+{
+	Vec3 p = from;
+	const float dx = to.x - from.x, dz = to.z - from.z, len = std::sqrt(dx * dx + dz * dz);
+	for (int n = 0; n < static_cast<int>(len / 5) + 1; n++) { const Vec3 was = p; p.x += 5 * dx / len; p.z += 5 * dz / len; keep_out_of_walls(p); if (g_ground.on) walk_on_ground(was, p); }
+	return p;
 }
 
 // For the benchmark: walk about at random inside. Nobody should get out except through the tunnel mouth.
@@ -4589,8 +4621,16 @@ void load_world(void)
 			if (v.hasKey("across")) g_dome_video.across = num(v["across"]);
 			if (v.hasKey("up")) g_dome_video.up = num(v["up"]);
 			if (v.hasKey("bright")) g_dome_video.bright = num(v["bright"]);
+			auto room_named = [](const std::string& n) { for (size_t i = 0; i < g_rooms.size(); i++) if (g_rooms[i].name == n) return static_cast<int>(i); return -1; };
+			if (v.hasKey("loud")) for (int i = 0; i < static_cast<int>(v["loud"].length()); i++) g_dome_video.loud.push_back(room_named(v["loud"][i].ToString()));
+			else g_dome_video.loud.push_back(g_dome.room);
+			if (v.hasKey("rising")) {
+				json::JSON& q = v["rising"];
+				g_dome_video.rising = room_named(q["room"].ToString());
+				for (int k = 0; k < 2; k++) { g_dome_video.quiet[k] = num(q["from"][k]); g_dome_video.full[k] = num(q["to"][k]); }
+			}
 			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);
-			if (g_dome_video.on) video_set_volume(0);		// until you're near
+			if (g_dome_video.on) video_set_volume(-1);		// until you're near
 		}
 	}
 

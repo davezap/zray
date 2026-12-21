@@ -229,8 +229,8 @@ const VideoFrame* video_frame()
 void video_set_volume(float v)
 {
 	if (!g) return;
+	const bool pause = v < 0;
 	v = std::min(std::max(v, 0.0f), 1.0f);
-	const bool pause = v <= 0;
 	if (pause != g->paused) {
 		g->paused = pause;
 		if (g->audio) { if (pause) SDL_PauseAudioStreamDevice(g->audio); else SDL_ResumeAudioStreamDevice(g->audio); }

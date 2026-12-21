@@ -9,7 +9,8 @@
 		"panda3.bmp",
 		"grass.bmp", "made:disc", "made:pitted"],
 	"dome": { "centre": [ -2700, 100, -844 ], "r": 750, "hole": [ -904, -784, -100, 100 ], "room": "planetarium", "bright": 1.0,
-		"video": { "file": [ "../planetarium.mp4", "textures/planetarium.mp4", "textures/STScI-01EVSBCPJWR8KMYGKSPJVQ8V6K.mp4" ], "across": 150, "up": 22, "bright": 1.0 } },
+		"video": { "file": [ "../planetarium.mp4", "textures/planetarium.mp4", "textures/STScI-01EVSBCPJWR8KMYGKSPJVQ8V6K.mp4" ], "across": 150, "up": 22, "bright": 1.0,
+			"loud": [ "planetarium", "planet hall" ], "rising": { "room": "spheres", "from": [ -1060, -1480 ], "to": [ -1696, -844 ] } } },
 	"rooms": [
 		{ "name": "cornell", "box": [ -402, -102, -1902, 102, 102, -1398 ], "sees": [ "elsewhere" ] },
 		{ "name": "corridor", "box": [ -1122, -102, -1872, -398, 102, -1418 ], "sees": [ "cornell", "elsewhere" ], "fog": 0 },

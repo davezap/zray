@@ -15,7 +15,7 @@
 	"rooms": [
 		{ "name": "cornell", "box": [ -802.0, -302.0, -1982.0, -398.0, 102, -1198.0 ], "sees": [ "elsewhere" ], "trim": false },
 		{ "name": "west hall", "box": [ -1122, -102, -1202, -398, 102, -918 ], "sees": [ "cornell", "spheres", "elsewhere" ] },
-		{ "name": "spheres", "box": [ -1698, -302, -982, -422, 102, 294 ], "sees": [ "west hall", "cornell" ], "fog": 0, "trim": false },
+		{ "name": "spheres", "box": [ -1698, -302, -982, -422, 102, 294 ], "sees": [ "west hall", "cornell" ], "seen from elsewhere": true, "fog": 0, "trim": false },
 		{ "name": "planet hall", "box": [ -1967, -102, -406, -1634, 102, -282 ], "sees": [ "spheres", "planetarium", "west hall" ], "fog": 0 },
 		{ "name": "planetarium", "box": [ -3452, -660, -1096, -1948, 860, 408 ], "sees": [ "planet hall", "spheres" ], "fog": 0 }
 	],

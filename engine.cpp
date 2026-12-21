@@ -702,7 +702,7 @@ std::vector<ZRay_Object*> g_view_spheres;
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
 // wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
 // frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
-struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; };	// fog: 0 = clear air in it, -1 = as the world
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; bool from_elsewhere = false; };	// from_elsewhere: seen from outside every room, though it doesn't see out	// fog: 0 = clear air in it, -1 = as the world
 std::vector<Room> g_rooms;
 int g_eye_room = -1;				// the room the eye is in this frame
 uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
@@ -3956,7 +3956,7 @@ inline void transform_camera()
 		const int at = room_at(g_camera.fp);
 		g_eye_room = at;
 		g_rooms_seen = at < 0 ? ROOM_ELSEWHERE : (1u << at);
-		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? (g_rooms[i].sees & ROOM_ELSEWHERE) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
+		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? ((g_rooms[i].sees & ROOM_ELSEWHERE) || g_rooms[i].from_elsewhere) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
 		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
 	}
 
@@ -4910,6 +4910,7 @@ void load_world(void)
 			Room R; R.name = j["name"].ToString();
 			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
+			R.from_elsewhere = j.hasKey("seen from elsewhere") && j["seen from elsewhere"].ToBool();
 			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
 			g_rooms.push_back(R);
 			if (j.hasKey("trim") && !j["trim"].ToBool())		// no glowing strip along this room's walls

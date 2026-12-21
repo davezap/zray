@@ -588,3 +588,9 @@ if you stepped into the Cornell box.) Now it goes by how far you are from the pl
 in: "heard": { "at": [ x, z ], "near": 150, "far": 1700 }. Full within 150, nothing (and the video paused) from 1700:
 it starts as you come along the hall past the neon sign, and is about a quarter up at the sphere room's door. The
 Cornell box's light 10% dimmer.
+
+**Fix: the sphere room's light popping on.** From the neon sign hall you can see down the new hall to the sphere
+room's door and the light coming out of it, but the sphere room wasn't on the list of what's seen from there, so its
+lamps were left out until you stepped into the new hall. A room can now say "seen from elsewhere": true, which puts
+it in view from outside every room without making everything outside in view from it (which cost the sphere room 3
+to 5 ms). Neon sign hall looking west 21 ms (from 16.6).

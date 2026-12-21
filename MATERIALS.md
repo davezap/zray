@@ -572,5 +572,5 @@ comes up from nothing to full as you walk along it to the sphere room.
 **The Cornell box, more like the classic one.** A cube now, 400 each way (500 tall poked out of the top of the hill),
 with its blocks where the original measurements put them (scaled from its 555): the short one front right, turned
 one way, the tall one back left, turned the other, so from the hall you see two faces of each. The light is warmer
-(1, 0.8, 0.55), and no trim. The bit of hall in front of it is as tall as the box, so from the hall you see all of it.
+(1, 0.68, 0.36), and no trim. The bit of hall in front of it is as tall as the box, so from the hall you see all of it.
 Looking in from the hall: 19 to 22 ms (18 before).

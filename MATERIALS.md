@@ -601,3 +601,16 @@ and planetarium full as before. Never in the first room or the neon sign hall.
 **SDL 3.4.22** (from 3.1.9, a preview built from source in January 2025): the official build for Visual Studio, in
 C:\Libs\SDL3-3.4.22. Nothing in zRay had to change. Same speed (start 26.2 ms, Cornell 20.4, spheres 29.4, planet
 hall 30.6, outside 23.3, both ways), the video's sound never ran dry in 15 s, and the walks all get through.
+
+**Starship corridor** (beyond the walkway's far end): a sliding door out of the planetarium into a ship's corridor,
+running 1800 long to your left and right. Consoles of dark glass on one wall (made:console, lit parts blink), a window
+in every section of the other, looking out at space at warp (worked out per ray from its direction: streaks rushing
+past, a glow ahead, a flash now and then). Ceiling light panels, glowing lines along the walls, a blue light from each
+window that flickers with the view, sealed doors at the ends, deck signs (made:signs, our own dot font). The door slides
+open as you come within 230 and shuts behind you with a whoosh; inside, the music stops and the ship hums (both sounds
+made as they play, sound.cpp: nothing recorded). While the door is shut the two rooms don't see each other, so neither
+costs anything from the other side.
+- Corridor views 17 to 23 ms (looking along it 22, at a window 18, at a console 20). Glass in the windows was tried and
+  dropped: its reflections took the window view from 17 to 41 ms.
+- Other rooms within about 1 ms of before (start 26.5 / 27.6, Cornell 21.1 / 21.5, spheres 30.3 / 31.2, outside
+  23.7 / 24.6, before / after; the PC was noisy by about 1.5 ms). Start-up's bounced light takes 0.9 s longer (37 lamps, from 19).

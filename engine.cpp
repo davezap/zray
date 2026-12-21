@@ -2289,7 +2289,9 @@ static float lamp_on(const Light& L, const Vec3& p, const Vec3& nu)
 // The walls the light bounces between, as they stood when they were noted down: a refresh (below) works from its own
 // copy, on other threads, while the real ones may be moving.
 // A ball you can push stands in as a box of six (see bake_bounce): `off` is where a side starts from the ball's middle.
-struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; Vec3 off = { 0,0,0 }; };
+struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; Vec3 off = { 0,0,0 }; bool away = false; };	// away: a ball outside the rooms that are redone, left out
+extern uint32_t g_bounce_rooms;
+static inline bool bounce_listed(int room) { return room >= 0 && (g_bounce_rooms & (1u << room)); }
 std::vector<int> g_bounce_ball;				// per object: for a ball that stands in as a box, its six sides' first cell (2 x 2 each); else -1
 struct BounceLamp { Light L; size_t at; };		// `at`: where it is in g_lights
 std::vector<BounceWall> g_bounce_walls;
@@ -2306,7 +2308,7 @@ static int bounce_nearest(const std::vector<BounceWall>& walls, const Vec3& p, c
 		const int k = among ? (*among)[q] : static_cast<int>(q);
 		const BounceWall& w = walls[k];
 		const float D = d.dot(w.nu);
-		if (D <= 0 || k == self) continue;
+		if (D <= 0 || k == self || w.away) continue;
 		const float s = (w.s - p).dot(w.nu) / D;
 		if (s <= 0.01f || s >= t) continue;
 		const Vec3 r = p + d * s - w.s;
@@ -2339,7 +2341,7 @@ static void bounce_look(const std::vector<BounceWall>& walls, int32_t* sees, con
 		const int k = among ? (*among)[q] : static_cast<int>(q);
 		const BounceWall& w = walls[k];
 		const Vec3 r = w.s - p;
-		if (k == self || r.dot(w.nu) <= 0) continue;
+		if (k == self || w.away || r.dot(w.nu) <= 0) continue;
 		const float at = r.dot(out), da = w.dA.dot(out), db = w.dB.dot(out);
 		if (at + std::max(da, 0.0f) + std::max(db, 0.0f) >= -0.01f) ahead.push_back(k);
 	}
@@ -2439,7 +2441,7 @@ static void bake_bounce()
 		for (int f = 0; f < 6; f++) {		// +x, -x, +y, -y, +z, -z: the way out of each
 			const Vec3 n = axis[f / 2] * (f & 1 ? -1.0f : 1.0f), a = axis[(f / 2 + 1) % 3], b = axis[(f / 2 + 2) % 3];
 			const Vec3 off = n * h - a * h - b * h;
-			BounceWall w = { o.s + off, a * (2 * h), b * (2 * h), a, b, n * -1.0f, 2 * h, 2 * h, { albedo[0], albedo[1], albedo[2] }, false, obj_id(&o), o.room, BounceGrid(), off };
+			BounceWall w = { o.s + off, a * (2 * h), b * (2 * h), a, b, n * -1.0f, 2 * h, 2 * h, { albedo[0], albedo[1], albedo[2] }, false, obj_id(&o), o.room, BounceGrid(), off, !bounce_listed(o.room) };
 			add(w, 2, 2);
 		}
 	}
@@ -2635,7 +2637,8 @@ static void bounce_block(size_t body)
 {
 	const physics::Body& B = g_phys.bodies[body];
 	if (B.fixed || body >= g_bounce_spots.size() || !g_bounce_rooms) return;
-	if (!B.asleep) {		// what's being worked out has it in the wrong place now
+	if (!B.asleep) {		// what's being worked out has it in the wrong place now (if it's in one of those rooms)
+		if (!bounce_listed(g_objects[B.parts[0]].room) && !bounce_listed(g_bounce_spots[body].room)) return;
 		if (g_bounce_refresh && !g_bounce_refresh->fading) g_bounce_refresh->stop = true;
 		return;
 	}
@@ -2683,11 +2686,11 @@ static float bounce_refresh()
 		return std::max(left, 0.0f);
 	}
 	if (!g_bounce_redo || g_bounce_sum.empty()) return -1;
-	for (const physics::Body& B : g_phys.bodies) if (!B.fixed && !B.asleep) return -1;
+	for (size_t b = 0; b < g_phys.bodies.size(); b++) { const physics::Body& B = g_phys.bodies[b]; if (!B.fixed && !B.asleep && (bounce_listed(g_objects[B.parts[0]].room) || (b < g_bounce_spots.size() && bounce_listed(g_bounce_spots[b].room)))) return -1; }	// only the ones in the rooms being redone
 	g_bounce_refresh = std::make_unique<BounceRefresh>();
 	BounceRefresh& R = *g_bounce_refresh;
 	R.rooms = g_bounce_redo; g_bounce_redo = 0;
-	for (BounceWall& w : g_bounce_walls) if (g_objects[w.id].movable) { w.s = g_objects[w.id].s + w.off; w.room = g_objects[w.id].room; }
+	for (BounceWall& w : g_bounce_walls) if (g_objects[w.id].movable) { w.s = g_objects[w.id].s + w.off; w.room = g_objects[w.id].room; if (g_bounce_ball[w.id] >= 0) w.away = !bounce_listed(w.room); }
 	R.walls = g_bounce_walls; R.lamps = g_bounce_from;
 	g_bounce_job = std::async(std::launch::async, [&R]() { bounce_refresh_work(R); });
 	return -1;

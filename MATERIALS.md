@@ -711,3 +711,8 @@ start-up's bounced light 2.6 s (from 2.4: 18 balls, 432 more cells).
 
 **The whale has a name:** the cargo bay sign's small line reads "GRACIE  QUIET PLEASE" (was "HUMPBACK WHALES  QUIET
 PLEASE"), made:signs2 in starship.h.
+
+**Balls, only in the rooms redone.** A ball's box counts only while the ball is in a room "bounce" lists (the Cornell
+box, the west hall), so the sphere room's light is as it was, and there's no dark patch left where a ball was taken
+from. A refresh waits only for things moving in those rooms: a ball still rolling in the sphere room doesn't hold up
+the Cornell box. Start-up's bounced light 2.4 s again.

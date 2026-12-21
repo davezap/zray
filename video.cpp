@@ -3,7 +3,7 @@
 #include <algorithm>
 
 #ifndef ZRAY_VIDEO
-bool video_open(const char*, bool) { return false; }
+bool video_open(const char*, bool, double) { return false; }
 void video_close() {}
 const VideoFrame* video_frame() { return nullptr; }
 void video_set_volume(float) {}
@@ -33,7 +33,7 @@ extern "C" {
 
 namespace {
 
-constexpr int MAX_W = 1920;			// bigger videos are scaled down to this
+constexpr int MAX_W = 3840;			// bigger videos are scaled down to this (a 360 degree video needs all of 4K)
 constexpr int QUEUE = 6;			// frames decoded ahead
 constexpr double AUDIO_AHEAD = 0.5;	// seconds of sound queued ahead
 constexpr int RATE = 48000;
@@ -161,7 +161,7 @@ bool ffmpeg_found()
 
 }	// namespace
 
-bool video_open(const char* path, bool sound)
+bool video_open(const char* path, bool sound, double start)
 {
 	video_close();
 	std::error_code ec;
@@ -184,6 +184,10 @@ bool video_open(const char* path, bool sound)
 			P->audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
 			if (P->audio) SDL_ResumeAudioStreamDevice(P->audio);
 		}
+	}
+	if (start > 0 && start < P->duration) {		// begin part way in: its time stamps then count from there
+		av_seek_frame(P->fmt, -1, static_cast<int64_t>(start * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+		P->loop_base = -start;
 	}
 	P->started = std::chrono::steady_clock::now();
 	printf("video: %s, %dx%d shown at %dx%d, %.0f s, %s\n", path, P->vdec->width, P->vdec->height, P->W, P->H, P->duration, P->audio ? "with sound" : "no sound");

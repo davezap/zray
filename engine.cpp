@@ -731,6 +731,12 @@ static inline Colour<float> dome_colour(const Vec3& d)		// d: unit, from the dom
 	if (!F || F->px.empty()) return c;
 	const float k = Pi / 180;
 	const float yaw = std::atan2(d.z, -d.x), pitch = std::asin(std::min(std::max(-d.y, -1.0f), 1.0f));	// facing -x; y points down
+	if (F->w == 2 * F->h) {		// a 360 degree video (equirectangular): all round, its middle straight ahead
+		const float u = 0.5f + yaw / (2 * Pi), v = 0.5f - pitch / Pi;
+		const uint32_t p = F->px[std::min(static_cast<size_t>(v * F->h), static_cast<size_t>(F->h - 1)) * F->w + std::min(static_cast<size_t>(u * F->w), static_cast<size_t>(F->w - 1))];
+		const float s = g_dome_video.bright / 255;
+		return { 0, s * (p & 255), s * ((p >> 8) & 255), s * ((p >> 16) & 255) };
+	}
 	const float wide = g_dome_video.across * k, high = wide * F->h / F->w;
 	const float u = 0.5f + yaw / wide, v = 0.5f - (pitch - g_dome_video.up * k) / high;
 	if (u <= 0 || u >= 1 || v <= 0 || v >= 1) return c;
@@ -4576,7 +4582,7 @@ void load_world(void)
 			if (v.hasKey("across")) g_dome_video.across = num(v["across"]);
 			if (v.hasKey("up")) g_dome_video.up = num(v["up"]);
 			if (v.hasKey("bright")) g_dome_video.bright = num(v["bright"]);
-			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound);
+			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);
 			if (g_dome_video.on) video_set_volume(0);		// until you're near
 		}
 	}

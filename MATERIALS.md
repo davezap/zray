@@ -431,3 +431,10 @@ rest of the world. Without FFmpeg, or without the file, the dome shows stars as 
 
 **Also:** the hall's ceiling now reaches the sphere room's doorway (the stars showed through a gap above it), and
 the walkway is the same grey as the sphere room's path, with only a faint glow of its own.
+
+**The video:** Hubble's "Flight Through the Orion Nebula" (STScI), 3840 x 1920 at 60 frames a second, 137 s, kept
+in textures/ (not in the repository). It's a 360 degree video, so it's wrapped round the whole dome, its middle
+straight ahead along the walkway, and you fly through the nebula as you walk. A 2:1 video is taken to be 360
+degree; any other shape is shown as the curved screen. "start" (seconds) begins part way in. Decoding 4K at 60
+frames a second takes about a third of 4 threads (3x faster than it plays, on its own). On the walkway 9 to 11 ms
+a frame with it, 7 to 8 with stars.

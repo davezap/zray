@@ -578,3 +578,7 @@ Looking in from the hall: 19 to 22 ms (18 before).
 **And its light reaches the floor.** A glowing panel's light fades to nothing at its "reach" (460), and in the taller
 box the floor is 400 below it, so it got almost none: no clear shadows round the blocks. Reach 800 now: the floor's
 lit and the blocks' shadows show. 18 to 20 ms.
+
+**And deeper.** The classic picture's camera stands well back from the box's open front. The hall won't let you stand
+back that far, so the box is 380 deeper instead and everything in it (back wall, light, blocks) is that much further
+from you: from the hall it looks much as from that camera. 780 deep now. From the hall 18.5 to 21 ms.

@@ -700,3 +700,11 @@ picture is as before, to within 1/255. Pushing it again part way through gives t
 world or closing part way through is safe.
 
 **Tried:** low-priority threads. Just as quick on an idle laptop, but 37 s with other programs using the processor.
+
+**Balls block and throw bounced light.** Roll a ball into the Cornell box and it now stands in the bounced light as
+a small box of six sides, 1.6 times its radius across, 2 x 2 cells a side: it's in the way of light coming off the
+walls (and of the lamps, for that), it throws its own colour (a shiny ball counts as a dull one of its colour), and
+the ball itself is lit by what lands on its box's sides. A ball coming to rest redoes the light like a block does.
+Under the gold ball the floor gets darker and the block beside it picks up gold (up to 42/255 off without it).
+Frames the same (Cornell box with the ball in it 22.3 / 22.7 ms, with and without); the redo 341 ms (from 351);
+start-up's bounced light 2.6 s (from 2.4: 18 balls, 432 more cells).

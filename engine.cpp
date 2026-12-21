@@ -2255,7 +2255,8 @@ static inline float panel_light(const Light& L, const Vec3& d, float len)
 //
 // A block you've pushed somewhere else: see bounce_refresh_work().
 //
-// What it leaves out: the box and the ball don't throw colour on the walls, and daylight at the tunnel mouth has its own rule.
+// The balls you can push stand in as small boxes, so they block it and throw their colour too (see bake_bounce()).
+// What it leaves out: the spinning box and the bouncing ball don't throw colour on the walls, and daylight at the tunnel mouth has its own rule.
 bool g_option_bounce = true;
 float g_bounce = 0;					// strength, from world.json. 0 = this world doesn't have it
 float g_bounce_ambient = 1;			// how much of the plain ambient light is left when it's on
@@ -2287,7 +2288,9 @@ static float lamp_on(const Light& L, const Vec3& p, const Vec3& nu)
 
 // The walls the light bounces between, as they stood when they were noted down: a refresh (below) works from its own
 // copy, on other threads, while the real ones may be moving.
-struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; };
+// A ball you can push stands in as a box of six (see bake_bounce): `off` is where a side starts from the ball's middle.
+struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; Vec3 off = { 0,0,0 }; };
+std::vector<int> g_bounce_ball;				// per object: for a ball that stands in as a box, its six sides' first cell (2 x 2 each); else -1
 struct BounceLamp { Light L; size_t at; };		// `at`: where it is in g_lights
 std::vector<BounceWall> g_bounce_walls;
 std::vector<BounceLamp> g_bounce_from;		// the lamps, where they were at the start (the first one goes with the camera)
@@ -2391,6 +2394,7 @@ static void bake_bounce()
 	bounce_stop();
 	g_bounce_grid.assign(g_objects.size(), BounceGrid()); g_bounce_by_lamp.clear(); g_bounce_sum.clear(); g_bounce_lamps.clear();
 	g_bounce_walls.clear(); g_bounce_direct.clear();
+	g_bounce_ball.assign(g_objects.size(), -1);
 	if (g_bounce <= 0) return;
 	const auto t0 = std::chrono::steady_clock::now();
 
@@ -2398,22 +2402,46 @@ static void bake_bounce()
 	struct Job { int wall, row; };
 	std::vector<Job> jobs;
 	size_t cells = 0;
+	auto picture = [](const ZRay_Object& o, float* albedo) {		// the picture's average colour
+		if (o.SurfaceTexture < 0 || o.SurfaceTexture >= static_cast<int32_t>(g_textures_cnt)) return;
+		const Texture& T = *g_textures[o.SurfaceTexture];
+		double sum[3] = { 0,0,0 }; size_t n = 0;
+		for (size_t k = 0; k < static_cast<size_t>(T.bmWidth) * T.bmHeight; k += 97, n++) { const Colour<BYTE>& c = T.pixels()[k]; sum[0] += c.r; sum[1] += c.g; sum[2] += c.b; }
+		for (int c = 0; c < 3; c++) albedo[c] *= static_cast<float>(sum[c] / (255.0 * std::max<size_t>(n, 1)));
+	};
+	auto add = [&](BounceWall& w, int W, int H) {
+		BounceGrid& G = w.G;
+		G.W = W; G.H = H; G.first = cells; cells += static_cast<size_t>(W) * H;
+		for (int j = 0; j < H; j++) jobs.push_back({ static_cast<int>(walls.size()), j });
+		walls.push_back(w);
+	};
 	for (auto& o : g_objects) {
 		if (o.pType != 1 || !o.casts_shadows || !o.shades || is_dynamic_object(&o) || (g_ground.on && !o.indoors) || o.dA_len > BIG_PLANE || o.dB_len > BIG_PLANE) continue;
 		BounceWall w = { o.s, o.dA, o.dB, o.dAu, o.dBu, o.nu, o.dA_len, o.dB_len, { o.colour.r, o.colour.g, o.colour.b }, o.material.reflect >= 0.5f, obj_id(&o), o.room, BounceGrid() };
-		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {		// the picture's average colour
-			const Texture& T = *g_textures[o.SurfaceTexture];
-			double sum[3] = { 0,0,0 }; size_t n = 0;
-			for (size_t k = 0; k < static_cast<size_t>(T.bmWidth) * T.bmHeight; k += 97, n++) { const Colour<BYTE>& c = T.pixels()[k]; sum[0] += c.r; sum[1] += c.g; sum[2] += c.b; }
-			for (int c = 0; c < 3; c++) w.albedo[c] *= static_cast<float>(sum[c] / (255.0 * std::max<size_t>(n, 1)));
-		}
+		picture(o, w.albedo);
 		for (float& a : w.albedo) a = std::min(a * (1 - o.material.reflect) + 0.5f * o.material.reflect, 0.9f);
-		BounceGrid& G = w.G;
-		G.W = std::max(2, static_cast<int>(std::ceil(o.dA_len / BOUNCE_CELL))); G.H = std::max(2, static_cast<int>(std::ceil(o.dB_len / BOUNCE_CELL)));
-		G.first = cells; cells += static_cast<size_t>(G.W) * G.H;
-		g_bounce_grid[w.id] = G;
-		for (int j = 0; j < G.H; j++) jobs.push_back({ static_cast<int>(walls.size()), j });
-		walls.push_back(w);
+		add(w, std::max(2, static_cast<int>(std::ceil(o.dA_len / BOUNCE_CELL))), std::max(2, static_cast<int>(std::ceil(o.dB_len / BOUNCE_CELL))));
+		g_bounce_grid[w.id] = walls.back().G;
+	}
+	// The balls you can push: each stands in as a box of six sides, 1.6 times its radius across (about as much in the
+	// way as the ball), 2 x 2 cells a side. They're in the way of the light, they throw their colour, and the ball is
+	// lit by what lands on them. A shiny ball counts as a dull one of its colour: what it shows is mostly the room.
+	for (const physics::Body& B : g_phys.bodies) {
+		if (!B.ball || B.fixed || B.parts.empty()) continue;
+		const ZRay_Object& o = g_objects[B.parts[0]];
+		if (o.pType != 2 || !o.casts_shadows || (g_ground.on && !o.indoors)) continue;
+		const float h = 0.8f * std::sqrt(o.radius_squared);
+		float albedo[3] = { o.colour.r, o.colour.g, o.colour.b };
+		picture(o, albedo);
+		for (float& a : albedo) a = std::min(a * (1 - 0.2f * o.material.reflect), 0.9f);
+		g_bounce_ball[obj_id(&o)] = static_cast<int>(cells);
+		const Vec3 axis[3] = { { 1,0,0 }, { 0,1,0 }, { 0,0,1 } };
+		for (int f = 0; f < 6; f++) {		// +x, -x, +y, -y, +z, -z: the way out of each
+			const Vec3 n = axis[f / 2] * (f & 1 ? -1.0f : 1.0f), a = axis[(f / 2 + 1) % 3], b = axis[(f / 2 + 2) % 3];
+			const Vec3 off = n * h - a * h - b * h;
+			BounceWall w = { o.s + off, a * (2 * h), b * (2 * h), a, b, n * -1.0f, 2 * h, 2 * h, { albedo[0], albedo[1], albedo[2] }, false, obj_id(&o), o.room, BounceGrid(), off };
+			add(w, 2, 2);
+		}
 	}
 	const size_t on_walls = cells;
 	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
@@ -2606,7 +2634,7 @@ static void bounce_note_blocks()
 static void bounce_block(size_t body)
 {
 	const physics::Body& B = g_phys.bodies[body];
-	if (B.ball || B.fixed || body >= g_bounce_spots.size() || !g_bounce_rooms) return;
+	if (B.fixed || body >= g_bounce_spots.size() || !g_bounce_rooms) return;
 	if (!B.asleep) {		// what's being worked out has it in the wrong place now
 		if (g_bounce_refresh && !g_bounce_refresh->fading) g_bounce_refresh->stop = true;
 		return;
@@ -2655,11 +2683,11 @@ static float bounce_refresh()
 		return std::max(left, 0.0f);
 	}
 	if (!g_bounce_redo || g_bounce_sum.empty()) return -1;
-	for (const physics::Body& B : g_phys.bodies) if (!B.ball && !B.fixed && !B.asleep) return -1;
+	for (const physics::Body& B : g_phys.bodies) if (!B.fixed && !B.asleep) return -1;
 	g_bounce_refresh = std::make_unique<BounceRefresh>();
 	BounceRefresh& R = *g_bounce_refresh;
 	R.rooms = g_bounce_redo; g_bounce_redo = 0;
-	for (BounceWall& w : g_bounce_walls) if (g_objects[w.id].movable) { w.s = g_objects[w.id].s; w.room = g_objects[w.id].room; }
+	for (BounceWall& w : g_bounce_walls) if (g_objects[w.id].movable) { w.s = g_objects[w.id].s + w.off; w.room = g_objects[w.id].room; }
 	R.walls = g_bounce_walls; R.lamps = g_bounce_from;
 	g_bounce_job = std::async(std::launch::async, [&R]() { bounce_refresh_work(R); });
 	return -1;
@@ -2684,7 +2712,7 @@ static void add_up_bounce()
 	if (left == 0) g_bounce_refresh.reset();		// all new
 }
 
-static inline bool bounced_on(const ZRay_Object* face) { return g_bounce_grid[obj_id(face)].W || is_dynamic_object(face); }
+static inline bool bounced_on(const ZRay_Object* face) { const int id = obj_id(face); return g_bounce_grid[id].W || (static_cast<size_t>(id) < g_bounce_ball.size() && g_bounce_ball[id] >= 0) || is_dynamic_object(face); }
 
 // The bounced light at u, v on a face, whose normal there (into the surface) is n. False = none worked out for it.
 static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3& n, Rgb4& out)
@@ -2701,6 +2729,16 @@ static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3
 #else
 		for (int k = 0; k < 4; k++) out.c[k] = a[0].c[k] * w[0] + a[1].c[k] * w[1] + b[0].c[k] * w[2] + b[1].c[k] * w[3];
 #endif
+		return true;
+	}
+	if (const int first = static_cast<size_t>(obj_id(face)) < g_bounce_ball.size() ? g_bounce_ball[obj_id(face)] : -1; first >= 0) {		// a ball you can push: its box's sides, as the ball's six sides below
+		const float q[3] = { -n.x, -n.y, -n.z };
+		out = Rgb4();
+		for (int k = 0; k < 3; k++) {
+			const Rgb4* f = &g_bounce_sum[first + 4 * (k * 2 + (q[k] < 0))];
+			const float w = 0.25f * q[k] * q[k];
+			for (int c = 0; c < 4; c++) out.c[c] += (f[0].c[c] + f[1].c[c] + f[2].c[c] + f[3].c[c]) * w;
+		}
 		return true;
 	}
 	if (!is_dynamic_object(face)) return false;
@@ -4667,6 +4705,17 @@ Vec3 bench_push_walk(Vec3 from, const Vec3& to, float after, std::vector<float>&
 	for (float t = 0; t < after; t += 1.0f / 60) { g_phys.step(1.0f / 60); place_bodies(); }
 	moved.clear(); for (size_t i = 0; i < start.size(); i++) moved.push_back((g_phys.bodies[i].c - start[i]).len());
 	return p;
+}
+
+// For tests: put the `n`th ball you can push at x, z (no walls in the way), and let it settle. False if there's no such ball.
+bool bench_put_ball(int n, float x, float z)
+{
+	for (physics::Body& B : g_phys.bodies) if (B.ball && !B.fixed && n-- == 0) {
+		B.nudge(physics::V2{ x, z } - B.c); place_bodies();
+		for (float t = 0; t < 2; t += 1.0f / 60) { g_phys.step(1.0f / 60); place_bodies(); }
+		return true;
+	}
+	return false;
 }
 
 // For tests: walk in a straight line from `from` towards `to`, as the arrow keys would, and say where you got to.

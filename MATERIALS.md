@@ -348,3 +348,17 @@ nearly white so they look like the light, not a cream ball.
 **Cost:** looking across the room, 25 to 30 ms; close to the big gold ball with a mirror behind, 40 ms. Each light
 ball costs about 6 ms there, which is why there are four and not six (six: 50 to 75 ms). See OPTIMIZATIONS.md
 change 16 for what was done to get there.
+
+**Made darker, the same evening.** The walls and ceiling are now nearly black, and so is the floor, except for a
+grey disc 1000 across in the middle that all the balls stand on. From the doorway the room's edges can't be seen, so
+it seems to go on. The disc is a picture made at start-up (`"made:disc"` in the textures list: a white disc on black,
+with a soft edge), laid over the floor, so it costs nothing more than any textured floor.
+
+The mist that fills the rest of the hill was lighting those dark walls grey, so a room may now have its own clear
+air (`"fog": 0` in its entry in "rooms"); the sphere room and the corridor to it have. That also made it faster:
+
+| view | before | after |
+|---|---|---|
+| across the room | 27 ms | 17.5 ms |
+| looking north | 35 ms | 21 ms |
+| from the doorway | 45 ms | 25 ms |

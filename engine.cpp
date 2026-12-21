@@ -696,8 +696,9 @@ std::vector<ZRay_Object*> g_view_spheres;
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
 // wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
 // frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
-struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; };
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; };	// fog: times the world's while the eye is in it, -1 = as the world
 std::vector<Room> g_rooms;
+int g_eye_room = -1;				// the room the eye is in this frame
 uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
 constexpr uint32_t ROOM_ELSEWHERE = 1u << 31;
 
@@ -1592,6 +1593,7 @@ float g_fog_sigma = 0;					// density this frame, 0 = off
 static void build_fog()
 {
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
+	if (g_eye_room >= 0 && g_rooms[g_eye_room].fog >= 0) g_fog_sigma *= g_rooms[g_eye_room].fog;	// a room with clear air
 	g_haze_sigma = std::max(g_haze_density * g_fog, 1e-9f);
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
@@ -3737,9 +3739,10 @@ inline void transform_camera()
 	extern bool shut_in(const Vec3& eye);
 	const bool no_outside = shut_in(g_camera.fp);
 
-	g_rooms_seen = ~0u;
+	g_rooms_seen = ~0u; g_eye_room = -1;
 	if (!g_rooms.empty()) {
 		const int at = room_at(g_camera.fp);
+		g_eye_room = at;
 		g_rooms_seen = at < 0 ? ROOM_ELSEWHERE : (1u << at);
 		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? (g_rooms[i].sees & ROOM_ELSEWHERE) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
 		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
@@ -4404,7 +4407,7 @@ void load_world(void)
 		std::shared_ptr<Texture>& slot = g_textures[g_textures_cnt++];		// every name gets a slot, as objects refer to them by number
 		if (known != g_texture_cache.end()) { slot = known->second; continue; }
 		slot = std::make_shared<Texture>();
-		if (!load_texture(*slot, j.ToString())) {
+		if (!made_texture(*slot, j.ToString()) && !load_texture(*slot, j.ToString())) {
 			SDL_Log("No picture %s%s, so a plain pattern stands in for it.", ASSETS_PATH, j.ToString().c_str());
 			stand_in_texture(*slot, j.ToString());
 		}
@@ -4443,6 +4446,7 @@ void load_world(void)
 			Room R; R.name = j["name"].ToString();
 			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
+			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
 			g_rooms.push_back(R);
 		}
 		size_t i = 0;

@@ -243,6 +243,28 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 	return false;
 }
 
+// Pictures made here rather than loaded, named "made:...". "made:disc" is a white disc on black that fills the picture,
+// with a soft edge a texel wide, for a round patch on a floor.
+inline bool made_texture(Texture& T, const std::string& name)
+{
+	if (name != "made:disc") return false;
+	const int N = 1024;
+	T = Texture();
+	T.colour_mips.push_back({ N, N, std::vector<Colour<BYTE>>(static_cast<size_t>(N) * N) });
+	T.filename = name;
+	T.bmWidth = T.bmHeight = N;
+	T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmType = SDL_PIXELFORMAT_ABGR32; T.bmWidthBytes = N * 4;
+	T.mat_diffuse = { 100,0,0 };
+	const float c = N * 0.5f, R = c - 2;
+	for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+		const float d = std::sqrt((x + 0.5f - c) * (x + 0.5f - c) + (y + 0.5f - c) * (y + 0.5f - c));
+		const BYTE v = static_cast<BYTE>(255 * std::min(std::max(R - d + 0.5f, 0.0f), 1.0f));
+		Colour<BYTE>& px = T.colour_mips[0].c[x + y * N];
+		px.r = px.g = px.b = v; px.a = 255;
+	}
+	return true;
+}
+
 // When a picture isn't there: a plain pattern in its place, so the world still works. The pictures aren't in the repo,
 // because most of them aren't ours to give away. Which pattern depends on words in the file's name.
 inline void stand_in_texture(Texture& T, const std::string& name)

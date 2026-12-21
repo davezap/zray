@@ -582,3 +582,9 @@ lit and the blocks' shadows show. 18 to 20 ms.
 **And deeper.** The classic picture's camera stands well back from the box's open front. The hall won't let you stand
 back that far, so the box is 380 deeper instead and everything in it (back wall, light, blocks) is that much further
 from you: from the hall it looks much as from that camera. 780 deep now. From the hall 18.5 to 21 ms.
+
+**The video's sound by how near you are.** (It rose along the old hall to the sphere room, by room, and stopped dead
+if you stepped into the Cornell box.) Now it goes by how far you are from the planet hall's door, whatever room you're
+in: "heard": { "at": [ x, z ], "near": 150, "far": 1700 }. Full within 150, nothing (and the video paused) from 1700:
+it starts as you come along the hall past the neon sign, and is about a quarter up at the sphere room's door. The
+Cornell box's light 10% dimmer.

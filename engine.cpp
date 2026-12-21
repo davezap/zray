@@ -725,19 +725,19 @@ ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shad
 // degrees above the walkway, `across` degrees wide. Round it, the stars.
 struct DomeVideo {
 	std::string file; float across = 150, up = 20, bright = 1; bool on = false;
-	// Where it's heard: full in `loud` rooms; in the `rising` rooms, from nothing at `quiet` to full at `full` (two
-	// points on the floor, x and z); paused anywhere else. Full is `volume`.
-	std::vector<int> loud, rising; float quiet[2] = { 0,0 }, full[2] = { 0,0 }, volume = 1;
+	// Where it's heard: full in `loud` rooms; elsewhere by how far you are from `at` (x and z on the floor): full
+	// within `near`, nothing (and paused) from `far` on. Full is `volume`.
+	std::vector<int> loud; float at[2] = { 0,0 }, near_ = 0, far_ = 0, volume = 1;
 } g_dome_video;
 
 static float video_volume(const Vec3& eye)
 {
 	const DomeVideo& V = g_dome_video;
 	for (int r : V.loud) if (r == g_eye_room) return V.volume;
-	if (std::find(V.rising.begin(), V.rising.end(), g_eye_room) == V.rising.end() || g_eye_room < 0) return -1;
-	const float ax = V.full[0] - V.quiet[0], az = V.full[1] - V.quiet[1];
-	const float t = ((eye.x - V.quiet[0]) * ax + (eye.z - V.quiet[1]) * az) / (ax * ax + az * az);
-	const float k = std::min(std::max(t, 0.0f), 1.0f);
+	if (V.far_ <= V.near_) return -1;
+	const float d = std::hypot(eye.x - V.at[0], eye.z - V.at[1]);
+	if (d >= V.far_) return -1;
+	const float k = std::min((V.far_ - d) / (V.far_ - V.near_), 1.0f);
 	return k * k * V.volume;		// it sounds like it grows evenly
 }
 const VideoFrame* g_video_now = nullptr;	// this frame's picture
@@ -4986,12 +4986,10 @@ void load_world(void)
 			auto room_named = [](const std::string& n) { for (size_t i = 0; i < g_rooms.size(); i++) if (g_rooms[i].name == n) return static_cast<int>(i); return -1; };
 			if (v.hasKey("loud")) for (int i = 0; i < static_cast<int>(v["loud"].length()); i++) g_dome_video.loud.push_back(room_named(v["loud"][i].ToString()));
 			else g_dome_video.loud.push_back(g_dome.room);
-			if (v.hasKey("rising")) {
-				json::JSON& q = v["rising"];
-				g_dome_video.rising.clear();
-				if (q["room"].JSONType() == json::JSON::Class::Array) for (int i = 0; i < static_cast<int>(q["room"].length()); i++) g_dome_video.rising.push_back(room_named(q["room"][i].ToString()));
-				else g_dome_video.rising.push_back(room_named(q["room"].ToString()));
-				for (int k = 0; k < 2; k++) { g_dome_video.quiet[k] = num(q["from"][k]); g_dome_video.full[k] = num(q["to"][k]); }
+			if (v.hasKey("heard")) {		// { "at": [ x, z ], "near": full within, "far": silent from }
+				json::JSON& q = v["heard"];
+				for (int k = 0; k < 2; k++) g_dome_video.at[k] = num(q["at"][k]);
+				g_dome_video.near_ = num(q["near"]); g_dome_video.far_ = num(q["far"]);
 			}
 			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);
 			if (g_dome_video.on) video_set_volume(-1);		// until you're near

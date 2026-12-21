@@ -4350,7 +4350,7 @@ static void load_glow(json::JSON& world)
 		NeonSign S;
 		if (j.hasKey("text")) {
 			S.text = j["text"].ToString();
-			auto ink = [](const std::string& c) { return c == "pink" ? NeonSign::PINK : c == "amber" ? NeonSign::AMBER : c == "green" ? NeonSign::GREEN : NeonSign::BLUE; };
+			auto ink = [](const std::string& c) { return c == "pink" ? NeonSign::PINK : c == "amber" ? NeonSign::AMBER : c == "green" ? NeonSign::GREEN : c == "red" ? NeonSign::RED : NeonSign::BLUE; };
 			S.ink = ink(j.hasKey("colour") ? j["colour"].ToString() : "blue");
 			S.ink2 = j.hasKey("colour2") ? ink(j["colour2"].ToString()) : S.ink;
 		}

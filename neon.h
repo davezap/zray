@@ -21,7 +21,7 @@ struct NeonSign
 	std::string text;	// empty: the zRay sign. Otherwise these words: capitals, spaces, < > for arrows, | to change colour
 	int ink = 0, ink2 = 0;		// the words' colour, and after a | in them
 	static constexpr float THICK = 0.7f, OUT = 4.5f;						// radius of the glass, and how far out its middle is
-	enum { BLUE, PINK, AMBER, GREEN, POST };
+	enum { BLUE, PINK, AMBER, GREEN, RED, POST };
 	struct Tube { Vec3 a, b; int colour; };
 	std::vector<Tube> tubes;
 
@@ -41,7 +41,7 @@ struct NeonSign
 
 	static const float* colour(int c)
 	{
-		static const float C[4][3] = { { 0.02f, 0.6f, 1.0f }, { 1.0f, 0.08f, 0.55f }, { 1.0f, 0.6f, 0.1f }, { 0.1f, 1.0f, 0.3f } };
+		static const float C[5][3] = { { 0.02f, 0.6f, 1.0f }, { 1.0f, 0.08f, 0.55f }, { 1.0f, 0.6f, 0.1f }, { 0.1f, 1.0f, 0.3f }, { 1.0f, 0.05f, 0.02f } };
 		return C[c];
 	}
 
@@ -66,7 +66,7 @@ struct NeonSign
 			default: s.clear(); return 6;		// a space
 			}
 		};
-		const float k = 30.0f / 14;
+		const float k = 12.0f / 14;		// letters 12 high: the glass is as thick as the zRay sign's, for their size
 		float x = 0;
 		int now = ink;
 		for (char c : text) {
@@ -89,7 +89,7 @@ struct NeonSign
 			letter_strokes();
 			bx0 = by0 = 1e9f; bx1 = by1 = -1e9f;
 			for (const Tube& q : tubes) for (const Vec3& p : { q.a, q.b }) { bx0 = std::min(bx0, p.x); bx1 = std::max(bx1, p.x); by0 = std::min(by0, p.y); by1 = std::max(by1, p.y); }
-			LEFT = bx0 - 14; TOP = by0 - 14; WIDE = bx1 - bx0 + 28; HIGH = by1 - by0 + 28;
+			LEFT = bx0 - 8; TOP = by0 - 8; WIDE = bx1 - bx0 + 16; HIGH = by1 - by0 + 16;
 			return;
 		}
 		auto line = [&](int c, float x0, float y0, float x1, float y1) { tubes.push_back({ { x0, y0, OUT }, { x1, y1, OUT }, c }); };
@@ -138,12 +138,12 @@ struct NeonSign
 		halo.assign(static_cast<size_t>(W) * H, Halo());
 		for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) {
 			const float x = LEFT + (i + 0.5f) * WIDE / W, y = TOP + (j + 0.5f) * HIGH / H;
-			float near2[4] = { 1e9f, 1e9f, 1e9f, 1e9f };		// squared distance to the nearest tube of each colour
+			float near2[5] = { 1e9f, 1e9f, 1e9f, 1e9f, 1e9f };		// squared distance to the nearest tube of each colour
 			for (const Tube& t : tubes) if (t.colour != POST) near2[t.colour] = std::min(near2[t.colour], flat_distance2(t, x, y));
 			// It has to reach nothing by the edge of the rectangle, or the edge would show.
 			const float edge = std::min(std::min(i + 0.5f, W - i - 0.5f) * WIDE / W, std::min(j + 0.5f, H - j - 0.5f) * HIGH / H) / 11;
 			const float fade = edge >= 1 ? 1 : edge * edge * (3 - 2 * edge);
-			for (int c = 0; c < 4; c++) for (int k = 0; k < 3; k++) halo[static_cast<size_t>(j) * W + i].c[k] += colour(c)[k] * 0.6f * fade / (1 + near2[c] / 9);
+			for (int c = 0; c < 5; c++) for (int k = 0; k < 3; k++) halo[static_cast<size_t>(j) * W + i].c[k] += colour(c)[k] * 0.6f * fade / (1 + near2[c] / 9);
 		}
 
 		cw = static_cast<int>(WIDE / CELL); ch = static_cast<int>(HIGH / CELL);

@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $ffmpeg = "C:\Libs\ffmpeg"
-$sdl = "C:\Libs\SDL"
+$sdl = "C:\Libs\SDL3-3.4.22"
 $msbuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe"
 
 Write-Host "Building..."

@@ -597,3 +597,7 @@ to 5 ms). Neon sign hall looking west 21 ms (from 16.6).
 
 And only in the rooms on the way: "heard": { "rooms": [ "west hall", "cornell", "spheres" ], ... }, with the planet hall
 and planetarium full as before. Never in the first room or the neon sign hall.
+
+**SDL 3.4.22** (from 3.1.9, a preview built from source in January 2025): the official build for Visual Studio, in
+C:\Libs\SDL3-3.4.22. Nothing in zRay had to change. Same speed (start 26.2 ms, Cornell 20.4, spheres 29.4, planet
+hall 30.6, outside 23.3, both ways), the video's sound never ran dry in 15 s, and the walks all get through.

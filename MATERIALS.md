@@ -708,3 +708,6 @@ the ball itself is lit by what lands on its box's sides. A ball coming to rest r
 Under the gold ball the floor gets darker and the block beside it picks up gold (up to 42/255 off without it).
 Frames the same (Cornell box with the ball in it 22.3 / 22.7 ms, with and without); the redo 341 ms (from 351);
 start-up's bounced light 2.6 s (from 2.4: 18 balls, 432 more cells).
+
+**The whale has a name:** the cargo bay sign's small line reads "GRACIE  QUIET PLEASE" (was "HUMPBACK WHALES  QUIET
+PLEASE"), made:signs2 in starship.h.

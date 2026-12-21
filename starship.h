@@ -187,7 +187,7 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else if (name == "made:signs2") {
-		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "HUMPBACK WHALES  QUIET PLEASE", CYAN, AMBER);
+		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "GRACIE  QUIET PLEASE", CYAN, AMBER);
 		draw_sign(C, 0, 128, 1024, 128, "TA-1986", "TRANSPARENT ALUMINIUM", PALE, CYAN);
 		draw_sign(C, 0, 256, 1024, 128, "GEORGE", "AND GRACIE", AMBER, MINT);
 		draw_sign(C, 0, 384, 1024, 128, "DECK 07", "CARGO BAY 2", AMBER, CYAN);

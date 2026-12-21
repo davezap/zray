@@ -237,7 +237,11 @@ const z_size_t NONE = static_cast<z_size_t>(-1);
 z_size_t g_box_idx = NONE;		// spinning cube!! 
 float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screens, the view at warp); set between frames
 // The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
-struct Starship { std::string room_name; int room = -1; float hum = 0.5f; Vec3 ahead = { 0, 0, -1 }; } g_ship;
+struct Starship {
+	std::string room_name; int room = -1; float hum = 0.5f; Vec3 ahead = { 0, 0, -1 };
+	std::vector<std::string> aboard_names; uint32_t aboard = 0;		// other rooms on the ship ("aboard"): the hum's there too
+	bool on(int r) const { return r >= 0 && (r == room || (aboard >> r) & 1); }
+} g_ship;
 // Sliding doors: leaves that slide aside as you come near, and back when you go. Each leaf is a block (see physics.h)
 // that only this moves. While a door is shut, the rooms either side of it can't see each other.
 struct Door { std::vector<int> leaves; std::vector<physics::V2> slide; physics::V2 at; float near_ = 220, open = 0; int rooms[2] = { -1, -1 }; std::string between[2]; bool opening = false; };
@@ -537,6 +541,8 @@ static void fog_start_tile(int x0, int y0, int size);
 static void start_tile(int x0, int y0, int size);
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0, EyeHit* later = nullptr);
 extern float g_fog_sigma;
+extern bool g_simple_tanks;
+static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<float>& seen, Colour<float>& shine);
 
 void render_thread(BYTE thread_num, uint32_t start_gen)
 {
@@ -690,6 +696,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		}
 		if (tiled) {
 			if (g_use_simd) light_tile(hits, fog_px, TILE, grid.get());
+			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
@@ -2452,9 +2459,16 @@ static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3
 // as a bump map does. The bright wavy lines on the bottom (caustics) are the sun, bent by those waves, landing more
 // thickly in some places than others. They're worked out the way it happens: each frame a grid of sun rays goes
 // through the waves and lands on the bottom, and the bottom is lit by how many land at each spot.
-struct Tank { float x0, x1, z0, z1, top, level, bottom; };		// y points down: top < level < bottom
+struct Tank {
+	float x0, x1, z0, z1, top, level, bottom;		// y points down: top < level < bottom
+	bool lit_by_day = true; Colour<float> light = { 0,0,0,0 };	// what lights the water itself: the day outdoors, or "light" indoors
+	int room = -1;				// the room it's in, if any
+	bool simple = false;		// its clear walls aren't drawn: what's in it is seen straight, and tinted by the water on the way (see water_view)
+};
 std::vector<Tank> g_tanks;
-enum { TANK_OUTSIDE, TANK_INSIDE, TANK_WATER_TOP, TANK_WATER_UNDER, TANK_FLOOR };
+bool g_simple_tanks = false;		// a "simple" tank can be seen this frame (see water_view)
+bool g_simple_tanks_any = false;	// there is one
+enum { TANK_OUTSIDE, TANK_INSIDE, TANK_WATER_TOP, TANK_WATER_UNDER, TANK_FLOOR, TANK_GHOST };	// a ghost: a "simple" tank's clear wall, there only to walk into
 const float WATER_N = 1.33f;								// how strongly water bends light
 const float TANK_MIRROR_CUTOFF = 0.2f;						// fainter reflections in the glass and water are only guessed (see tank_surface)
 const float WATER_TILE = 256;								// the waves repeat every this many units each way
@@ -2551,14 +2565,34 @@ static inline float water_left(const Tank& K, const Vec3& p, const Vec3& d)
 	return std::max(t, 0.0f);
 }
 // What a ray sees after `L` of water: some of it is swallowed, and the water adds its own glow.
-static inline void through_water(float L, Colour<float>& seen, Colour<float>& shine)
+static inline void through_water(const Tank& K, float L, Colour<float>& seen, Colour<float>& shine)
 {
+	const Colour<float> day = K.lit_by_day ? Colour<float>{ 0, g_day_above.b + g_day_below.b, g_day_above.g + g_day_below.g, g_day_above.r + g_day_below.r } : K.light;
 	const float a[3] = { std::exp(-WATER_ABSORB[0] * L), std::exp(-WATER_ABSORB[1] * L), std::exp(-WATER_ABSORB[2] * L) };
 	const float misty = 1 - std::exp(-0.004f * L);
-	seen.r = seen.r * a[0] + misty * WATER_SCATTER[0] * (g_day_above.r + g_day_below.r);
-	seen.g = seen.g * a[1] + misty * WATER_SCATTER[1] * (g_day_above.g + g_day_below.g);
-	seen.b = seen.b * a[2] + misty * WATER_SCATTER[2] * (g_day_above.b + g_day_below.b);
+	seen.r = seen.r * a[0] + misty * WATER_SCATTER[0] * day.r;
+	seen.g = seen.g * a[1] + misty * WATER_SCATTER[1] * day.g;
+	seen.b = seen.b * a[2] + misty * WATER_SCATTER[2] * day.b;
 	shine.r *= a[0]; shine.g *= a[1]; shine.b *= a[2];
+}
+
+// A ray from the eye, through any "simple" tank's water on its way to what it hit T along: the water takes its share.
+// Nothing bends, so what's in the tank is found as everything else is, a fraction of the cost of following it through glass.
+static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<float>& seen, Colour<float>& shine)
+{
+	for (const Tank& K : g_tanks) {
+		if (!K.simple || (K.room >= 0 && !room_seen(K.room))) continue;
+		float t0 = 0, t1 = T;
+		auto slab = [&](float p, float d, float lo, float hi) {
+			if (std::fabs(d) < 1e-9f) { if (p < lo || p > hi) t1 = -1; return; }
+			float a = (lo - p) / d, b = (hi - p) / d; if (a > b) std::swap(a, b);
+			t0 = std::max(t0, a); t1 = std::min(t1, b);
+		};
+		slab(o.x, r.x, K.x0, K.x1); slab(o.y, r.y, K.level, K.bottom); slab(o.z, r.z, K.z0, K.z1);
+		if (t1 <= t0) continue;
+		through_water(K, (t1 - t0) * std::sqrt(r.dot(r)), seen, shine);
+		seen.r *= 0.9f; seen.g *= 0.95f; seen.b *= 0.94f;		// and the glass's own faint green
+	}
 }
 
 // A ray meets a glass wall or the water's surface at ii.
@@ -2590,7 +2624,7 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 		const Vec3 from = ii + dir * 0.05f;
 		trace_reflection(from, dir, nullptr, dist, left, weight * share, seen, shine);
-		if (wet) through_water(std::min(water_left(K, from, dir), tl_hit), seen, shine);
+		if (wet) through_water(K, std::min(water_left(K, from, dir), tl_hit), seen, shine);
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * share * tint[0]; into.g += seen.g * share * tint[1]; into.b += seen.b * share * tint[2];
 		glow.r += shine.r * share * tint[0]; glow.g += shine.g * share * tint[1]; glow.b += shine.b * share * tint[2];
@@ -2599,7 +2633,7 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 	// have found: deep water if it's in the water, else the sky. That's also what most faint glass reflections show.
 	auto guess = [&](const Vec3& dir, float share, bool wet) {
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
-		if (wet) through_water(1e4f, seen, shine);
+		if (wet) through_water(K, 1e4f, seen, shine);
 		else if (g_sky_on && dir.y < 0) add_sky(dir, seen, shine);
 		else { seen.r = g_day_below.r; seen.g = g_day_below.g; seen.b = g_day_below.b; }	// the ground, roughly
 		pixel.r += seen.r * share; pixel.g += seen.g * share; pixel.b += seen.b * share;
@@ -2611,7 +2645,10 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 		if (weight * clear >= g_reflect_cutoff) add(through, depth, clear, n2 > 1, surface ? CLEAR : GLASS);
 		else guess(through, clear, n2 > 1);
 	}
-	if (depth > 0 && weight * mirror >= TANK_MIRROR_CUTOFF) add(back, depth - 1, mirror, starts_wet, CLEAR);
+	// The underside of the water mirrors the inside of the tank, often wholly (total internal reflection): followed,
+	// that's bounce after bounce between it and the walls for every pixel. Deep water stands in for it, as it does
+	// for faint reflections; it's what that mirror mostly shows anyway.
+	if (depth > 0 && weight * mirror >= TANK_MIRROR_CUTOFF && part != TANK_WATER_UNDER) add(back, depth - 1, mirror, starts_wet, CLEAR);
 	else guess(back, mirror, starts_wet);
 }
 // The sun on the bottom of a tank, or on anything under its water: bent into bright lines by the waves, and coloured by the water it came through.
@@ -3519,11 +3556,12 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 
 void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
 {
-	if (g_fog_sigma <= 0) { trace_eye(o, r, px, pixel, glow); return; }
+	if (g_fog_sigma <= 0 && !g_simple_tanks) { trace_eye(o, r, px, pixel, glow); return; }
 	Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 	const ZRay_Object* hit = nullptr;
 	const float T = trace_eye(o, r, px, seen, shine, &hit);
-	add_fog(o, r, T, true, hit, seen, shine);
+	if (g_simple_tanks) water_view(o, r, T, seen, shine);
+	if (g_fog_sigma > 0) add_fog(o, r, T, true, hit, seen, shine);
 	pixel += seen; glow += shine;
 }
 
@@ -3992,13 +4030,15 @@ inline void transform_camera()
 	}
 
 	g_dome_seen = g_dome.on && (g_dome.room < 0 || room_seen(g_dome.room));
+	g_simple_tanks = false;
+	for (const Tank& K : g_tanks) if (K.simple && (K.room < 0 || room_seen(K.room))) g_simple_tanks = true;
 	if (g_dome_video.on) {		// heard in the planetarium, faintly from the next room, paused further off
 		video_set_volume(video_volume(g_camera_position));
 		g_video_now = video_frame();
 	}
 	if (g_ship.room >= 0 && g_video_sound) {		// the starship's hum: in it, and faintly through an open door
-		float hum = g_eye_room == g_ship.room ? 1.0f : 0.0f;
-		for (const Door& D : g_doors) if ((D.rooms[0] == g_ship.room && D.rooms[1] == g_eye_room) || (D.rooms[1] == g_ship.room && D.rooms[0] == g_eye_room)) {
+		float hum = g_ship.on(g_eye_room) ? 1.0f : 0.0f;
+		for (const Door& D : g_doors) if ((g_ship.on(D.rooms[0]) && D.rooms[1] == g_eye_room) || (g_ship.on(D.rooms[1]) && D.rooms[0] == g_eye_room)) {
 			const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
 			hum = std::max(hum, 0.3f * D.open * std::max(0.0f, 1 - d / 900));
 		}
@@ -4016,6 +4056,7 @@ inline void transform_camera()
 		}
 
 		if (g_objects[a].linked_light && (!g_option_render_lights ||  g_lights[g_objects[a].linked_light-1].Enabled == false)) continue;
+		if (g_objects[a].tank_part == TANK_GHOST) continue;		// only there to walk into
 		
 		g_objects_in_view.push_back(&g_objects[a]);
 		c++;
@@ -4115,6 +4156,7 @@ static void load_physics(json::JSON& world)
 		json::JSON& S = world["starship"];
 		if (S.hasKey("room")) g_ship.room_name = S["room"].ToString();
 		if (S.hasKey("hum")) g_ship.hum = num(S["hum"]);
+		if (S.hasKey("aboard")) for (auto& a : S["aboard"].ArrayRange()) g_ship.aboard_names.push_back(a.ToString());
 		if (S.hasKey("ahead")) g_ship.ahead = Vec3{ num(S["ahead"][0]), num(S["ahead"][1]), num(S["ahead"][2]) }.unitary();
 	}
 	for (const ZRay_Object& q : g_objects) {		// the walls, as keep_out_of_walls() sees them
@@ -4350,10 +4392,12 @@ Vec3 bench_walk_doors(Vec3 from, const Vec3& to, float after)
 		doors_move(dt);
 		g_phys.step(dt); place_bodies();
 		g_eye_room = room_at(g_camera_position);
-		const bool open = !g_doors.empty() && g_doors[0].open >= 1, shut = !g_doors.empty() && g_doors[0].open <= 0;
+		const Door* nd = nullptr;		// the nearest door
+		for (const Door& D : g_doors) if (!nd || std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z) < std::hypot(g_camera_position.x - nd->at.x, g_camera_position.z - nd->at.z)) nd = &D;
+		const bool open = nd && nd->open >= 1, shut = nd && nd->open <= 0;
 		if (g_eye_room != was_room || open != was_open || shut != was_shut)
 			printf("  at %.0f %.0f: room %s, door %.2f, music %.2f\n", g_camera_position.x, g_camera_position.z, g_eye_room >= 0 ? g_rooms[g_eye_room].name.c_str() : "none",
-				g_doors.empty() ? -1.0f : g_doors[0].open, video_volume(g_camera_position));
+				nd ? nd->open : -1.0f, video_volume(g_camera_position));
 		was_room = g_eye_room; was_open = open; was_shut = shut;
 	}
 	return g_camera_position;
@@ -4782,7 +4826,7 @@ void load_world(void)
 
 	g_objects.clear();
 	g_objects_cnt = 0; g_object_desc.clear();
-	g_tanks.clear();
+	g_tanks.clear(); g_simple_tanks = g_simple_tanks_any = false;
 	g_lights.clear();
 	g_lights_cnt = 0;
 	// LIGHTS
@@ -4918,6 +4962,9 @@ void load_world(void)
 			Vec3 s, e; UV tx_uv;
 			s.fromJSON(j["s"]); e.fromJSON(j["e"]); tx_uv.fromJSON(j["uvm"]);
 			Tank K = { s.x, s.x + e.x, s.z, s.z + e.z, s.y, static_cast<float>(j["level"].ToFloat()), s.y + e.y };
+			if (j.hasKey("light")) { K.lit_by_day = false; K.light.fromJSON(j["light"]); }	// indoors: the water's own glow is this, not the day's
+			K.simple = j.hasKey("simple") && j["simple"].ToBool();
+			if (K.simple) g_simple_tanks_any = true;
 			const int id = static_cast<int>(g_tanks.size()); g_tanks.push_back(K);
 			Colour<float> c; c.fromJSON(j["colour"]);
 			// One face of a panel: n is the way a ray must be going to see it (see ZRay_Object::nu).
@@ -4930,9 +4977,26 @@ void load_world(void)
 			const float H = K.bottom - K.top; const UV none = { 1, 1 };
 			const Vec3 walls[4][3] = { { { K.x0, K.top, K.z0 }, { 0, 0, e.z }, { -1, 0, 0 } }, { { K.x1, K.top, K.z0 }, { 0, 0, e.z }, { 1, 0, 0 } },
 				{ { K.x0, K.top, K.z0 }, { e.x, 0, 0 }, { 0, 0, -1 } }, { { K.x0, K.top, K.z1 }, { e.x, 0, 0 }, { 0, 0, 1 } } };
-			for (const auto& w : walls) {		// [2] points out of the tank
-				face(w[0], w[1], { 0, H, 0 }, w[2] * -1, TANK_OUTSIDE, -1, none);
-				face(w[0], w[1], { 0, H, 0 }, w[2], TANK_INSIDE, -1, none);
+			// "clear": which walls you can see through, x0 x1 z0 z1 (all, unless it says). The others are solid: "inner" is
+			// their colour in the water, "outer" outside. Fewer clear walls is a lot less to work out.
+			bool clear[4] = { true, true, true, true };
+			if (j.hasKey("clear")) { int i = 0; for (auto& v : j["clear"].ArrayRange()) if (i < 4) clear[i++] = v.ToBool(); }
+			Colour<float> inner = c, outer = c;
+			if (j.hasKey("inner")) inner.fromJSON(j["inner"]);
+			if (j.hasKey("outer")) outer.fromJSON(j["outer"]);
+			for (int i = 0; i < 4; i++) {		// walls[i][2] points out of the tank
+				const auto& w = walls[i];
+				if (clear[i]) {
+					face(w[0], w[1], { 0, H, 0 }, w[2] * -1, K.simple ? TANK_GHOST : TANK_OUTSIDE, -1, none);
+					face(w[0], w[1], { 0, H, 0 }, w[2], K.simple ? TANK_GHOST : TANK_INSIDE, -1, none);
+					continue;
+				}
+				Vec3 da = w[1], db = { 0, H, 0 };
+				if (da.cross_product(db).dot(w[2] * -1) < 0) std::swap(da, db);
+				create_plane(w[0], da, db, outer, -1, none);		// outside: an ordinary wall
+				const Colour<float> keep = c; c = inner;
+				face(w[0], w[1], { 0, H, 0 }, w[2], TANK_FLOOR, -1, none);	// inside: lit as the bottom is, through the waves
+				c = keep;
 			}
 			face({ K.x0, K.level, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, 1, 0 }, TANK_WATER_TOP, -1, none);
 			face({ K.x0, K.level, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, -1, 0 }, TANK_WATER_UNDER, -1, none);
@@ -5097,7 +5161,9 @@ void load_world(void)
 		for (size_t r = 0; r < g_rooms.size(); r++) {
 			for (Door& D : g_doors) for (int k = 0; k < 2; k++) if (D.between[k] == g_rooms[r].name) D.rooms[k] = static_cast<int>(r);
 			if (g_ship.room_name == g_rooms[r].name) g_ship.room = static_cast<int>(r);
+			for (const std::string& a : g_ship.aboard_names) if (a == g_rooms[r].name) g_ship.aboard |= 1u << r;
 		}
+		for (Tank& K : g_tanks) K.room = room_at(Vec3{ (K.x0 + K.x1) / 2, (K.top + K.bottom) / 2, (K.z0 + K.z1) / 2 });
 		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera
 		int n = 0;
 		for (auto& o : g_objects) n += o.room >= 0;

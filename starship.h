@@ -182,10 +182,24 @@ inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, 
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
-	if (name != "made:console" && name != "made:signs") return false;
-	const int S = 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
+	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:whale") return false;
+	const int S = name == "made:whale" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
+	else if (name == "made:signs2") {
+		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "HUMPBACK WHALES  QUIET PLEASE", CYAN, AMBER);
+		draw_sign(C, 0, 128, 1024, 128, "TA-1986", "TRANSPARENT ALUMINIUM", PALE, CYAN);
+		draw_sign(C, 0, 256, 1024, 128, "GEORGE", "AND GRACIE", AMBER, MINT);
+		draw_sign(C, 0, 384, 1024, 128, "DECK 07", "CARGO BAY 2", AMBER, CYAN);
+	}
+	else if (name == "made:whale") {		// a humpback's skin, top to bottom on a ball (see sphere_uv): dark grey above, pale below
+		for (int y = 0; y < H; y++) {
+			const float v = 1 - (y + 0.5f) / H;		// v: 1 at the top of the ball
+			const float k = std::min(std::max((0.42f - v) / 0.14f, 0.0f), 1.0f), pale = k * k * (3 - 2 * k);
+			const float sheen = 0.9f + 0.1f * v;
+			for (int x = 0; x < W; x++) C.put(x, y, (26 + 178 * pale) * sheen, (29 + 174 * pale) * sheen, (35 + 165 * pale) * sheen, 1);
+		}
+	}
 	else {
 		draw_sign(C, 0, 0, 1024, 128, "DECK 07", "SECTION 12  FORWARD", AMBER, CYAN);
 		draw_sign(C, 0, 128, 1024, 128, "DECK 07", "SECTION 12  AFT", AMBER, CYAN);

@@ -628,3 +628,19 @@ Door sounds: a whoosh now plays every time (finished ones were never cleared, so
 ceiling, muted taupe frames and pillars, blue-grey carpet, orange doors, a dimmer ceiling light (emit 0.22, was 0.45;
 the eye's exposure makes up some of it). The rail is gone. Away from the door 19 to 28 ms; looking back through the
 open door up to 39 ms (the panels add about 2 ms).
+
+**The whale bay** (through the corridor's south door, which now opens like the first one): cargo bay 2, 1400 by
+1150, with a tank of water 1000 long and a humpback in it, built from 42 balls of varying size along a gently arched
+spine, with knobs on its head, a small dorsal fin, long pale flippers and wide flukes (flat panels, dark above, pale
+below). Its skin is made:whale, dark above and pale below. Signs are made:signs2. The ship's hum carries on in the
+bay ("aboard" in world.json's starship).
+
+The tank is a "simple" one (new): only its front is clear, and it isn't drawn at all. What's in the tank is seen
+straight, as everything else is, and each pixel is then tinted by the water its ray crossed on the way (water_view).
+Nothing bends, but it costs a fraction: the bay was 60 to 110 ms with real glass and water, and is 20 to 33 ms this way.
+Tanks can also say what lights their water ("light", for indoors: the water's glow was the day's, far too bright
+here), and which walls are clear ("clear"; the others are solid, "inner" and "outer" colours). And the underside of a
+tank's water no longer follows its mirror image: from below, that was bounce after bounce for every pixel (one view
+went from 221 ms to 53 ms with that alone).
+- The corridor is about 3 ms slower than before the bay (34 to 37 ms in its slowest view), and I haven't found why:
+  removing any one part of the bay doesn't bring it back, only removing all of it.

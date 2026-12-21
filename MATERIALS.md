@@ -517,7 +517,7 @@ kept shadows and work them out again with it where it now is. So it's only slowe
 | Cornell box | 14 ms | 15 to 17 ms | |
 
 Not done: balls don't turn as they roll (they're mostly mirrors, so it hardly shows), blocks don't turn when pushed
-off-centre, and the light bounced off a block stays where it was worked out at the start.
+off-centre. (The light bounced off a block used to stay where it was worked out at the start: see 21.)
 
 **Pushing, gentler; and pulling.** A pushed ball now rolls off at your walking speed along the push, no faster, and
 keeps rolling when you stop. A block moves only while you push it. Hold the left mouse button with a ball or block
@@ -666,3 +666,37 @@ which the overlap breaks; so now a thing belongs to the first room whose box hol
 things a room (the planet hall's walls, the planetarium walkway's rails); views there look the same. Timings about the
 same or a little better: bay views 30.4 to 32.1 ms before, 28.0 to 30.4 after; corridor 36.2 / 27.8 ms before,
 35.9 / 27.1 after.
+
+### 21. Bounced light follows a pushed block (22 Dec 2026)
+
+**Before:** the light bouncing round the rooms was worked out once, at the start. Push a white block from the green wall
+to the red one and its side stayed green, and the floor and walls kept the colour and shade it gave them where it was.
+
+**After:** once a block has stopped (the half second until it goes to sleep), the light is worked out again with it
+where it now is, and fades over in 0.7 s. Nothing is worked out while it moves. A ball doesn't start it: balls aren't
+part of the bounced light.
+
+**Only in the rooms you name:** world.json, `"bounce": { ..., "rooms": [ "cornell", "west hall" ] }`. Only the room the
+block stopped in and the one it came from are done, and only if they're on the list. The rest of the map keeps the
+light it had, and that light still shines into the rooms being done. Without a list it's all as before. A block
+dragged into a room that isn't listed keeps the light it last had.
+
+How: a few threads work on a copy of the walls while the frames go on. Push the block again before it's finished and
+it's dropped, and done once the block stops. See bounce_refresh_work() in engine.cpp.
+
+Measured on the laptop, 1280x720, 16 threads, looking into the Cornell box from the hall:
+
+| | |
+|---|---|
+| Cells worked out, Cornell box alone | 4097 of the map's 51422 |
+| Time in the background | 0.8 s (1.0 s for the Cornell box and the hall, 4833 cells) |
+| Frame while still, before it / during it and the fade / after | 42.6 / 44.8 / 41.1 ms (the laptop was noisy by several ms) |
+| Longest frame, still / during it and the fade | 54 / 65 ms |
+| Start-up's bounced light, whole map | about 3 s (from about 4): walls no ray from a spot can hit are left out first |
+
+**Checked** against a world with the block put there from the start: the light in the box is 0.0014 off on average (it
+was 0.012 off before), and the finished pictures differ by more than 8/255 in 7 colour values. At the start the
+picture is as before, to within 1/255. Pushing it again part way through gives the same light in the end; reloading the
+world or closing part way through is safe.
+
+**Tried:** low-priority threads. Just as quick on an idle laptop, but 37 s with other programs using the processor.

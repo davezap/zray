@@ -300,11 +300,13 @@ bool init_world()
 }
 
 // Called once by SDL_AppQuit()
+static void bounce_stop();
 void deinit_world()
 {
 	video_close();
 	threads_clear();
 	extern void water_stop(); water_stop();
+	bounce_stop();
 
 	for (z_size_t i = 0; i < g_textures_cnt; i++) {
 		if (g_textures[i] && g_textures[i]->pixels_normal) SDL_free(g_textures[i]->pixels_normal);
@@ -2251,6 +2253,8 @@ static inline float panel_light(const Light& L, const Vec3& d, float len)
 // Light simply adds up, so it's kept for each lamp on its own. Switching a lamp only means adding the grids again. The
 // ball and the box are lit by what reaches their middles from six sides, and what they block is still done live.
 //
+// A block you've pushed somewhere else: see bounce_refresh_work().
+//
 // What it leaves out: the box and the ball don't throw colour on the walls, and daylight at the tunnel mouth has its own rule.
 bool g_option_bounce = true;
 float g_bounce = 0;					// strength, from world.json. 0 = this world doesn't have it
@@ -2281,20 +2285,122 @@ static float lamp_on(const Light& L, const Vec3& p, const Vec3& nu)
 	return F * facing;
 }
 
+// The walls the light bounces between, as they stood when they were noted down: a refresh (below) works from its own
+// copy, on other threads, while the real ones may be moving.
+struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; };
+struct BounceLamp { Light L; size_t at; };		// `at`: where it is in g_lights
+std::vector<BounceWall> g_bounce_walls;
+std::vector<BounceLamp> g_bounce_from;		// the lamps, where they were at the start (the first one goes with the camera)
+std::vector<std::vector<float>> g_bounce_direct;	// [lamp][cell]: how much of the lamp lands on it, nothing bounced
+
+// The nearest wall from p along d, not counting the backs of things. `among`: only these walls, if given, in that
+// order. `any`: the first one found will do.
+static int bounce_nearest(const std::vector<BounceWall>& walls, const Vec3& p, const Vec3& d, int self, float most, float& t, float& u, float& v, const std::vector<int>* among = nullptr, bool any = false)
+{
+	int hit = -1; t = most;
+	const size_t n = among ? among->size() : walls.size();
+	for (size_t q = 0; q < n; q++) {
+		const int k = among ? (*among)[q] : static_cast<int>(q);
+		const BounceWall& w = walls[k];
+		const float D = d.dot(w.nu);
+		if (D <= 0 || k == self) continue;
+		const float s = (w.s - p).dot(w.nu) / D;
+		if (s <= 0.01f || s >= t) continue;
+		const Vec3 r = p + d * s - w.s;
+		const float a = r.dot(w.dAu), b = r.dot(w.dBu);
+		if (a < 0 || b < 0 || a > w.dA_len || b > w.dB_len) continue;
+		hit = k; t = s; u = a / w.dA_len; v = b / w.dB_len;
+		if (any) break;
+	}
+	return hit;
+}
+
+// Which cell each of BOUNCE_RAYS rays from p lands on (-1 = none), over the half-sphere round `out`. The directions are
+// crowded towards straight out, as light from there counts for more. `among` must hold every wall that can be hit from p.
+static void bounce_look(const std::vector<BounceWall>& walls, int32_t* sees, const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& out, int self, const std::vector<int>* among = nullptr)
+{
+	struct Dir { float a, b, n; };
+	static const std::vector<Dir> dirs = [] {
+		std::vector<Dir> all(BOUNCE_RAYS);
+		for (int k = 0; k < BOUNCE_RAYS; k++) {
+			const float q = std::sqrt((k + 0.5f) / BOUNCE_RAYS), th = k * 2.399963f;
+			all[k] = { q * std::cos(th), q * std::sin(th), std::sqrt(1 - q * q) };
+		}
+		return all;
+	}();
+	// All the rays start here, so most walls can be ruled out once for all of them: the ones that face away, and the ones
+	// wholly behind `out`.
+	static thread_local std::vector<int> ahead; ahead.clear();
+	const size_t n = among ? among->size() : walls.size();
+	for (size_t q = 0; q < n; q++) {
+		const int k = among ? (*among)[q] : static_cast<int>(q);
+		const BounceWall& w = walls[k];
+		const Vec3 r = w.s - p;
+		if (k == self || r.dot(w.nu) <= 0) continue;
+		const float at = r.dot(out), da = w.dA.dot(out), db = w.dB.dot(out);
+		if (at + std::max(da, 0.0f) + std::max(db, 0.0f) >= -0.01f) ahead.push_back(k);
+	}
+	for (int k = 0; k < BOUNCE_RAYS; k++) {
+		sees[k] = -1;
+		Vec3 d = a * dirs[k].a + b * dirs[k].b + out * dirs[k].n, from = p; float t, u = 0, v = 0;
+		int h = bounce_nearest(walls, from, d, self, 1e30f, t, u, v, &ahead);
+		if (h >= 0 && walls[h].mirror) {		// a mirror: what does it show?
+			const int m = h;
+			from = from + d * t; d = d - walls[m].nu * (2 * d.dot(walls[m].nu));
+			h = bounce_nearest(walls, from, d, m, 1e30f, t, u, v);
+		}
+		if (h < 0) continue;
+		const BounceGrid& G = walls[h].G;
+		sees[k] = static_cast<int32_t>(G.first + static_cast<size_t>(std::min(static_cast<int>(v * G.H), G.H - 1)) * G.W + std::min(static_cast<int>(u * G.W), G.W - 1));
+	}
+}
+
+static void bounce_look(const std::vector<BounceWall>& walls, int32_t* sees, int wall, int i, int j, const std::vector<int>* among = nullptr)
+{
+	const BounceWall& w = walls[wall];
+	bounce_look(walls, sees, w.s + w.dA * ((i + 0.5f) / w.G.W) + w.dB * ((j + 0.5f) / w.G.H), w.dAu, w.dBu, -w.nu, wall, among);
+}
+
+// How much of a lamp lands on a cell: the average of four spots. `between`: every wall that could be in the way, if given.
+static float bounce_lit(const std::vector<BounceWall>& walls, const Light& L, int wall, int i, int j, const std::vector<int>* between = nullptr)
+{
+	const BounceWall& w = walls[wall];
+	float lit = 0;
+	for (int k = 0; k < 4; k++) {
+		const Vec3 p = w.s + w.dA * ((i + 0.25f + 0.5f * (k & 1)) / w.G.W) + w.dB * ((j + 0.25f + 0.5f * (k >> 1)) / w.G.H);
+		const float F = lamp_on(L, p, w.nu);
+		float t, u, v;
+		if (F > 0 && bounce_nearest(walls, L.s, p - L.s, wall, 0.999f, t, u, v, between, true) < 0) lit += 0.25f * F;
+	}
+	return lit;
+}
+
+// The light a cell gets from the cells it sees.
+static inline Rgb4 bounce_gather(const int32_t* sees, const std::vector<Rgb4>& leaves)
+{
+	Rgb4 sum;
+	for (int k = 0; k < BOUNCE_RAYS; k++) if (sees[k] >= 0) for (int q = 0; q < 4; q++) sum.c[q] += leaves[sees[k]].c[q];
+	for (float& q : sum.c) q /= BOUNCE_RAYS;
+	return sum;
+}
+
+static void bounce_stop();
+static void bounce_note_blocks();
 static void bake_bounce()
 {
+	bounce_stop();
 	g_bounce_grid.assign(g_objects.size(), BounceGrid()); g_bounce_by_lamp.clear(); g_bounce_sum.clear(); g_bounce_lamps.clear();
+	g_bounce_walls.clear(); g_bounce_direct.clear();
 	if (g_bounce <= 0) return;
 	const auto t0 = std::chrono::steady_clock::now();
 
-	struct Wall { const ZRay_Object* o; float albedo[3]; float D1; };
-	std::vector<Wall> walls;
+	std::vector<BounceWall>& walls = g_bounce_walls;
 	struct Job { int wall, row; };
 	std::vector<Job> jobs;
 	size_t cells = 0;
 	for (auto& o : g_objects) {
 		if (o.pType != 1 || !o.casts_shadows || !o.shades || is_dynamic_object(&o) || (g_ground.on && !o.indoors) || o.dA_len > BIG_PLANE || o.dB_len > BIG_PLANE) continue;
-		Wall w = { &o, { o.colour.r, o.colour.g, o.colour.b }, 0 };
+		BounceWall w = { o.s, o.dA, o.dB, o.dAu, o.dBu, o.nu, o.dA_len, o.dB_len, { o.colour.r, o.colour.g, o.colour.b }, o.material.reflect >= 0.5f, obj_id(&o), o.room, BounceGrid() };
 		if (o.SurfaceTexture >= 0 && o.SurfaceTexture < static_cast<int32_t>(g_textures_cnt)) {		// the picture's average colour
 			const Texture& T = *g_textures[o.SurfaceTexture];
 			double sum[3] = { 0,0,0 }; size_t n = 0;
@@ -2302,81 +2408,37 @@ static void bake_bounce()
 			for (int c = 0; c < 3; c++) w.albedo[c] *= static_cast<float>(sum[c] / (255.0 * std::max<size_t>(n, 1)));
 		}
 		for (float& a : w.albedo) a = std::min(a * (1 - o.material.reflect) + 0.5f * o.material.reflect, 0.9f);
-		BounceGrid& G = g_bounce_grid[obj_id(&o)];
+		BounceGrid& G = w.G;
 		G.W = std::max(2, static_cast<int>(std::ceil(o.dA_len / BOUNCE_CELL))); G.H = std::max(2, static_cast<int>(std::ceil(o.dB_len / BOUNCE_CELL)));
 		G.first = cells; cells += static_cast<size_t>(G.W) * G.H;
+		g_bounce_grid[w.id] = G;
 		for (int j = 0; j < G.H; j++) jobs.push_back({ static_cast<int>(walls.size()), j });
 		walls.push_back(w);
 	}
 	const size_t on_walls = cells;
 	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
 
-	// The nearest wall from p along d, not counting the backs of things.
-	auto nearest = [&](const Vec3& p, const Vec3& d, const ZRay_Object* self, float most, float& t, float& u, float& v) {
-		int hit = -1; t = most;
-		for (size_t k = 0; k < walls.size(); k++) {
-			const ZRay_Object* w = walls[k].o;
-			const float D = d.dot(w->nu);
-			if (D <= 0 || w == self) continue;
-			const float s = (w->s - p).dot(w->nu) / D;
-			if (s <= 0.01f || s >= t) continue;
-			const Vec3 q = p + d * s - w->s;
-			const float a = q.dot(w->dAu), b = q.dot(w->dBu);
-			if (a < 0 || b < 0 || a > w->dA_len || b > w->dB_len) continue;
-			hit = static_cast<int>(k); t = s; u = a / w->dA_len; v = b / w->dB_len;
-		}
-		return hit;
-	};
-
-	std::vector<size_t> lamps;
-	for (size_t l = 0; l < g_lights.size(); l++) if (g_lights[l].Type != 3) lamps.push_back(l);
-	std::vector<std::vector<float>> direct(lamps.size(), std::vector<float>(on_walls, 0.0f));
+	std::vector<BounceLamp>& lamps = g_bounce_from;
+	lamps.clear();
+	for (size_t l = 0; l < g_lights.size(); l++) if (g_lights[l].Type != 3) lamps.push_back({ g_lights[l], l });
+	g_bounce_direct.assign(g_lights.size(), {});
+	for (auto& l : lamps) g_bounce_direct[l.at].assign(on_walls, 0.0f);
 	std::vector<int32_t> sees(cells * BOUNCE_RAYS, -1);		// which cell each ray lands on
-
-	// Directions over the half-sphere, crowded towards straight out, as light from there counts for more.
-	struct Dir { float a, b, n; };
-	std::vector<Dir> dirs(BOUNCE_RAYS);
-	for (int k = 0; k < BOUNCE_RAYS; k++) {
-		const float q = std::sqrt((k + 0.5f) / BOUNCE_RAYS), th = k * 2.399963f;
-		dirs[k] = { q * std::cos(th), q * std::sin(th), std::sqrt(1 - q * q) };
-	}
-	auto look = [&](size_t cell, const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& out, const ZRay_Object* self) {
-		for (int k = 0; k < BOUNCE_RAYS; k++) {
-			Vec3 d = a * dirs[k].a + b * dirs[k].b + out * dirs[k].n, from = p; float t, u = 0, v = 0;
-			int h = nearest(from, d, self, 1e30f, t, u, v);
-			if (h >= 0 && walls[h].o->material.reflect >= 0.5f) {		// a mirror: what does it show?
-				const ZRay_Object* m = walls[h].o;
-				from = from + d * t; d = d - m->nu * (2 * d.dot(m->nu));
-				h = nearest(from, d, m, 1e30f, t, u, v);
-			}
-			if (h < 0) continue;
-			const BounceGrid& G = g_bounce_grid[obj_id(walls[h].o)];
-			sees[cell * BOUNCE_RAYS + k] = static_cast<int32_t>(G.first + static_cast<size_t>(std::min(static_cast<int>(v * G.H), G.H - 1)) * G.W + std::min(static_cast<int>(u * G.W), G.W - 1));
-		}
-	};
 	auto everyone = [](auto work) {
 		std::vector<std::thread> pool;
 		for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
 		for (auto& th : pool) th.join();
 	};
 
-	// What each cell sees, and how much of each lamp lands on it (the average of four spots).
+	// What each cell sees, and how much of each lamp lands on it.
 	std::atomic<size_t> next(0);
 	everyone([&]() {
 		for (size_t n; (n = next.fetch_add(1)) < jobs.size();) {
-			const ZRay_Object* w = walls[jobs[n].wall].o; const BounceGrid& G = g_bounce_grid[obj_id(w)]; const int j = jobs[n].row;
+			const int w = jobs[n].wall, j = jobs[n].row; const BounceGrid& G = walls[w].G;
 			for (int i = 0; i < G.W; i++) {
 				const size_t c = G.first + static_cast<size_t>(j) * G.W + i;
-				look(c, w->s + w->dA * ((i + 0.5f) / G.W) + w->dB * ((j + 0.5f) / G.H), w->dAu, w->dBu, -w->nu, w);
-				for (size_t l = 0; l < lamps.size(); l++) {
-					const Light& L = g_lights[lamps[l]];
-					for (int k = 0; k < 4; k++) {
-						const Vec3 p = w->s + w->dA * ((i + 0.25f + 0.5f * (k & 1)) / G.W) + w->dB * ((j + 0.25f + 0.5f * (k >> 1)) / G.H);
-						const float F = lamp_on(L, p, w->nu);
-						float t, u, v;
-						if (F > 0 && nearest(L.s, p - L.s, w, 0.999f, t, u, v) < 0) direct[l][c] += 0.25f * F;
-					}
-				}
+				bounce_look(walls, &sees[c * BOUNCE_RAYS], w, i, j);
+				for (auto& l : lamps) g_bounce_direct[l.at][c] = bounce_lit(walls, l.L, w, i, j);
 			}
 		}
 	});
@@ -2384,46 +2446,242 @@ static void bake_bounce()
 	for (int m = 0; m < 2; m++) {
 		Vec3 at = { 0,0,0 };		// the box spins round the middle of the room
 		if (m == 0) { if (g_panda_ball_idx >= g_objects.size()) continue; at = g_objects[g_panda_ball_idx].s; at.y = 100 - std::sqrt(8000.0f); }	// where the ball ends up
-		for (int k = 0; k < 6; k++) look(g_bounce_mover[m] + k, at, side[(k + 2) % 6], side[(k + 4) % 6], side[k], nullptr);
+		for (int k = 0; k < 6; k++) bounce_look(walls, &sees[(g_bounce_mover[m] + k) * BOUNCE_RAYS], at, side[(k + 2) % 6], side[(k + 4) % 6], side[k], -1);
 	}
 
 	// Then pass the light round the room a few times. Each round adds what one more bounce brings.
 	std::vector<const float*> albedo(on_walls);
-	for (auto& w : walls) { const BounceGrid& G = g_bounce_grid[obj_id(w.o)]; for (size_t c = 0; c < static_cast<size_t>(G.W) * G.H; c++) albedo[G.first + c] = w.albedo; }
+	for (auto& w : walls) for (size_t c = 0; c < static_cast<size_t>(w.G.W) * w.G.H; c++) albedo[w.G.first + c] = w.albedo;
 	g_bounce_by_lamp.assign(g_lights.size(), {});
 	next = 0;
 	everyone([&]() {
 		for (size_t n; (n = next.fetch_add(1)) < lamps.size();) {
-			const std::vector<float>& D = direct[n];
+			const std::vector<float>& D = g_bounce_direct[lamps[n].at];
 			std::vector<Rgb4> in(cells), leaves(on_walls);
 			for (int round = 0; round < BOUNCES; round++) {
 				for (size_t c = 0; c < on_walls; c++) for (int k = 0; k < 3; k++) leaves[c].c[k] = albedo[c][k] * (D[c] + in[c].c[k]);
-				for (size_t c = 0; c < cells; c++) {
-					Rgb4 sum;
-					for (int k = 0; k < BOUNCE_RAYS; k++) { const int32_t h = sees[c * BOUNCE_RAYS + k]; if (h >= 0) for (int q = 0; q < 4; q++) sum.c[q] += leaves[h].c[q]; }
-					for (float& q : sum.c) q /= BOUNCE_RAYS;
-					in[c] = sum;
-				}
+				for (size_t c = 0; c < cells; c++) in[c] = bounce_gather(&sees[c * BOUNCE_RAYS], leaves);
 			}
-			g_bounce_by_lamp[lamps[n]] = std::move(in);
+			g_bounce_by_lamp[lamps[n].at] = std::move(in);
 		}
 	});
 	g_bounce_sum.assign(cells, Rgb4());
+	bounce_note_blocks();
 	SDL_Log("bounced light: %d cells, %d lamps, %lld ms", static_cast<int>(cells), static_cast<int>(lamps.size()), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+}
+
+// ---- Bounced light, after a block has moved ----
+// Push one of the Cornell box's blocks across the room, and once it has stopped, the light bounced off the walls is
+// worked out again: for the room it stopped in and the one it came from, and only if world.json lists them
+// ("bounce": { "rooms": [ names ] }). Everywhere else keeps what it had, and still shines into those rooms as before.
+// A few threads do it while the frames go on (not low-priority ones: on a busy computer those hardly got a turn, and
+// it took half a minute), then the light fades over to the new. One at a time: wait
+// for the blocks to stop, work it out, fade. If a block is pushed again before it's done, it's dropped and done later.
+uint32_t g_bounce_rooms = 0;			// a bit for each room listed
+uint32_t g_bounce_redo = 0;				// and for each that's waiting to be done
+const float BOUNCE_FADE = 0.7f;			// seconds
+struct BlockSpot { physics::V2 at; int room = -1; };
+std::vector<BlockSpot> g_bounce_spots;	// per body (g_phys.bodies): where the bounced light has it
+struct BounceRefresh {
+	std::vector<BounceWall> walls; std::vector<BounceLamp> lamps;		// copies
+	uint32_t rooms = 0;
+	std::vector<size_t> cells;						// the ones it works out
+	std::vector<std::vector<float>> direct;			// [lamp][one of cells]
+	std::vector<std::vector<Rgb4>> light;			// the same. Once it's fading: what was there before
+	std::atomic<bool> stop{ false };
+	double ms = 0;
+	bool fading = false; Uint64 since = 0;
+};
+std::unique_ptr<BounceRefresh> g_bounce_refresh;	// what's being worked out, or faded in
+std::future<void> g_bounce_job;
+
+// On other threads. Of what's shared it only reads g_bounce_by_lamp and g_bounce_direct, which stay as they are while it runs.
+static void bounce_refresh_work(BounceRefresh& R)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	std::vector<Vec3> corners;		// of everything it works out
+	struct Job { int wall, row; size_t first; };
+	std::vector<Job> jobs;
+	size_t on_walls = 0;
+	for (size_t k = 0; k < R.walls.size(); k++) {
+		const BounceWall& w = R.walls[k];
+		on_walls = std::max(on_walls, w.G.first + static_cast<size_t>(w.G.W) * w.G.H);
+		if (w.room < 0 || !(R.rooms & (1u << w.room))) continue;
+		for (const Vec3& c : { w.s, w.s + w.dA, w.s + w.dB, w.s + w.dA + w.dB }) corners.push_back(c);
+		for (int j = 0; j < w.G.H; j++) {
+			jobs.push_back({ static_cast<int>(k), j, R.cells.size() });
+			for (int i = 0; i < w.G.W; i++) R.cells.push_back(w.G.first + static_cast<size_t>(j) * w.G.W + i);
+		}
+	}
+	// Which walls can be seen from here: not the ones with every corner behind them. And which can come between each lamp
+	// and here: they face the lamp, and reach into the box round it and everything here. The rooms' own go first, as
+	// they're the likeliest.
+	std::vector<int> among;
+	std::vector<std::vector<int>> between(R.lamps.size());
+	auto grow = [](Vec3& lo, Vec3& hi, const Vec3& p) {
+		lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+		hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+	};
+	if (corners.empty()) return;
+	Vec3 lo = corners[0], hi = lo;
+	for (const Vec3& c : corners) grow(lo, hi, c);
+	for (int own = 1; own >= 0; own--) for (size_t k = 0; k < R.walls.size(); k++) {
+		const BounceWall& w = R.walls[k];
+		if ((w.room >= 0 && (R.rooms & (1u << w.room))) != (own == 1)) continue;
+		for (const Vec3& c : corners) if ((w.s - c).dot(w.nu) > 0) { among.push_back(static_cast<int>(k)); break; }
+		Vec3 wlo = w.s, whi = w.s;
+		for (const Vec3& c : { w.s + w.dA, w.s + w.dB, w.s + w.dA + w.dB }) grow(wlo, whi, c);
+		for (size_t l = 0; l < R.lamps.size(); l++) {
+			const Vec3& at = R.lamps[l].L.s;
+			Vec3 a = lo, b = hi; grow(a, b, at);
+			if ((w.s - at).dot(w.nu) > 0 && wlo.x <= b.x && whi.x >= a.x && wlo.y <= b.y && whi.y >= a.y && wlo.z <= b.z && whi.z >= a.z) between[l].push_back(static_cast<int>(k));
+		}
+	}
+	const size_t n_cells = R.cells.size();
+	R.direct.assign(R.lamps.size(), std::vector<float>(n_cells, 0.0f));
+	R.light.assign(R.lamps.size(), std::vector<Rgb4>(n_cells));
+	std::vector<int32_t> sees(n_cells * BOUNCE_RAYS, -1);
+	auto some = [](auto work) {
+		std::vector<std::thread> pool;
+		for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency() / 4); k++) pool.emplace_back(work);
+		for (auto& th : pool) th.join();
+	};
+	std::atomic<size_t> next(0);
+	some([&]() {
+		for (size_t n; !R.stop && (n = next.fetch_add(1)) < jobs.size();) {
+			const Job& J = jobs[n];
+			for (int i = 0; i < R.walls[J.wall].G.W; i++) {
+				bounce_look(R.walls, &sees[(J.first + i) * BOUNCE_RAYS], J.wall, i, J.row, &among);
+				for (size_t l = 0; l < R.lamps.size(); l++) R.direct[l][J.first + i] = bounce_lit(R.walls, R.lamps[l].L, J.wall, i, J.row, &between[l]);
+			}
+		}
+	});
+	if (R.stop) return;
+
+	// Only the cells that matter: the ones it works out, then those of the rest of the world that they see.
+	std::vector<int32_t> place(on_walls, -1);
+	std::vector<size_t> matter = R.cells;
+	for (size_t c = 0; c < n_cells; c++) place[matter[c]] = static_cast<int32_t>(c);
+	for (int32_t& h : sees) if (h >= 0) {
+		if (place[h] < 0) { place[h] = static_cast<int32_t>(matter.size()); matter.push_back(h); }
+		h = place[h];
+	}
+	std::vector<const float*> albedo(matter.size());
+	for (auto& w : R.walls) for (size_t c = 0; c < static_cast<size_t>(w.G.W) * w.G.H; c++) if (const int32_t at = place[w.G.first + c]; at >= 0) albedo[at] = w.albedo;
+	next = 0;
+	some([&]() {
+		for (size_t n; !R.stop && (n = next.fetch_add(1)) < R.lamps.size();) {
+			const std::vector<float>& D0 = g_bounce_direct[R.lamps[n].at], & D = R.direct[n];
+			const std::vector<Rgb4>& in0 = g_bounce_by_lamp[R.lamps[n].at];
+			std::vector<Rgb4> leaves(matter.size()), & in = R.light[n];
+			bool dark = true;
+			for (size_t c = n_cells; c < matter.size(); c++) for (int k = 0; k < 3; k++) {		// the rest of the world: as it was
+				leaves[c].c[k] = albedo[c][k] * (D0[matter[c]] + in0[matter[c]].c[k]);
+				dark &= leaves[c].c[k] == 0;
+			}
+			for (float d : D) dark &= d == 0;
+			for (int round = 0; round < BOUNCES && !R.stop && !dark; round++) {
+				for (size_t c = 0; c < n_cells; c++) for (int k = 0; k < 3; k++) leaves[c].c[k] = albedo[c][k] * (D[c] + in[c].c[k]);
+				for (size_t c = 0; c < n_cells; c++) in[c] = bounce_gather(&sees[c * BOUNCE_RAYS], leaves);
+			}
+		}
+	});
+	R.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+static void bounce_stop()		// before the world or its lamps go
+{
+	if (g_bounce_refresh) g_bounce_refresh->stop = true;
+	if (g_bounce_job.valid()) g_bounce_job.get();
+	g_bounce_refresh.reset(); g_bounce_redo = 0;
+}
+
+static void bounce_note_blocks()
+{
+	g_bounce_spots.clear();
+	for (const physics::Body& B : g_phys.bodies) g_bounce_spots.push_back({ B.c, room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z }) });
+}
+
+// A block has just been woken, or gone to sleep where it is (see place_bodies()).
+static void bounce_block(size_t body)
+{
+	const physics::Body& B = g_phys.bodies[body];
+	if (B.ball || B.fixed || body >= g_bounce_spots.size() || !g_bounce_rooms) return;
+	if (!B.asleep) {		// what's being worked out has it in the wrong place now
+		if (g_bounce_refresh && !g_bounce_refresh->fading) g_bounce_refresh->stop = true;
+		return;
+	}
+	BlockSpot& was = g_bounce_spots[body];
+	const int room = room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });
+	if ((B.c - was.at).len() < 0.5f && room == was.room) return;		// it's back where it was
+	for (int r : { was.room, room }) if (r >= 0) g_bounce_redo |= g_bounce_rooms & (1u << r);
+	was = { B.c, room };
+}
+
+// The rooms' cells in g_bounce_sum: `left` of what was there before, and the rest of the new.
+static void bounce_blend(const BounceRefresh& R, float left)
+{
+	for (size_t c : R.cells) g_bounce_sum[c] = Rgb4();
+	for (size_t l = 0; l < R.lamps.size(); l++) {
+		const Light& L = g_lights[R.lamps[l].at];
+		if (std::find(g_bounce_lamps.begin(), g_bounce_lamps.end(), &L) == g_bounce_lamps.end()) continue;
+		const std::vector<Rgb4>& now = g_bounce_by_lamp[R.lamps[l].at], & was = R.light[l];
+		const float k[3] = { L.colour.r * g_bounce, L.colour.g * g_bounce, L.colour.b * g_bounce };
+		for (size_t n = 0; n < R.cells.size(); n++) {
+			const Rgb4& a = now[R.cells[n]]; Rgb4& sum = g_bounce_sum[R.cells[n]];
+			for (int q = 0; q < 3; q++) sum.c[q] += (a.c[q] + (was[n].c[q] - a.c[q]) * left) * k[q];
+		}
+	}
+}
+
+// Once a frame, while the threads wait: start a refresh, or take in one that's done. How much of the old light is left
+// to fade is 1 to 0, or -1 if nothing's fading.
+static float bounce_refresh()
+{
+	if (g_bounce_refresh) {
+		BounceRefresh& R = *g_bounce_refresh;
+		if (!R.fading) {
+			if (g_bounce_job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return -1;
+			g_bounce_job.get();
+			if (R.stop) { g_bounce_redo |= R.rooms; g_bounce_refresh.reset(); return -1; }
+			for (size_t l = 0; l < R.lamps.size(); l++) {		// swap them: the new light goes in, and R keeps the old to fade from
+				std::vector<Rgb4>& light = g_bounce_by_lamp[R.lamps[l].at]; std::vector<float>& direct = g_bounce_direct[R.lamps[l].at];
+				for (size_t n = 0; n < R.cells.size(); n++) { std::swap(light[R.cells[n]], R.light[l][n]); direct[R.cells[n]] = R.direct[l][n]; }
+			}
+			R.fading = true; R.since = SDL_GetTicks();
+			SDL_Log("bounced light: %d cells again in %.0f ms", static_cast<int>(R.cells.size()), R.ms);
+		}
+		const float left = 1 - (SDL_GetTicks() - R.since) / (1000 * BOUNCE_FADE);
+		return std::max(left, 0.0f);
+	}
+	if (!g_bounce_redo || g_bounce_sum.empty()) return -1;
+	for (const physics::Body& B : g_phys.bodies) if (!B.ball && !B.fixed && !B.asleep) return -1;
+	g_bounce_refresh = std::make_unique<BounceRefresh>();
+	BounceRefresh& R = *g_bounce_refresh;
+	R.rooms = g_bounce_redo; g_bounce_redo = 0;
+	for (BounceWall& w : g_bounce_walls) if (g_objects[w.id].movable) { w.s = g_objects[w.id].s; w.room = g_objects[w.id].room; }
+	R.walls = g_bounce_walls; R.lamps = g_bounce_from;
+	g_bounce_job = std::async(std::launch::async, [&R]() { bounce_refresh_work(R); });
+	return -1;
 }
 
 // Once a frame, while the threads wait: if a lamp went on or off, add them up again.
 static void add_up_bounce()
 {
+	const float left = bounce_refresh();
 	g_bounce_on = g_option_bounce && g_option_ambient && !g_bounce_sum.empty();
-	if (!g_bounce_on || g_bounce_lamps == g_lights_active) return;
-	g_bounce_lamps = g_lights_active;
-	std::fill(g_bounce_sum.begin(), g_bounce_sum.end(), Rgb4());
-	for (auto* L : g_lights_active) {
-		const std::vector<Rgb4>& from = g_bounce_by_lamp[L - g_lights.data()];
-		const float k[3] = { L->colour.r * g_bounce, L->colour.g * g_bounce, L->colour.b * g_bounce };
-		for (size_t c = 0; c < from.size(); c++) for (int q = 0; q < 3; q++) g_bounce_sum[c].c[q] += from[c].c[q] * k[q];
+	if (g_bounce_on && g_bounce_lamps != g_lights_active) {
+		g_bounce_lamps = g_lights_active;
+		std::fill(g_bounce_sum.begin(), g_bounce_sum.end(), Rgb4());
+		for (auto* L : g_lights_active) {
+			const std::vector<Rgb4>& from = g_bounce_by_lamp[L - g_lights.data()];
+			const float k[3] = { L->colour.r * g_bounce, L->colour.g * g_bounce, L->colour.b * g_bounce };
+			for (size_t c = 0; c < from.size(); c++) for (int q = 0; q < 3; q++) g_bounce_sum[c].c[q] += from[c].c[q] * k[q];
+		}
 	}
+	if (left < 0) return;
+	bounce_blend(*g_bounce_refresh, left);
+	if (left == 0) g_bounce_refresh.reset();		// all new
 }
 
 static inline bool bounced_on(const ZRay_Object* face) { return g_bounce_grid[obj_id(face)].W || is_dynamic_object(face); }
@@ -4242,10 +4500,12 @@ static void place_bodies()
 		const float h = (B.bottom - B.top) / 2;
 		g_mov_blocks.push_back({ { B.c.x, (B.top + B.bottom) / 2, B.c.z }, std::sqrt(B.half.x * B.half.x + B.half.z * B.half.z + h * h) + 1, !B.asleep });
 	}
-	for (physics::Body& B : g_phys.bodies) {
+	for (size_t body = 0; body < g_phys.bodies.size(); body++) {
+		physics::Body& B = g_phys.bodies[body];
 		ZRay_Object& first = g_objects[B.parts[0]];
 		if (first.moving == B.asleep) {		// it's woken, or gone to sleep where it is: the kept shadows of lamps near it are out of date
 			for (int i : B.parts) g_objects[i].moving = !B.asleep;
+			bounce_block(body);
 			const Vec3 at = { B.c.x, (B.top + B.bottom) / 2, B.c.z };
 			for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {
 				const Light& L = g_lights[l];
@@ -5178,7 +5438,7 @@ void load_world(void)
 	load_physics(world);
 	load_flappers(world);
 	bake_ao();
-	g_bounce = 0;
+	g_bounce = 0; g_bounce_rooms = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if
 	// they're outside every room's box, which they are.
 	g_rooms.clear(); g_rooms_seen = ~0u;
@@ -5296,6 +5556,8 @@ void load_world(void)
 	if (world.hasKey("bounce")) {
 		g_bounce = static_cast<float>(world["bounce"]["strength"].ToFloat());
 		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());
+		if (world["bounce"].hasKey("rooms")) for (auto& n : world["bounce"]["rooms"].ArrayRange())		// worked out again when a block has moved in them
+			for (size_t r = 0; r < g_rooms.size(); r++) if (g_rooms[r].name == n.ToString()) g_bounce_rooms |= 1u << r;
 	}
 	bake_bounce();
 

@@ -332,7 +332,7 @@ at a time. Doing it once, 8 pixels at a time, paid for the whole feature.
 **Checked:** with F3 off, nine views against the version before: at most 12 colour values differ, by 1/255. The AVX2 and plain versions look alike.
 
 **What it leaves out:** the ball and box don't throw their colour on the walls, the sun doesn't bounce into the tunnel, and a lamp
-that moved would need it all worked out again.
+that moved would need it all worked out again. (A block that's been pushed is taken care of: MATERIALS.md, 21.)
 
 > **Lesson:** what never changes should only be worked out once, however slow the proper way is.
 

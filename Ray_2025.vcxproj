@@ -18,6 +18,11 @@
       <Platform>x64</Platform>
     </ProjectConfiguration>
   </ItemGroup>
+  <PropertyGroup Label="SDL">
+    <!-- Which SDL to build with. For an A/B test against another: msbuild -p:SdlInclude=... -p:SdlLib=... -p:OutDir=... -->
+    <SdlInclude Condition="'$(SdlInclude)'==''">C:\Libs\SDL3-3.4.22\include\</SdlInclude>
+    <SdlLib Condition="'$(SdlLib)'==''">C:\Libs\SDL3-3.4.22\lib\x64</SdlLib>
+  </PropertyGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
@@ -71,13 +76,13 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);C:\Libs\DirectXMesh-main\DirectXMesh\Bin\Desktop_2022\x64\Debug;C:\Libs\SDL3-3.4.22\lib\x64</LibraryPath>
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);C:\Libs\SDL3-3.4.22\include\;C:\Libs\DirectXMesh-main\DirectXMesh;C:\Libs\DirectXMesh-main\Meshconvert;C:\Libs\DirectXMesh-main\Utilities</IncludePath>
+    <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);C:\Libs\DirectXMesh-main\DirectXMesh\Bin\Desktop_2022\x64\Debug;$(SdlLib)</LibraryPath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SdlInclude);C:\Libs\DirectXMesh-main\DirectXMesh;C:\Libs\DirectXMesh-main\Meshconvert;C:\Libs\DirectXMesh-main\Utilities</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);C:\Libs\SDL3-3.4.22\include\</IncludePath>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(SdlInclude)</IncludePath>
     <LinkIncremental>true</LinkIncremental>
-    <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);C:\Libs\SDL3-3.4.22\lib\x64</LibraryPath>
+    <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);$(SdlLib)</LibraryPath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>

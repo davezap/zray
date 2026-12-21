@@ -2550,6 +2550,8 @@ static inline Colour<float> tank_sun(const ZRay_Object* F, const Vec3& ii, const
 }
 
 Geodesic g_geodesic;		// the panels of any geodesic dome (see geodesic.h)
+// A thin glowing strip along the foot of every wall indoors, so you can see where you're walking in the dark. world.json "trim".
+struct Trim { bool on = false; float floor = 100, high = 3; Colour<float> colour; } g_trim;
 
 // A ball's normal at ii, pointing in. For a geodesic dome, its panel's, and whether ii is on a strut.
 static inline Vec3 ball_normal(const ZRay_Object* o, const Vec3& ii, bool* strut = nullptr)
@@ -2560,6 +2562,42 @@ static inline Vec3 ball_normal(const ZRay_Object* o, const Vec3& ii, bool* strut
 	const Geodesic::Tri& T = g_geodesic.find(n * -1, in);
 	if (strut) *strut = in < o->material.geodesic;
 	return T.n * -1;
+}
+
+// Through the glass cube: bend into it at ii, cross it (bouncing back in off a face, if the ray meets it too slantwise to
+// get out), bend out again. Gives where the ray leaves, and which way it goes; returns how far it went inside.
+static float glass_cube(const Vec3& r, const Vec3& ii, const ZRay_Object* face, float g, Vec3& out_p, Vec3& out_dir)
+{
+	auto bend = [](const Vec3& I, const Vec3& N, float eta, Vec3& T) {		// N against I; false = it can't get through
+		const float c = -I.dot(N), k = 1 - eta * eta * (1 - c * c);
+		if (k < 0) return false;
+		T = (I * eta + N * (eta * c - std::sqrt(k))).unitary();
+		return true;
+	};
+	Vec3 t;
+	if (!bend(r, face->nu * -1, 1 / g, t)) t = r;
+	Vec3 p = ii + t * 0.01f;
+	float went = 0;
+	for (int bounce = 0; bounce < 4; bounce++) {
+		float best = 1e9f; const ZRay_Object* exit = nullptr;
+		for (z_size_t k = g_box_idx; k < g_box_idx + 6; k++) {		// the face it leaves by: the nearest one it's heading out through
+			const ZRay_Object& f = g_objects[k];
+			const Vec3 N = f.nu * -1;		// out of the cube
+			const float d = t.dot(N);
+			if (d <= 1e-6f) continue;
+			const float s = (f.s - p).dot(N) / d;
+			if (s < best) { best = s; exit = &f; }
+		}
+		if (!exit) break;
+		best = std::max(best, 0.0f);
+		p = p + t * best; went += best;
+		Vec3 o;
+		if (bend(t, exit->nu, g, o)) { out_p = p + o * 0.02f; out_dir = o; return went; }
+		t = t - (exit->nu * -1) * (2 * t.dot(exit->nu * -1));		// all reflected, back into the glass
+		p = p + t * 0.01f;
+	}
+	out_p = p + t * 0.02f; out_dir = t;
+	return went;
 }
 
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
@@ -2576,7 +2614,14 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
 			glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
 		};
-		if (weight * clear >= g_reflect_cutoff) add(ii + r * 0.05f, r, depth, clear, MyFace->colour);	// looking through doesn't use up a bounce
+		if (weight * clear >= g_reflect_cutoff) {		// looking through doesn't use up a bounce
+			if (is_dynamic_object(MyFace) && g_box_idx != NONE) {		// the spinning cube: solid glass, so the light bends going in and coming out
+				Vec3 dir, p; const float d = glass_cube(r, ii, MyFace, g, p, dir);
+				add(p, dir, depth, clear, MyFace->colour);
+				(void)d;
+			}
+			else add(ii + r * 0.05f, r, depth, clear, MyFace->colour);
+		}
 		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r - MyFace->nu * (2 * r.dot(MyFace->nu)), depth - 1, mirror, { 0, 1, 1, 1 });
 		return;
 	}
@@ -2797,6 +2842,11 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	// Light of its own goes in with the shine, so it never shows pink.
 	const bool shining = g_option_glow && g_option_lighting;
 	if (shining && mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
+	if (MyFace->trim && g_trim.on && MyFace->indoors && ii.y > g_trim.floor - g_trim.high - 0.5f) {		// the glowing strip at the foot of the wall, its top edge soft
+		const float k = std::min((ii.y - (g_trim.floor - g_trim.high - 0.5f)) * 2, 1.0f);
+		pixel.r *= 1 - k; pixel.g *= 1 - k; pixel.b *= 1 - k;
+		glow.r += g_trim.colour.r * k; glow.g += g_trim.colour.g * k; glow.b += g_trim.colour.b * k;
+	}
 	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, { 0, tpixel.b + kept.b, tpixel.g + kept.g, tpixel.r + kept.r }, was, was_glow, pixel, glow);
 	if (!MyFace->casts_shadows) pixel.a = 1;
 }
@@ -4264,24 +4314,41 @@ static void load_glow(json::JSON& world)
 
 	g_signs.clear();
 	if (!world.hasKey("neon")) return;
-	json::JSON& j = world["neon"];
+	// One sign, or a list of them, each on a wall of its own.
+	std::vector<json::JSON*> list;
+	if (world["neon"].JSONType() == json::JSON::Class::Array) for (int i = 0; i < static_cast<int>(world["neon"].length()); i++) list.push_back(&world["neon"][i]);
+	else list.push_back(&world["neon"]);
 	auto num = [&](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
-	const size_t id = static_cast<size_t>(j["wall"].ToInt());		// counting the world file's objects from 0
-	size_t at = 0;
-	for (; at < g_objects.size() && g_objects[at].linked_light; at++) {}	// the lamps come first
-	size_t n = 0;
-	for (auto& o : world.at("objects").ArrayRange()) { if (n++ == id) break; at += o["type"].ToInt() == 3 ? 6 : 1; }
-	if (at >= g_objects.size() || g_objects[at].pType != 1) { SDL_Log("world.json: the neon sign's wall isn't a flat object"); return; }
-	ZRay_Object& wall = g_objects[at];
-	const float u = num(j["at"][0]), v = num(j["at"][1]), width = num(j["width"]), cast = num(j["cast"]), reach = std::max(num(j["reach"]), 1.0f);
-	NeonSign S; S.hang(wall, u, v, width);
-	// One lamp for the blue-green part and one for the pink, so the two colours mix on the floor.
-	if (cast > 0) for (int c = 0; c < 2; c++) {
-		const float* k = NeonSign::colour(c), x = c ? 60.0f : 18.0f, y = c ? 24.0f : 30.0f;		// in the drawing's units
-		add_panel_light(wall, S.u0 + S.du * (x - NeonSign::LEFT) / NeonSign::WIDE, S.v0 + S.dv * (y - NeonSign::TOP) / NeonSign::HIGH, 10, width * 0.06f, { 0, k[2] * cast, k[1] * cast, k[0] * cast }, reach);
+	for (json::JSON* jp : list) {
+		json::JSON& j = *jp;
+		const size_t id = static_cast<size_t>(j["wall"].ToInt());		// counting the world file's objects from 0
+		size_t at = 0;
+		for (; at < g_objects.size() && g_objects[at].linked_light; at++) {}	// the lamps come first
+		size_t n = 0;
+		for (auto& o : world.at("objects").ArrayRange()) { if (n++ == id) break; at += o["type"].ToInt() == 3 ? 6 : 1; }
+		if (at >= g_objects.size() || g_objects[at].pType != 1 || g_objects[at].sign >= 0) { SDL_Log("world.json: a neon sign's wall isn't a flat object, or has one already"); continue; }
+		ZRay_Object& wall = g_objects[at];
+		const float u = num(j["at"][0]), v = num(j["at"][1]), width = num(j["width"]), cast = num(j["cast"]), reach = std::max(num(j["reach"]), 1.0f);
+		NeonSign S;
+		if (j.hasKey("text")) {
+			S.text = j["text"].ToString();
+			auto ink = [](const std::string& c) { return c == "pink" ? NeonSign::PINK : c == "amber" ? NeonSign::AMBER : c == "green" ? NeonSign::GREEN : NeonSign::BLUE; };
+			S.ink = ink(j.hasKey("colour") ? j["colour"].ToString() : "blue");
+			S.ink2 = j.hasKey("colour2") ? ink(j["colour2"].ToString()) : S.ink;
+		}
+		S.hang(wall, u, v, width);
+		if (cast > 0 && S.text.empty()) for (int c = 0; c < 2; c++) {	// one lamp for the blue-green part and one for the pink, so the two colours mix on the floor
+			const float* k = NeonSign::colour(c), x = c ? 60.0f : 18.0f, y = c ? 24.0f : 30.0f;		// in the drawing's units
+			add_panel_light(wall, S.u0 + S.du * (x - S.LEFT) / S.WIDE, S.v0 + S.dv * (y - S.TOP) / S.HIGH, 10, width * 0.06f, { 0, k[2] * cast, k[1] * cast, k[0] * cast }, reach);
+		}
+		else if (cast > 0) {		// words: one lamp in their middle, of their colours mixed
+			const float* k1 = NeonSign::colour(S.ink), * k2 = NeonSign::colour(S.ink2);
+			const float k[3] = { (k1[0] + k2[0]) / 2, (k1[1] + k2[1]) / 2, (k1[2] + k2[2]) / 2 };
+			add_panel_light(wall, u, v, 10, width * 0.06f, { 0, k[2] * cast, k[1] * cast, k[0] * cast }, reach);
+		}
+		wall.sign = static_cast<int32_t>(g_signs.size());
+		g_signs.push_back(std::move(S));
 	}
-	wall.sign = static_cast<int32_t>(g_signs.size());
-	g_signs.push_back(std::move(S));
 }
 
 void load_world(void)
@@ -4396,7 +4463,11 @@ void load_world(void)
 			db.fromJSON(j["db"]);
 			c.fromJSON(j["colour"]);
 			
-			create_plane(s, da, db, c, tx, tx_uv);
+			const z_size_t made = create_plane(s, da, db, c, tx, tx_uv);
+			{	// a wall from the floor up (not a door, a mirror or glass) gets the trim along its foot
+				const float y0 = std::min({ s.y, s.y + da.y, s.y + db.y, s.y + da.y + db.y }), y1 = std::max({ s.y, s.y + da.y, s.y + db.y, s.y + da.y + db.y });
+				g_objects[made].trim = std::fabs(g_objects[made].nu.y) < 0.1f && y1 >= 99.5f && y0 <= -50 && j["desc"].ToString().find("door") == std::string::npos;
+			}
 			if (j.hasKey("uvs")) { UV start; start.fromJSON(j["uvs"]); g_objects.back().SurfaceStartW = start.u; g_objects.back().SurfaceStartH = start.v; }
 		}
 		else if (t == 2) {		// Sphere
@@ -4430,7 +4501,7 @@ void load_world(void)
 				g_objects[a].colour.b = 1.0f;		g_objects[a].colour.g = 1.0f;		g_objects[a].colour.r = 1.0f;
 			}
 			else if (j["desc"].ToString() == "spinbox") {
-				g_box_texture = 5;
+				g_box_texture = tx;
 				g_box_idx = a;
 			}
 
@@ -4463,6 +4534,8 @@ void load_world(void)
 
 		// A box is six planes sharing one material; its front face can have its own.
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
+		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }
+		if (t == 3) for (z_size_t k = first; k < g_objects_cnt; k++) if (g_objects[k].material.glass > 0) g_objects[k].casts_shadows = false;	// clear glass: the light goes through
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
 	}
 	// A tank sunk into flat ground: cut a hole in the ground for it, and line the pit with the ground's own picture.
@@ -4646,6 +4719,14 @@ void load_world(void)
 			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);
 			if (g_dome_video.on) video_set_volume(-1);		// until you're near
 		}
+	}
+
+	g_trim = Trim();
+	if (world.hasKey("trim")) {
+		json::JSON& j = world["trim"];
+		g_trim.on = true;
+		g_trim.colour.fromJSON(j["colour"]);
+		if (j.hasKey("high")) g_trim.high = static_cast<float>(j["high"].JSONType() == json::JSON::Class::Integral ? j["high"].ToInt() : j["high"].ToFloat());
 	}
 
 	if (world.hasKey("bounce")) {

@@ -451,3 +451,21 @@ work out), plus a mirror ray weighted by Schlick's Fresnel, as for glass balls. 
 bounce. The walkway's underside is gone.
 
 **Cost:** on the walkway 12 to 21 ms, from 9 to 11 (every walkway pixel now traces two rays: through and reflected).
+
+### 18. Glowing trim, signs moved, a glass cube (21 Dec 2026)
+
+**Trim.** A thin cyan strip glows along the foot of every wall indoors, so you can see where you're walking in the
+dark rooms. It costs nothing to speak of: nothing is added to the world, the walls just glow in their bottom 3 units
+(world.json "trim"). Which walls: upright, from the floor up, indoors, and not a door, mirror or glass.
+
+**Signs.** The zRay neon sign moved to the middle of the first room's north wall. Where it was, a new neon sign
+points the way: a green arrow and EXIT to the left, GALLERY and a blue arrow to the right. Neon signs can now say
+any words, in capitals with arrows, from a small set of straight-stroke letters (neon.h), with a second colour
+after a |, and world.json can list several ("neon": [ ... ], each on its own wall).
+
+**Glass cube.** The spinning cube is clear glass, with a very faint green tint. A ray bends going in, crosses the
+cube (reflecting back inside off a face it meets too slantwise to leave, up to four times), and bends again
+coming out, with a reflection on top weighted by Fresnel. It casts no shadow.
+
+**Cost:** the first room 24 to 27 ms (from 23 to 24), the cube filling the screen close up 58 ms. The halls are
+unchanged.

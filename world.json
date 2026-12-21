@@ -8,6 +8,7 @@
 		"gift.bmp",
 		"panda3.bmp",
 		"grass.bmp", "made:disc", "made:pitted"],
+	"trim": { "colour": [ 0.21, 0.48, 0.6, 0.0 ], "high": 3 },
 	"dome": { "centre": [ -2700, 100, -844 ], "r": 750, "hole": [ -904, -784, -100, 100 ], "room": "planetarium", "bright": 1.0,
 		"video": { "file": [ "../planetarium.mp4", "textures/planetarium.mp4", "textures/STScI-01EVSBCPJWR8KMYGKSPJVQ8V6K.mp4" ], "across": 150, "up": 22, "bright": 1.0,
 			"loud": [ "planetarium", "planet hall" ], "rising": { "room": "spheres", "from": [ -1060, -1480 ], "to": [ -1696, -844 ] } } },
@@ -19,6 +20,7 @@
 		{ "name": "planetarium", "box": [ -3452, -660, -1596, -1948, 860, -92 ], "sees": [ "planet hall", "spheres" ], "fog": 0 }
 	],
 	"materials": {
+		"clear glass": {"glass": 1.5},
 		"geodesic dome": {"specular":0.9,"shininess":60,"reflect":0.55,"geodesic":0.006},
 		"walkway": {"glass": 1.5},
 		"walkway edge": {"emit": 0.6},
@@ -63,7 +65,8 @@
 		"reach": 40.0,
 		"colour": [ 1.0, 1.0, 1.0, 0.0 ]
 	},
-	"neon": { "wall": 12, "at": [ 0.5882, 0.46 ], "width": 300, "cast": 0.9, "reach": 450 },
+	"neon": [ { "wall": 4, "at": [ 0.5, 0.4 ], "width": 300, "cast": 0.9, "reach": 450 },
+		{ "wall": 12, "at": [ 0.5882, 0.4 ], "width": 340, "cast": 0.35, "reach": 400, "text": "<  EXIT|          GALLERY  >", "colour": "green", "colour2": "blue" } ],
 	"outside": { "s": [ 930.0, 0.0, -4780.0 ], "turn": 335.0, "tilt": 3.0 },
 	"hill": {
 		"over": [ -3600.0, 620.0, -2840.0, 420.0 ],
@@ -352,11 +355,11 @@
 		},{
 			"type": 3,
 			"desc": "spinbox",
-			"material": "gift wrap",
+			"material": "clear glass",
 			"s": [-25, -25, -25],
 			"e": [50, 50, 50],
-			"colour": [0.7, 0.7, 0.7, 1.0],
-			"texture": 5,
+			"colour": [0.96, 0.99, 0.97, 0.0],
+			"texture": -1,
 			"uvm": [1, 1]
 		},{
 			"type": 1,

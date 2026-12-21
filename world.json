@@ -10,6 +10,8 @@
 		"grass.bmp"
 	],
 	"materials": {
+		"matte":         { },
+		"glow panel":    { "emit": 1.0, "cast": 1.4, "reach": 450 },
 		"stone":         { "bump": 1.0, "joints": 0.15 },
 		"polished wood": { "specular": 0.25, "shininess": 40, "reflect": 0.2 },
 		"glossy":        { "specular": 0.7, "shininess": 60, "reflect": 0.15 },
@@ -39,7 +41,7 @@
 		"reach": 40.0,
 		"colour": [ 1.0, 1.0, 1.0, 0.0 ]
 	},
-	"neon": { "wall": 12, "at": [ 0.5, 0.46 ], "width": 300, "cast": 0.9, "reach": 450 },
+	"neon": { "wall": 12, "at": [ 0.5882, 0.46 ], "width": 300, "cast": 0.9, "reach": 450 },
 	"outside": { "s": [ 930.0, 0.0, -4780.0 ], "turn": 335.0, "tilt": 3.0 },
 	"hill": {
 		"over":   [ -420.0, 620.0, -2840.0, 420.0 ],
@@ -256,12 +258,12 @@
 			"type": 1,
 			"desc": "back wall",
 			"s": [400, -100, -1200],
-			"da": [-800, 0, 0],
+			"da": [-680, 0, 0],
 			"db": [0, 200, 0],
 			"colour": [1.0, 1.0, 1.0, 1.0],
 			"texture": 1,
 			"material": "stone",
-			"uvm": [2.4, 1]
+			"uvm": [2.04, 1]
 		},{
 			"type": 1,
 			"desc": "hall 2 left",
@@ -398,6 +400,22 @@
 		{"type": 2, "desc": "glass ball outside", "material": "glass", "s": [650.0, 62.0, -4260.0], "r": 38.0, "colour": [0.95, 1.0, 0.98, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 2, "desc": "chrome ball", "material": "mirror", "s": [500.0, 20.0, -4350.0], "r": 30.0, "colour": [0.1, 0.1, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 3, "desc": "pillar in the tank", "material": "stone", "s": [975.0, -60.0, -4335.0], "e": [30.0, 205.0, 30.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.15, 0.8]},
-		{"type": 4, "desc": "water tank", "s": [905.0, 55.0, -4370.0], "e": [170.0, 90.0, 100.0], "level": 75.0, "colour": [0.9, 0.95, 1.0, 0.0], "texture": 0, "uvm": [1.7, 1.0]}
+		{"type": 4, "desc": "water tank", "s": [905.0, 55.0, -4370.0], "e": [170.0, 90.0, 100.0], "level": 75.0, "colour": [0.9, 0.95, 1.0, 0.0], "texture": 0, "uvm": [1.7, 1.0]},
+		{"type": 1, "desc": "grey passage right", "material": "stone", "s": [-400.0, -100.0, -1400.0], "da": [0.0, 0.0, 200.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.6, 1]},
+		{"type": 1, "desc": "grey passage left", "material": "stone", "s": [-280.0, -100.0, -1200.0], "da": [0.0, 0.0, -200.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.6, 1]},
+		{"type": 1, "desc": "grey room north", "material": "matte", "s": [-280.0, -100.0, -1400.0], "da": [580.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [0.55, 0.55, 0.55, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "grey room south", "material": "matte", "s": [-400.0, -100.0, -1900.0], "da": [0.0, 200.0, 0.0], "db": [700.0, 0.0, 0.0], "colour": [0.55, 0.55, 0.55, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "grey room west", "material": "matte", "s": [-400.0, -100.0, -1900.0], "da": [0.0, 0.0, 500.0], "db": [0.0, 200.0, 0.0], "colour": [0.55, 0.55, 0.55, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "grey room east", "material": "matte", "s": [300.0, -100.0, -1900.0], "da": [0.0, 200.0, 0.0], "db": [0.0, 0.0, 500.0], "colour": [0.55, 0.55, 0.55, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "grey room floor", "material": "matte", "s": [-400.0, 99.9, -1900.0], "da": [0.0, 0.0, 500.0], "db": [700.0, 0.0, 0.0], "colour": [0.5, 0.5, 0.5, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "grey room ceiling", "material": "matte", "s": [-400.0, -99.9, -1900.0], "da": [700.0, 0.0, 0.0], "db": [0.0, 0.0, 500.0], "colour": [0.55, 0.55, 0.55, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "red panel", "material": "glow panel", "s": [-399.0, -60.0, -1710.0], "da": [0.0, 0.0, 120.0], "db": [0.0, 120.0, 0.0], "colour": [1.0, 0.12, 0.08, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "blue panel", "material": "glow panel", "s": [299.0, -60.0, -1710.0], "da": [0.0, 120.0, 0.0], "db": [0.0, 0.0, 120.0], "colour": [0.1, 0.3, 1.0, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "green panel", "material": "glow panel", "s": [-110.0, -60.0, -1899.0], "da": [0.0, 120.0, 0.0], "db": [120.0, 0.0, 0.0], "colour": [0.15, 1.0, 0.2, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "ceiling panel", "material": "glow panel", "s": [-110.0, -99.0, -1710.0], "da": [120.0, 0.0, 0.0], "db": [0.0, 0.0, 120.0], "colour": [1.0, 0.85, 0.65, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 3, "desc": "white block", "material": "matte", "s": [-250.0, 40.0, -1760.0], "e": [60.0, 60.0, 60.0], "colour": [0.85, 0.85, 0.85, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 3, "desc": "white column", "material": "matte", "s": [110.0, -40.0, -1800.0], "e": [40.0, 140.0, 40.0], "colour": [0.85, 0.85, 0.85, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "white ball", "material": "matte", "s": [-40.0, 55.0, -1640.0], "r": 45.0, "colour": [0.85, 0.85, 0.85, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "grey ball", "material": "matte", "s": [160.0, 75.0, -1560.0], "r": 25.0, "colour": [0.6, 0.6, 0.6, 0.0], "texture": -1, "uvm": [1.0, 1.0]}
 	]
 }

@@ -2494,6 +2494,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		{
 			if (g_ground.on && (MyFace->indoors ? MyLS->Type == 3 && sun_shut_out(ii, g_light_shadowers[li].lamp / SUN_FAR) : MyLS->stays_in)) { li++; continue; }	// can't get through the tunnel mouth
 			Vec3 s_minus_ii = ii - MyLS->s;
+			if (MyLS->reach > 0 && s_minus_ii.dot(s_minus_ii) >= MyLS->reach * MyLS->reach) { li++; continue; }	// a glowing panel too far off
 			float len = s_minus_ii.length();
 			float inv = 1.0f / len;
 			float F = MyLS->reach > 0 ? panel_light(*MyLS, s_minus_ii, len) : 1;
@@ -2677,6 +2678,13 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 	for (int k = 0; k < W; k++) { const EyeHit& e = *h[std::min(k, n - 1)]; ax.v[k] = e.r.x; ay.v[k] = e.r.y; az.v[k] = e.r.z; aR.v[k] = e.dist; X.v[k] = e.p.x; Y.v[k] = e.p.y; Z.v[k] = e.p.z; }
 	const vf rx = vld(ax.v), ry = vld(ay.v), rz = vld(az.v), R = vld(aR.v);
 	const vf px = vld(X.v), py = vld(Y.v), pz = vld(Z.v);
+	// The box round these points, so a glowing panel that can't reach any of them is skipped before any sums.
+	float lo[3] = { X.v[0], Y.v[0], Z.v[0] }, hi[3] = { X.v[0], Y.v[0], Z.v[0] };
+	for (int k = 1; k < n; k++) { lo[0] = std::min(lo[0], X.v[k]); hi[0] = std::max(hi[0], X.v[k]); lo[1] = std::min(lo[1], Y.v[k]); hi[1] = std::max(hi[1], Y.v[k]); lo[2] = std::min(lo[2], Z.v[k]); hi[2] = std::max(hi[2], Z.v[k]); }
+	auto out_of_reach = [&](const Light& L) {
+		const float dx = std::max(std::max(lo[0] - L.s.x, L.s.x - hi[0]), 0.0f), dy = std::max(std::max(lo[1] - L.s.y, L.s.y - hi[1]), 0.0f), dz = std::max(std::max(lo[2] - L.s.z, L.s.z - hi[2]), 0.0f);
+		return dx * dx + dy * dy + dz * dz >= L.reach * L.reach;
+	};
 
 	// Where in the texture. Finding the colour now, and only reading it in shade(), gives the memory time to arrive.
 	Row tu, tv;
@@ -2720,7 +2728,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 		const LightLists& Q = g_light_shadowers[me];
 		const bool sun_in = g_ground.on && face->indoors && L->Type == 3;
 		if (g_ground.on && !face->indoors && L->stays_in) continue;
-		if (L->reach > 0 && std::fabs((face->s - L->s).dot(fn)) >= L->reach) continue;		// too far from all of this wall
+		if (L->reach > 0 && (std::fabs((face->s - L->s).dot(fn)) >= L->reach || out_of_reach(*L))) continue;		// too far from all of this wall, or these points
 		unsigned skip = 0;
 		if (sun_in) {
 			for (int k = 0; k < n; k++) if (sun_shut_out({ X.v[k], Y.v[k], Z.v[k] }, Q.lamp / SUN_FAR)) skip |= 1u << k;

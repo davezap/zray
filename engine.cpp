@@ -748,6 +748,8 @@ static float video_volume(const Vec3& eye)
 {
 	const DomeVideo& V = g_dome_video;
 	for (int r : V.loud) if (r == g_eye_room) return V.volume;
+	for (const Door& D : g_doors) if (D.open > 0) for (int k = 0; k < 2; k++)		// through an open door from a loud room: it plays on till the door shuts
+		if (D.rooms[k] == g_eye_room) for (int r : V.loud) if (r == D.rooms[1 - k]) return V.volume * 0.7f;
 	if (V.far_ <= V.near_ || std::find(V.heard.begin(), V.heard.end(), g_eye_room) == V.heard.end()) return -1;
 	const float d = std::hypot(eye.x - V.at[0], eye.z - V.at[1]);
 	if (d >= V.far_) return -1;

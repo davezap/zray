@@ -720,3 +720,14 @@ the Cornell box. Start-up's bounced light 2.4 s again.
 **Balls come to rest sooner** (physics.h): a little more drag (0.8 a second, from 0.6) and a rolling resistance that
 takes 12 a second off a ball's speed, so it stops instead of creeping. A ball sent off at 200 now rests after 3.8 s,
 200 away (was 10.5 s and 333); at 100, 3.0 s (was 9.3); at 400, 4.6 s (was 11.6).
+
+### 22. F1 goes to every place (22 Dec 2026)
+
+**Before:** F1 jumped between the starting room and outdoors. **After:** each press goes to the next of seven places: the
+starting room, outdoors, the Cornell room, the sphere room, the planetarium, the starship corridor, cargo bay 2, and
+round again. "Next" is after the place you're in, however you got there. The top bar names it. The list is `"places"` in
+world.json (it replaces `"outside"`): add one, or change where you stand, there.
+
+The brightness is now right from the second frame after a jump. It used to be set from the place you'd just left, then
+ease over: outdoors came up three times too bright. Something you're holding when you jump stays behind. No change in
+frame times.

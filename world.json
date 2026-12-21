@@ -91,7 +91,15 @@
 	"physics": { "balls in": [ "spheres" ], "blocks": [ "Cornell tall block", "Cornell short block" ] },
 	"neon": [ { "wall": 4, "at": [ 0.5, 0.4 ], "width": 300, "cast": 0.9, "reach": 450 },
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],
-	"outside": { "s": [ 930.0, 0.0, -4780.0 ], "turn": 335.0, "tilt": 3.0 },
+	"places": [
+		{ "name": "the starting room", "s": [ 0, 0, -300 ], "turn": 0, "tilt": 0 },
+		{ "name": "outdoors", "s": [ 930, 0, -4780 ], "turn": 335, "tilt": 3 },
+		{ "name": "the Cornell room", "s": [ -600, 0, -1230 ], "turn": 180, "tilt": 0 },
+		{ "name": "the sphere room", "s": [ -760, 0, -700 ], "turn": 310, "tilt": -8 },
+		{ "name": "the planetarium", "s": [ -2300, 0, -344 ], "turn": 270, "tilt": 10 },
+		{ "name": "the starship corridor", "s": [ -3590, 0, 330 ], "turn": 180, "tilt": 0 },
+		{ "name": "cargo bay 2", "s": [ -3330, 0, -1390 ], "turn": 195, "tilt": 6 }
+	],
 	"hill": {
 		"over": [ -3600.0, 620.0, -2840.0, 420.0 ],
 		"height": [ 340.0 ],

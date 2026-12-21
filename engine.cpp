@@ -74,7 +74,7 @@ const float EXPO_MIN = -5, EXPO_MAX = 1.5f;	// the exposure's range, in stops
 const float EXPO_DARKEN = 0.35f, EXPO_BRIGHTEN = 0.9f;	// seconds it takes to get two thirds of the way there
 std::atomic<uint32_t> g_meter[EXPO_BINS];
 float g_exposure_stops = 0;					// the exposure now, in stops (log2 of gatm_exposure)
-bool g_exposure_snap = true;				// jump straight to the right exposure next frame (at the start, or a jump)
+int g_exposure_snap = 1;					// go straight to the right exposure for this many frames: 1 at the start, 2 after a jump (the first still meters the place you left)
 bool g_option_overexposed = true;			// show what's far too bright in pink
 Uint64 g_exposure_ticks = 0;
 static inline int meter_bin(float l)
@@ -104,7 +104,7 @@ static void update_exposure()
 	if (w <= 0) return;
 	// ...but a big bright patch (a lit wall filling a quarter of the view) isn't let go past white.
 	const float target = std::clamp(std::min(std::log2(EXPO_KEY) - static_cast<float>(sum / w), EXPO_BRIGHT_TOP - bright), EXPO_MIN, EXPO_MAX);
-	if (g_exposure_snap) { g_exposure_stops = target; g_exposure_snap = false; }
+	if (g_exposure_snap > 0) { g_exposure_stops = target; g_exposure_snap--; }
 	else g_exposure_stops += (target - g_exposure_stops) * (1 - std::exp(-dt / (target < g_exposure_stops ? EXPO_DARKEN : EXPO_BRIGHTEN)));
 	gatm_exposure = std::exp2(g_exposure_stops);
 }
@@ -270,7 +270,7 @@ void dbg(const wchar_t* szFormat, ...)
 // called once by SDL_AppInit()
 bool init_world()
 {
-	g_exposure_snap = true;
+	g_exposure_snap = 1;
 #if defined(__AVX512F__) && defined(ZRAY_X86)
 	g_use_simd = SDL_HasAVX512F();
 #elif defined(ZRAY_X86)
@@ -4175,6 +4175,22 @@ void threads_clear() {
 
 bool g_show_panel = false;	// the settings panel (key Tab)
 
+// ---- Places to jump to -------------------------------------------------------------------------------------------
+// Key F1 goes to the next of these, in the order world.json lists them ("places"), and round again. "Next" is after
+// the place you're in now, however you got there; somewhere that isn't on the list (a hallway), after the last one.
+struct Place { std::string name; Vec3 s; float turn = 0, tilt = 0; };
+std::vector<Place> g_places;
+size_t g_place = 0;				// the last one you were seen in
+
+static size_t next_place()
+{
+	auto outside = [](const Vec3& p) { return room_at(p) < 0 && g_ground.on && !g_ground.inside(p); };
+	const int room = room_at(g_camera_position);
+	for (size_t i = 0; i < g_places.size(); i++)
+		if (room_at(g_places[i].s) == room && outside(g_places[i].s) == outside(g_camera_position)) { g_place = i; break; }
+	return (g_place + 1) % g_places.size();
+}
+
 // A bar that's always there, and a panel listing every key, what it does and what it's set to.
 // SDL's debug font is 8 x 8 pixels.
 static void text(SDL_Renderer* renderer, float x, float y, SDL_Color c, const std::string& s)
@@ -4219,7 +4235,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("C", "Shadow cache", g_option_shadow_cache),
 		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
 		{ "", "CAMERA" },
-		num("F1", "Jump outside / to the room", g_ground.on ? (g_ground.inside(g_camera_position) ? "inside" : "outside") : "no hill", g_ground.on),
+		num("F1", "Jump to the next place", g_places.empty() ? "none" : g_places[next_place()].name, !g_places.empty()),
 		num("WASD", "Move (or arrows)", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
 		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
@@ -4259,7 +4275,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	SDL_FRect bar = { .x = 0, .y = 0, .w = SCREEN_WIDTH, .h = 18 };
 	SDL_RenderFillRect(renderer, &bar);
 	text(renderer, 8, 5, { 90, 255, 90, 255 }, std::format("{:.1f} fps   {} ms a frame (best {})   {} threads   {}x{}", fps_avg, g_render_timer, g_render_timer_lowest, g_threads_requested, SCREEN_WIDTH, SCREEN_HEIGHT));
-	const std::string scene = !g_ground.on ? g_world_file : g_ground.inside(g_camera_position) ? "Inside the hill (F1: jump outside)" : "Outside (F1: jump to your room)";
+	const std::string scene = g_places.empty() ? g_world_file : std::format("F1: jump to {}", g_places[next_place()].name);
 	text(renderer, (SCREEN_WIDTH + 80 - scene.size() * 8.0f) / 2, 5, { 255, 210, 90, 255 }, scene);
 	const std::string hint = std::format("{}   Tab: {} settings", g_mouse_captured ? "Esc: let go of the mouse" : "Click: look with the mouse", g_show_panel ? "hide" : "show");
 	text(renderer, SCREEN_WIDTH - 8 - hint.size() * 8.0f, 5, { 130, 200, 255, 255 }, hint);
@@ -4567,9 +4583,6 @@ static void place_bodies()
 		for (int i : B.parts) g_objects[i].room = static_cast<int8_t>(room);
 	}
 }
-
-struct CameraSpot { Vec3 s; float turn = 0, tilt = 0; };
-CameraSpot g_spot_in, g_spot_out;		// where key F1 goes
 
 // Keep `now` out of the walls, boxes and balls. Seen from above you're a circle, and anything upright between your
 // knees and the top of your head is in the way. You're pushed straight out of whatever you touch, so walking into a
@@ -4908,11 +4921,13 @@ void process_inputs(void)
 	const float hours = (key_get(SDL_SCANCODE_PERIOD) ? dt : 0) - (key_get(SDL_SCANCODE_COMMA) ? dt : 0);
 	if (g_sky_on && hours != 0) { g_sky_time = std::min(std::max(g_sky_time + hours, 5.0f), 19.0f); set_sun(); }
 
-	// A short cut: between the room and the world outside.
-	if (key_get_clear(SDL_SCANCODE_F1) && g_ground.on) {
-		const CameraSpot& to = g_ground.inside(g_camera_position) ? g_spot_out : g_spot_in;
+	if (key_get_clear(SDL_SCANCODE_F1) && !g_places.empty()) {
+		g_place = next_place();
+		const Place& to = g_places[g_place];
+		if (g_held >= 0) { g_phys.bodies[g_held].held = false; g_held = -1; g_grab_tried = true; }		// what you were holding stays behind
 		g_camera_position = to.s; g_camera_angle.y = to.turn; g_camera_angle.x = to.tilt;
-		g_exposure_snap = true;
+		keep_out_of_walls(g_camera_position);		// a ball may have been pushed there
+		g_exposure_snap = 2;
 	}
 
 	if (key_get_clear(SDL_SCANCODE_R)) g_render_timer_lowest = 10000;
@@ -5196,8 +5211,11 @@ void load_world(void)
 		g_camera_angle.y = static_cast<float>(c["turn"].ToFloat()); g_camera_angle.x = static_cast<float>(c["tilt"].ToFloat());
 	}
 
-	g_spot_in = { g_camera_position, g_camera_angle.y, g_camera_angle.x };
-	if (world.hasKey("outside")) { json::JSON& c = world["outside"]; g_spot_out.s.fromJSON(c["s"]); g_spot_out.turn = static_cast<float>(c["turn"].ToFloat()); g_spot_out.tilt = static_cast<float>(c["tilt"].ToFloat()); }
+	g_places.clear(); g_place = 0;
+	if (world.hasKey("places")) for (auto& j : world["places"].ArrayRange()) {
+		auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+		g_places.push_back({ j["name"].ToString(), { num(j["s"][0]), num(j["s"][1]), num(j["s"][2]) }, num(j["turn"]), num(j["tilt"]) });
+	}
 
 	g_objects.clear();
 	g_objects_cnt = 0; g_object_desc.clear();

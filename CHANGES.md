@@ -130,7 +130,7 @@ it can forget the hill and the sun.
 | **Glass ball** | Bends the view through it, reflects more at the rim, and focuses a bright spot in its own shadow | U |
 | **Fog and light shafts** | Usually done in many small steps. Here each shadow is a solid shape, and the light between two points on a ray has an exact formula | I |
 | **Sky, sun and horizon** | Sky colour from how much air the light has crossed. The sun is a lamp 100,000 units away | Q, W |
-| **The hill, the tunnel and outside** | Your room is inside. Walk out through the long corridor | F1 |
+| **The hill, the tunnel and outside** | Your room is inside. Walk out through the long corridor, or jump | F1 |
 | **Walls you can't walk through** | Seen from above you're a circle, and you're pushed straight out of what you touch, so you slide along it | |
 | **Mouse look** | Click to look round. Movement no longer depends on the frame rate | click, Esc |
 | **Settings panel** | Every key and what it's set to | Tab |

@@ -4397,17 +4397,27 @@ void process_inputs(void)
 	// Look: mouse movement since the last frame, plus the Y/H keys. Moving the mouse up looks up.
 	if (key_get_clear(SDL_SCANCODE_LEFTBRACKET)) g_mouse_sensitivity = std::max(g_mouse_sensitivity - 0.01f, 0.01f);
 	if (key_get_clear(SDL_SCANCODE_RIGHTBRACKET)) g_mouse_sensitivity = std::min(g_mouse_sensitivity + 0.01f, 1.0f);
-	g_camera_angle.y += g_mouse_dx * g_mouse_sensitivity;
-	g_camera_angle.x -= g_mouse_dy * g_mouse_sensitivity;
+	// The mouse and Y/H move where you mean to look; the view follows it, eased (most of the way in a tenth of
+	// a second), so turning is smooth on video. Anything else that sets the view (F1, tests) is taken as is.
+	static Vec3 want = g_camera_angle, shown = g_camera_angle;
+	if (g_camera_angle.x != shown.x || g_camera_angle.y != shown.y) want = g_camera_angle;
+	want.y += g_mouse_dx * g_mouse_sensitivity;
+	want.x -= g_mouse_dy * g_mouse_sensitivity;
 	g_mouse_dx = g_mouse_dy = 0;
 	const float look = 45.0f * g_movement_multiplier * dt;		// degrees
-	if (key_get(SDL_SCANCODE_Y)) g_camera_angle.x -= look;
-	if (key_get(SDL_SCANCODE_H)) g_camera_angle.x += look;
-
-	// Pitch is signed and stops short of straight up/down; yaw wraps to 0..360.
-	g_camera_angle.x = std::min(std::max(g_camera_angle.x, -85.0f), 85.0f);
-	g_camera_angle.y = std::fmod(g_camera_angle.y, 360.0f);
+	if (key_get(SDL_SCANCODE_Y)) want.x -= look;
+	if (key_get(SDL_SCANCODE_H)) want.x += look;
+	want.x = std::min(std::max(want.x, -85.0f), 85.0f);		// pitch stops short of straight up/down
+	const float follow = 1 - std::exp(-dt / 0.045f);
+	float dy = std::fmod(want.y - g_camera_angle.y, 360.0f);	// yaw the short way round
+	if (dy > 180) dy -= 360; else if (dy < -180) dy += 360;
+	g_camera_angle.y += dy * follow;
+	g_camera_angle.x += (want.x - g_camera_angle.x) * follow;
+	if (std::fabs(dy) < 0.01f && std::fabs(want.x - g_camera_angle.x) < 0.01f) { g_camera_angle.y = want.y; g_camera_angle.x = want.x; }
+	g_camera_angle.y = std::fmod(g_camera_angle.y, 360.0f);		// yaw wraps to 0..360
 	if (g_camera_angle.y < 0) g_camera_angle.y += 360.0f;
+	want.y = g_camera_angle.y + std::fmod(want.y - g_camera_angle.y, 360.0f);
+	shown = g_camera_angle;
 
 	// Move: forward/back and strafe, always level with the floor.
 	float fwd = 0, side = 0;

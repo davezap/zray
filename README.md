@@ -43,6 +43,7 @@ example, neither of which I have really looked at much.
 |---|---|
 | Click in the window | Capture the mouse and look around with it |
 | Esc | Release the mouse (so does switching to another window) |
+| Left click | With the mouse captured, looking at something you can use (a dot shows in the middle of the view): use it |
 | Hold the left button | With the mouse captured: take hold of the ball or block in the middle of the view, if it's near, and pull it about. Let go and it stays (a ball rolls on) |
 | W A S D (or arrow keys) | Forward, strafe left, back, strafe right |
 | Shift / Ctrl | Move faster / slower |

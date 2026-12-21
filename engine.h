@@ -34,6 +34,7 @@ inline void transform_camera();
 void process_inputs(void);
 extern float g_mouse_dx, g_mouse_dy;
 extern bool g_mouse_captured;
+extern bool g_mouse_click;		// it has gone down since the last frame
 extern bool g_mouse_left;		// the left button is held (only counted while the mouse is captured)
 
 inline void set_plane(ZRay_Object& Mesh, Vec3 s, Vec3 da, Vec3 db);

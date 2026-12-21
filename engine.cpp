@@ -30,6 +30,7 @@
 #include "dome.h"
 #include "geodesic.h"
 #include "physics.h"
+#include "krill.h"
 #include "video.h"
 #include "sound.h"
 #include "config.h"
@@ -213,6 +214,7 @@ float g_mouse_dx = 0, g_mouse_dy = 0;	// pixels since the last frame
 float g_mouse_sensitivity = 0.15f;		// degrees per pixel
 bool g_mouse_captured = false;
 bool g_mouse_left = false;
+bool g_mouse_click = false;				// the left button has gone down since the last frame, however briefly
 float g_movement_multiplier = 1;// multiplier for holding left-Shift or left-Crtl for movement.
 bool g_option_shadows;
 bool g_option_lighting;
@@ -236,6 +238,7 @@ Vec3 box_angle = { 0,0,0 };
 const z_size_t NONE = static_cast<z_size_t>(-1);
 z_size_t g_box_idx = NONE;		// spinning cube!! 
 static void flap();						// the whale's flippers (see Flippers)
+static void see_krill();
 float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screens, the view at warp); set between frames
 // The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
 struct Starship {
@@ -368,6 +371,7 @@ void main_loop(ScreenPixel* src_pixels)
 
 	flap();
 	transform_camera();
+	see_krill();
 
 	// Check the number of requested threads is running and start them if not.
 	if (g_threads_requested != g_threads_allocated)
@@ -547,6 +551,8 @@ static void start_tile(int x0, int y0, int size);
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0, EyeHit* later = nullptr);
 extern float g_fog_sigma;
 extern bool g_simple_tanks;
+static void krill_tile(int tile, int x0, int y0, int size, std::vector<FogPixel>& px);
+thread_local int tl_tile = 0; thread_local float tl_x = 0, tl_y = 0;	// the pixel trace() is doing, for krill_at()
 static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<float>& seen, Colour<float>& shine);
 
 void render_thread(BYTE thread_num, uint32_t start_gen)
@@ -628,6 +634,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
 		start_tile(Xmin, Ymin, TILE);
+		tl_tile = t;
 		if (g_fog_sigma > 0) fog_start_tile(Xmin, Ymin, TILE);
 		grid->tile++; grid->x0 = static_cast<float>(Xmin); grid->y0 = static_cast<float>(Ymin);
 		for (float Yr = static_cast <float>(Ymin); Yr < Ymax; Yr += gro_screen_divisor)	// tsDefRenderStp
@@ -674,6 +681,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					continue;
 				}
 
+				tl_x = Xr; tl_y = Yr;
 				trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 
@@ -702,6 +710,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		if (tiled) {
 			if (g_use_simd) light_tile(hits, fog_px, TILE, grid.get());
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
+			krill_tile(t, Xmin, Ymin, TILE, fog_px);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
@@ -2897,6 +2906,131 @@ static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<floa
 	}
 }
 
+// ---- Krill in a tank: see krill.h for how they move ---------------------------------------------------------------
+// There can be thousands, so no ray ever looks for one. Once a frame each is projected onto the screen, lit, and
+// tinted by the water between it and you, and put on the list of every tile it touches. Then each tile draws its own
+// over its finished pixels, furthest first, wherever nothing nearer was hit.
+krill::Swarm g_krill;
+int g_krill_tank = -1;			// the tank they're in (g_tanks), -1 = this world has none
+const float KRILL_LONG = 8, KRILL_WIDE = 1.15f;		// half as wide as it is thick at the head; its length, head to tail
+struct KrillDot { float x, y, ax, ay, half, w, T, a, reach; Colour<float> c; };		// its middle, the way it points, half its length, and its width, in pixels
+std::vector<KrillDot> g_krill_dots;
+constexpr int KRILL_TILE = 40, KRILL_TX = SCREEN_WIDTH / KRILL_TILE, KRILL_TY = SCREEN_HEIGHT / KRILL_TILE;
+std::vector<int> g_krill_in[KRILL_TX * KRILL_TY];
+
+// Once a frame, after the camera's set up, while the render threads wait.
+static void see_krill()
+{
+	if (!g_krill_dots.empty()) { g_krill_dots.clear(); for (auto& l : g_krill_in) l.clear(); }
+	if (g_krill_tank < 0 || g_krill.all.empty()) return;
+	const Tank& K = g_tanks[g_krill_tank];
+	if (K.room >= 0 && !room_seen(K.room)) return;
+	const Camera& C = g_camera;
+	Vec3 ahead = C.screen.s - C.fp; const float f = ahead.length(); ahead = ahead * (1 / f);
+	for (const krill::One& k : g_krill.all) {
+		const Vec3 p = { k.p.x, k.p.y, k.p.z }, L = p - C.fp;
+		const float z = L.dot(ahead); if (z < 5) continue;
+		const float s = f / z;
+		KrillDot d;
+		d.x = L.dot(C.screen.dA) * s; d.y = L.dot(C.screen.dB) * s;
+		const float size = k.size;
+		d.half = KRILL_LONG * size * s / 2;
+		if (std::fabs(d.x) > SCREEN_WIDTH / 2 + d.half * 2 || std::fabs(d.y) > SCREEN_HEIGHT / 2 + d.half * 2) continue;
+		const float cp = std::cos(k.pitch);
+		const Vec3 way = { std::cos(k.yaw) * cp, std::sin(k.pitch), std::sin(k.yaw) * cp };
+		d.w = KRILL_WIDE * size * s;
+		d.ax = way.dot(C.screen.dA); d.ay = way.dot(C.screen.dB);
+		const float across = std::sqrt(d.ax * d.ax + d.ay * d.ay);		// shorter the more it points at you, but never thinner than it's wide
+		if (across > 1e-3f) { d.ax /= across; d.ay /= across; } else { d.ax = 1; d.ay = 0; }
+		d.half = std::max(d.half * across, d.w * 1.2f);
+		d.T = L.length(); d.a = k.seen();
+		if (d.w < 0.6f) { d.a *= d.w / 0.6f; d.w = 0.6f; }				// thinner than a pixel: fainter instead
+		d.reach = d.half + 2 * d.w + 1;
+		// Its light: the panels over the tank, as if it faced each halfway, and the light from all round. No shadows.
+		float light[3] = { g_ambient_above.r, g_ambient_above.g, g_ambient_above.b };
+		for (const Light* l : g_lights_active) if (l->panel && l->reach > 0 && l->room == K.room) {
+			const Vec3 to = p - l->s; const float b = 0.7f * panel_light(*l, to, to.length());
+			light[0] += l->colour.r * b; light[1] += l->colour.g * b; light[2] += l->colour.b * b;
+		}
+		const float tone = 0.8f + 0.4f * std::fabs(std::sin(k.phase * 7));
+		Colour<float> c = { 0, 0.1f * tone * light[2], 0.2f * tone * light[1], 1.9f * light[0] }, none = { 0,0,0,0 };
+		water_view(C.fp, L * (1 / d.T), d.T, c, none);
+		d.c = c;
+		g_krill_dots.push_back(d);
+	}
+	std::sort(g_krill_dots.begin(), g_krill_dots.end(), [](const KrillDot& a, const KrillDot& b) { return a.T > b.T; });
+	for (size_t i = 0; i < g_krill_dots.size(); i++) {
+		const KrillDot& d = g_krill_dots[i];
+		auto tile = [](float v, int half, int most) { return std::clamp(static_cast<int>(std::floor((v + half) / KRILL_TILE)), 0, most - 1); };
+		const int x0 = tile(d.x - d.reach, SCREEN_WIDTH / 2, KRILL_TX), x1 = tile(d.x + d.reach, SCREEN_WIDTH / 2, KRILL_TX);
+		const int y0 = tile(d.y - d.reach, SCREEN_HEIGHT / 2, KRILL_TY), y1 = tile(d.y + d.reach, SCREEN_HEIGHT / 2, KRILL_TY);
+		for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) g_krill_in[y * KRILL_TX + x].push_back(static_cast<int>(i));
+	}
+}
+
+// One krill over one pixel, `T` = how far off what's already there is. It's a bent sliver, fat at the head, with a
+// dark eye and, close to, legs along the inside of the bend.
+static inline void krill_over(const KrillDot& d, float px, float py, float T, Colour<float>& seen, Colour<float>& shine)
+{
+	if (d.T >= T) return;
+	const float dx = px - d.x, dy = py - d.y;
+	const float s = (dx * d.ax + dy * d.ay) / d.half;		// -1 at the tail, 1 at the head
+	const float ends = (1 - std::fabs(s)) * d.half + 0.5f; if (ends <= 0) return;
+	const float v = dy * d.ax - dx * d.ay - 0.22f * d.half * s * s * (d.ax < 0 ? -1 : 1);		// from its middle line, which bends down at both ends
+	const float w = d.w * (0.72f + 0.28f * s), av = std::fabs(v);
+	float a = std::min(ends, 1.0f) * std::clamp(w + 0.5f - av, 0.0f, 1.0f), dark = 1;
+	const float under = (d.ax < 0 ? -v : v) - w;
+	if (d.w > 1.5f && a < 0.5f && under > 0 && under < d.w * 1.1f && s > -0.6f && s < 0.75f) a = std::max(a, std::sin(s * 22) > 0.1f ? 0.45f : 0.0f);
+	if (a <= 0) return;
+	if (d.w > 1.1f && s > 0.62f && s < 0.62f + 1.1f * d.w / d.half && av < 0.55f * d.w) dark = 0.12f;		// its eye
+	else if (d.w > 1.5f) dark = 0.82f + 0.18f * std::sin(s * 16);		// its rings
+	a *= d.a;
+	seen.r += (d.c.r * dark - seen.r) * a; seen.g += (d.c.g * dark - seen.g) * a; seen.b += (d.c.b * dark - seen.b) * a;
+	if (a > 0.5f) seen.a = 0;		// not a lamp, or sky, any more
+	shine *= 1 - a;
+}
+
+static void krill_tile(int tile, int x0, int y0, int size, std::vector<FogPixel>& px)
+{
+	for (int i : g_krill_in[tile]) {
+		const KrillDot& d = g_krill_dots[i];
+		const int ax = std::max(static_cast<int>(std::floor(d.x - d.reach)) - x0, 0), bx = std::min(static_cast<int>(std::ceil(d.x + d.reach)) - x0, size - 1);
+		const int ay = std::max(static_cast<int>(std::floor(d.y - d.reach)) - y0, 0), by = std::min(static_cast<int>(std::ceil(d.y + d.reach)) - y0, size - 1);
+		for (int y = ay; y <= by; y++) for (int x = ax; x <= bx; x++) {
+			FogPixel& p = px[static_cast<size_t>(y) * size + x];
+			krill_over(d, static_cast<float>(x0 + x), static_cast<float>(y0 + y), p.T, p.pixel, p.glow);
+		}
+	}
+}
+// The same for the one pixel trace() is doing, when it isn't a whole tile at a time.
+static inline void krill_at(float T, Colour<float>& seen, Colour<float>& shine) { for (int i : g_krill_in[tl_tile]) krill_over(g_krill_dots[i], tl_x, tl_y, T, seen, shine); }
+
+// world.json: "krill": { "tank": which, counting from 0, "at", "spread", "count", "most", "over", "sink", "rest" }: see krill::Swarm.
+static void load_krill(json::JSON& world)
+{
+	g_krill = krill::Swarm(); g_krill_tank = -1; g_krill_dots.clear(); for (auto& l : g_krill_in) l.clear();
+	if (!world.hasKey("krill")) return;
+	json::JSON& j = world["krill"];
+	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+	auto vec = [&](const char* key) { return krill::V3{ num(j[key][0]), num(j[key][1]), num(j[key][2]) }; };
+	const Vec3 in = { num(j["at"][0]), num(j["at"][1]), num(j["at"][2]) };
+	for (size_t i = 0; i < g_tanks.size(); i++) { const Tank& K = g_tanks[i]; if (K.simple && in.x > K.x0 && in.x < K.x1 && in.y > K.top && in.y < K.bottom && in.z > K.z0 && in.z < K.z1) g_krill_tank = static_cast<int>(i); }
+	if (g_krill_tank < 0) { SDL_Log("world.json: the krill's \"at\" isn't in a simple tank"); return; }
+	const Tank& K = g_tanks[g_krill_tank];
+	g_krill.at = vec("at");
+	if (j.hasKey("spread")) g_krill.spread = vec("spread");
+	if (j.hasKey("count")) g_krill.count = std::max(static_cast<int>(num(j["count"])), 1);
+	if (j.hasKey("most")) g_krill.most = static_cast<int>(num(j["most"]));
+	g_krill.most = std::max(g_krill.most, g_krill.count);
+	if (j.hasKey("over")) g_krill.over = num(j["over"]);
+	if (j.hasKey("sink")) g_krill.sink = num(j["sink"]);
+	if (j.hasKey("rest")) g_krill.rest = num(j["rest"]);
+	g_krill.lo = { K.x0 + 4, K.level + 2, K.z0 + 4 }; g_krill.hi = { K.x1 - 4, K.bottom - 1.5f, K.z1 - 4 };
+	for (const ZRay_Object& o : g_objects) if (o.pType == 2 && o.s.x > K.x0 && o.s.x < K.x1 && o.s.y > K.level && o.s.y < K.bottom && o.s.z > K.z0 && o.s.z < K.z1)
+		g_krill.solid.push_back({ { o.s.x, o.s.y, o.s.z }, std::sqrt(o.radius_squared) });
+	g_krill.box_solid();
+}
+
 // A ray meets a glass wall or the water's surface at ii.
 static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow)
 {
@@ -3862,7 +3996,7 @@ void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<fl
 	Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 	const ZRay_Object* hit = nullptr;
 	const float T = trace_eye(o, r, px, seen, shine, &hit);
-	if (g_simple_tanks) water_view(o, r, T, seen, shine);
+	if (g_simple_tanks) { water_view(o, r, T, seen, shine); krill_at(T, seen, shine); }
 	if (g_fog_sigma > 0) add_fog(o, r, T, true, hit, seen, shine);
 	pixel += seen; glow += shine;
 }
@@ -4241,6 +4375,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
 		num("[ / ]", "Mouse speed", std::format("{:.2f}", g_mouse_sensitivity)),
 		num("O / P", "Focal length (zoom)", std::format("{}", g_eye)),
+		num("Click", "Use what the dot is on, or hold a ball or block", "", true),
 		num("Esc", "Let go of the mouse", g_mouse_captured ? "held" : "free", g_mouse_captured),
 	};
 
@@ -4260,6 +4395,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 	}
 }
 
+static void render_aim_dot(SDL_Renderer* renderer);
 void render_text_overlay(SDL_Renderer* renderer)
 {
 	// FPS = frames presented over the last ~2 seconds. (The old low-pass filter mixed ms and ms*100,
@@ -4280,6 +4416,7 @@ void render_text_overlay(SDL_Renderer* renderer)
 	const std::string hint = std::format("{}   Tab: {} settings", g_mouse_captured ? "Esc: let go of the mouse" : "Click: look with the mouse", g_show_panel ? "hide" : "show");
 	text(renderer, SCREEN_WIDTH - 8 - hint.size() * 8.0f, 5, { 130, 200, 255, 255 }, hint);
 
+	render_aim_dot(renderer);
 	if (g_show_panel) render_settings_panel(renderer);
 }
 
@@ -4743,6 +4880,135 @@ Vec3 bench_walk(Vec3 from, const Vec3& to)
 	return p;
 }
 
+// ---- Things to use --------------------------------------------------------------------------------------------------
+// Look straight at one, near enough, and a dot fades in at the middle of the view; click, and it does its job. The dot
+// fades out when you look away. world.json lists them:
+//   "interactive": [ { "parts": [ the start of its parts' names ], "does": "krill", "reach": 260, "push": [ 0, 9, 0 ] } ]
+// "push" is how far its parts move in when it's pressed (they come back by themselves). To add another kind, give it a
+// name and a line in use().
+struct Interactive {
+	std::vector<int> parts; std::vector<Vec3> home;		// its objects, and where they are when it isn't pressed
+	std::string does; float reach = 260; Vec3 push = { 0,0,0 };
+	Vec3 c; float r = 0;		// a ball round it
+	float t = 1e9f;				// seconds since it was pressed
+};
+std::vector<Interactive> g_interactive;
+int g_aimed = -1;				// the one you're looking at, -1 = none
+float g_aim_dot = 0;			// how much the dot shows, 0 to 1
+const float AIM_SLACK = 0.035f;		// how far off counts as at it: 2 degrees
+
+static void load_interactive(json::JSON& world)
+{
+	g_interactive.clear(); g_aimed = -1; g_aim_dot = 0;
+	if (!world.hasKey("interactive")) return;
+	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+	for (auto& j : world["interactive"].ArrayRange()) {
+		Interactive I;
+		I.does = j["does"].ToString();
+		if (j.hasKey("reach")) I.reach = num(j["reach"]);
+		if (j.hasKey("push")) I.push = { num(j["push"][0]), num(j["push"][1]), num(j["push"][2]) };
+		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+		for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) {
+			bool in = false;
+			for (auto& n : j["parts"].ArrayRange()) in |= g_object_desc[i].rfind(n.ToString(), 0) == 0;
+			const ZRay_Object& o = g_objects[i];
+			if (!in || o.pType == 3) continue;
+			I.parts.push_back(static_cast<int>(i)); I.home.push_back(o.s);
+			const float R = o.pType == 2 ? std::sqrt(o.radius_squared) : 0;
+			const Vec3 a = o.pType == 2 ? Vec3{ 0,0,0 } : o.dA, b = o.pType == 2 ? Vec3{ 0,0,0 } : o.dB;
+			for (const Vec3& p : { o.s, o.s + a, o.s + b, o.s + a + b }) {
+				lo = { std::min(lo.x, p.x - R), std::min(lo.y, p.y - R), std::min(lo.z, p.z - R) };
+				hi = { std::max(hi.x, p.x + R), std::max(hi.y, p.y + R), std::max(hi.z, p.z + R) };
+			}
+		}
+		if (I.parts.empty()) { SDL_Log("world.json: nothing is named as an interactive's parts are"); continue; }
+		I.c = (lo + hi) * 0.5f;
+		const Vec3 d = hi - lo; I.r = std::max({ d.x, d.y, d.z }) / 2;
+		g_interactive.push_back(std::move(I));
+	}
+}
+
+static void use(Interactive& I)
+{
+	I.t = 0;
+	if (I.does == "krill") { if (g_krill_tank >= 0) g_krill.release(); }
+	else SDL_Log("world.json: nothing knows how to do \"%s\"", I.does.c_str());
+}
+
+// Which one is in the middle of the view: the nearest to it that's close enough and has nothing in the way.
+static int aimed_at()
+{
+	const float yaw = g_camera_angle.y, pitch = g_camera_angle.x, cp = static_cast<float>(MyCos(pitch));
+	const Vec3 look = { static_cast<float>(MySin(yaw)) * cp, -static_cast<float>(MySin(pitch)), static_cast<float>(MyCos(yaw)) * cp };
+	int best = -1; float least = 1e30f;
+	for (size_t i = 0; i < g_interactive.size(); i++) {
+		const Interactive& I = g_interactive[i];
+		const Vec3 d = I.c - g_camera_position;
+		const float L = d.length(), along = d.dot(look);
+		if (L - I.r > I.reach || along <= 0) continue;
+		const float off = (d - look * along).length() - I.r;
+		if (off > AIM_SLACK * L || off >= least) continue;
+		auto hits = [&](Vec3 way) {
+			Vec3 o = g_camera_position; Colour<float> seen = { 0,0,0,0 }, glow = { 0,0,0,0 };
+			const ZRay_Object* hit = trace_reflection(o, way, nullptr, 0, 0, 1, seen, glow);
+			return hit && std::find(I.parts.begin(), I.parts.end(), obj_id(hit)) != I.parts.end();
+		};
+		if (!hits(look) && !hits(d * (1 / L))) continue;
+		best = static_cast<int>(i); least = off;
+	}
+	return best;
+}
+
+// Once a frame, before grab(): a click on one of these doesn't also take hold of something.
+static void interact(float dt)
+{
+	const bool click = g_mouse_click; g_mouse_click = false;
+	g_aimed = g_mouse_captured ? aimed_at() : -1;
+	if (click && g_aimed >= 0) { use(g_interactive[g_aimed]); g_grab_tried = true; }
+	const float want = g_aimed >= 0 ? 1.0f : 0.0f;
+	g_aim_dot += (want - g_aim_dot) * (1 - std::exp(-dt / 0.06f));
+	if (std::fabs(want - g_aim_dot) < 0.01f) g_aim_dot = want;
+	for (Interactive& I : g_interactive) if (I.t < 1e8f) {		// in quickly, a moment, and back out
+		I.t += dt;
+		const float k = I.t < 0.06f ? I.t / 0.06f : I.t < 0.16f ? 1.0f : std::max(1 - (I.t - 0.16f) / 0.25f, 0.0f);
+		for (size_t i = 0; i < I.parts.size(); i++) g_objects[I.parts[i]].s = I.home[i] + I.push * (k * k * (3 - 2 * k));
+		if (k <= 0 && I.t > 0.2f) I.t = 1e9f;
+	}
+}
+
+// The dot: white, with a thin dark edge so it shows on anything, a soft pixel round it.
+static void render_aim_dot(SDL_Renderer* renderer)
+{
+	if (g_aim_dot <= 0) return;
+	const float R = 3.0f, EDGE = 1.2f;
+	for (int y = -6; y <= 6; y++) for (int x = -6; x <= 6; x++) {
+		const float d = std::sqrt(static_cast<float>(x * x + y * y));
+		const float in = std::clamp(R + 0.5f - d, 0.0f, 1.0f), out = std::clamp(R + EDGE + 0.5f - d, 0.0f, 1.0f);
+		const float a = 0.8f * in + 0.4f * (out - in); if (a <= 0) continue;
+		const Uint8 c = static_cast<Uint8>(255 * 0.8f * in / a);
+		SDL_SetRenderDrawColor(renderer, c, c, c, static_cast<Uint8>(255 * a * g_aim_dot));
+		SDL_RenderPoint(renderer, SCREEN_WIDTH / 2.0f + x, SCREEN_HEIGHT / 2.0f + y);
+	}
+}
+
+// For tests: stand at `eye` looking `turn`, `tilt`; is something to use in the middle of the view? `click` it as well, if asked.
+int bench_aim(Vec3 eye, float turn, float tilt, bool click)
+{
+	frame_collect();
+	g_camera_position = eye; g_camera_angle = { tilt, turn, 0 };
+	const bool was = g_mouse_captured; g_mouse_captured = true; g_mouse_click = click;
+	interact(0);
+	g_mouse_captured = was;
+	return g_aimed;
+}
+// For tests: let `secs` go by for the krill and anything that's been pressed. Says how many krill there are.
+int bench_krill(float secs)
+{
+	frame_collect();
+	for (float t = 0; t < secs; t += 1.0f / 60) g_krill.step(1.0f / 60);
+	return static_cast<int>(g_krill.all.size());
+}
+
 // Each door opens as you come within its reach, and shuts once you're out of it, with a whoosh either way. The
 // leaves start and stop gently.
 static void doors_move(float dt)
@@ -4889,6 +5155,8 @@ void process_inputs(void)
 		}
 	}
 
+	interact(dt);
+	g_krill.step(dt);
 	if (!g_phys.bodies.empty()) grab(dt);
 	doors_move(dt);
 	if (!g_phys.bodies.empty() && dt > 0) { g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
@@ -5507,6 +5775,8 @@ void load_world(void)
 	if (g_sky_on) set_sun();
 	load_physics(world);
 	load_flappers(world);
+	load_krill(world);
+	load_interactive(world);
 	bake_ao();
 	g_bounce = 0; g_bounce_rooms = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if

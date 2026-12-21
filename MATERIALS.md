@@ -731,3 +731,32 @@ world.json (it replaces `"outside"`): add one, or change where you stand, there.
 The brightness is now right from the second frame after a jump. It used to be set from the place you'd just left, then
 ease over: outdoors came up three times too bright. Something you're holding when you jump stays behind. No change in
 frame times.
+
+### 23. Things to use: the ADD KRILL button (22 Dec 2026)
+
+A big red button on a stand at the far left of the whale tank, by the whale's mouth, with a sign over it. Press it and
+1500 krill burst into the water in front of the whale's mouth and drift down.
+
+**Things to use.** Look at one from near enough and a small dot fades in at the middle of the view; look away and it
+fades out. Left click uses it. Balls and blocks don't show the dot; holding the button still drags them. Within 2
+degrees counts as looking at it, and nothing may be in the way. They're listed in world.json, `"interactive"`: the
+start of the parts' names, what it does, how near you must be, and how far it moves in when it's pressed. A new kind
+needs a line in use() in engine.cpp.
+
+**The krill** (krill.h) slow down in the water, sink each at its own speed, swirl, and flick backwards now and then.
+They slide off the whale, lie on the bottom for 14 to 26 seconds, then fade. Each press adds more, up to 4500; past
+that the oldest fade early. The numbers are in world.json, `"krill"`.
+
+No ray looks for a krill, and they cast no shadows. Once a frame each is projected onto the screen, lit, and tinted by
+the water in front of it, and each tile then draws the ones that touch it over its finished pixels, wherever nothing
+nearer was hit.
+
+Milliseconds a frame, desktop, 24 threads, looking at the whale's mouth past the button:
+
+| | |
+|---|---|
+| No krill | 23.1 |
+| 1500 krill, 4 s after a press | 22.4 |
+| 3900 krill, the button pressed six times | 23.2, and up to 0.7 more to move them |
+
+The rest of the world is unchanged: seven views are within 1 ms of the code before.

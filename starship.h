@@ -5,6 +5,7 @@
 // lettering is a small dot font of our own.
 //   "made:console"  four control screens (each a quarter of the picture): dark glass with lit buttons, graphs, a
 //                   wave, a dial and rows of codes. Its alpha says what blinks: 255 = steady, less = which blinker.
+//   "made:krill"    the sign over the whale tank's red button.
 //   "made:signs"    four signs, one a quarter of the picture high: deck number, section, door number, restricted.
 // warp_colour(): space at warp speed, seen along a direction. Stars stream past as streaks, out of a blue glow
 // ahead, longest and fastest beside you, with a flash now and then.
@@ -182,8 +183,8 @@ inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, 
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
-	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:whale") return false;
-	const int S = name == "made:whale" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
+	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:whale") return false;
+	const int S = name == "made:whale" || name == "made:krill" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else if (name == "made:signs2") {
@@ -191,6 +192,20 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 		draw_sign(C, 0, 128, 1024, 128, "TA-1986", "TRANSPARENT ALUMINIUM", PALE, CYAN);
 		draw_sign(C, 0, 256, 1024, 128, "GEORGE", "AND GRACIE", AMBER, MINT);
 		draw_sign(C, 0, 384, 1024, 128, "DECK 07", "CARGO BAY 2", AMBER, CYAN);
+	}
+	else if (name == "made:krill") {		// the sign over the red button: a hazard-striped edge, big red letters, and arrows down to it
+		const float CREAM[3] = { 250, 240, 205 }, INK[3] = { 205, 22, 16 };
+		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { const bool k = ((x + y) / 48) % 2; C.put(x, y, k ? 24.0f : 250.0f, k ? 22.0f : 190.0f, k ? 20.0f : 20.0f, 1); }
+		C.box(38, 38, W - 38.0f, H - 38.0f, 26, CREAM);
+		auto words = [&](const std::string& s, float y, float dot) {		// solid letters: no gaps between the dots
+			float x = W / 2 - (s.size() * 6 - 1) * dot / 2;
+			for (char ch : s) { for (int row = 0; row < 7; row++) for (int col = 0; col < 5; col++) if (glyph(ch)[row] & (0x10 >> col)) C.box(x + col * dot, y + row * dot, x + (col + 1) * dot, y + (row + 1) * dot, 0, INK); x += 6 * dot; }
+		};
+		words("ADD", 66, 25); words("KRILL", 272, 25);
+		for (float ax : { 165.0f, W - 165.0f }) {
+			C.box(ax - 24, 70, ax + 24, 160, 6, INK);
+			for (int y = 150; y < 240; y++) for (int x = -100; x <= 100; x++) C.put(int(ax) + x, y, INK[0], INK[1], INK[2], (240 - y) * 0.85f - std::fabs(float(x)));
+		}
 	}
 	else if (name == "made:whale") {		// a humpback's skin, top to bottom on a ball (see sphere_uv): dark grey above, pale below
 		for (int y = 0; y < H; y++) {

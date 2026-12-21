@@ -3861,7 +3861,6 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F3", "Bounced light (needs ambient)", g_option_bounce && g_bounce > 0),
 		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
 		flag("K", "Draw the lamps", g_option_render_lights),
-		num("0-9", "Lights", ""),		// drawn below
 		num(", / .", "Time of day", g_sky_on ? std::format("{:02}:{:02}", static_cast<int>(g_sky_time), static_cast<int>(g_sky_time * 60) % 60) : "no sky", g_sky_on),
 		{ "", "MATERIALS" },
 		flag("T", "Textures", g_option_textures),
@@ -3899,12 +3898,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		if (r.key.empty()) { y += 7; text(renderer, X + 8, y, HEAD, r.name); y += ROW; continue; }
 		text(renderer, X + 16, y, KEY, r.key);
 		text(renderer, X + 80, y, NAME, r.name);
-		if (r.key == "0-9") {	// each light's own number, bright if it's on; key 0 is the tenth
-			const size_t n = std::min<size_t>(g_lights.size(), 10);
-			for (size_t k = 0; k < n; k++)
-				text(renderer, X + W - 8 - (n - k) * 12.0f, y, g_lights[k].Enabled ? ON : OFF, std::string(1, "1234567890"[k]));
-		}
-		else text(renderer, X + W - 8 - r.value.size() * 8.0f, y, r.on ? ON : OFF, r.value);
+		text(renderer, X + W - 8 - r.value.size() * 8.0f, y, r.on ? ON : OFF, r.value);
 		y += ROW;
 	}
 }
@@ -4466,8 +4460,6 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_X) && g_screen_divisor < 11) g_screen_divisor++;
 	if (key_get_clear(SDL_SCANCODE_N) && g_threads_requested > 1) g_threads_requested -= 1;
 	if (key_get_clear(SDL_SCANCODE_M) && g_threads_requested < MAX_THREADS) g_threads_requested += 1;
-	const SDL_Scancode number[10] = { SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6, SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9, SDL_SCANCODE_0 };
-	for (size_t k = 0; k < 10; k++) if (key_get_clear(number[k]) && k < g_lights.size()) g_lights[k].Enabled = !g_lights[k].Enabled;
 
 	// Time of day: hold to move the sun.
 	const float hours = (key_get(SDL_SCANCODE_PERIOD) ? dt : 0) - (key_get(SDL_SCANCODE_COMMA) ? dt : 0);

@@ -50,7 +50,6 @@ example, neither of which I have really looked at much.
 | [ / ] | Mouse sensitivity |
 | N / M | Fewer / more threads (starts with all the processor can run) |
 | Z / X | Finer / coarser pixel step |
-| 0-9 | Lights on and off |
 | T, C, L | Textures, shadow cache, lighting |
 | F5 | Anti-aliasing (slow) |
 | F6 | Shadows |

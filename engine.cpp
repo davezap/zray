@@ -4578,7 +4578,14 @@ void load_world(void)
 		printf("dome: night sky made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 		if (j.hasKey("video")) {
 			json::JSON& v = j["video"];
-			g_dome_video.file = v["file"].ToString();
+			if (v["file"].JSONType() == json::JSON::Class::Array) {		// a list: the first that's there
+				for (int i = 0; i < static_cast<int>(v["file"].length()); i++) {
+					std::error_code ec;
+					g_dome_video.file = v["file"][i].ToString();
+					if (std::filesystem::exists(g_dome_video.file, ec)) break;
+				}
+			}
+			else g_dome_video.file = v["file"].ToString();
 			if (v.hasKey("across")) g_dome_video.across = num(v["across"]);
 			if (v.hasKey("up")) g_dome_video.up = num(v["up"]);
 			if (v.hasKey("bright")) g_dome_video.bright = num(v["bright"]);

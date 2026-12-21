@@ -484,3 +484,11 @@ both arrows are in the light, and the words' glass is thicker: as thick, for the
 **Cornell box moved 190 west**, so the passage from the hall comes into the middle of its north wall, which is now
 two pieces, one each side of the doorway. The hall from it to the sphere room is 190 shorter; everything past that
 stays where it was. Cornell box 13 to 14 ms, the hall 12 ms, as before.
+
+**Lamps.** Lamp 4 (key 4) is now on at the start, at 80% of its old brightness, and lamp 5 off. First room 23 to 25 ms.
+
+**Fix: the planetarium's music stuttered** while the renderer was busy. One thread read the file and decoded both
+picture and sound, in the order they're stored; it waited whenever 6 pictures were ready and not yet shown, and the
+sound behind them waited too. Now the sound is decoded as the file is read, and the pictures on a thread of their
+own, from a queue of up to 10 seconds of packets. Test, 15 seconds on the walkway with the sound going to a dummy
+device: the sound ran out 20 times before, none after; 60 pictures a second either way.

@@ -210,6 +210,7 @@ thread_local Camera gtl_camera;
 float g_mouse_dx = 0, g_mouse_dy = 0;	// pixels since the last frame
 float g_mouse_sensitivity = 0.15f;		// degrees per pixel
 bool g_mouse_captured = false;
+bool g_mouse_left = false;
 float g_movement_multiplier = 1;// multiplier for holding left-Shift or left-Crtl for movement.
 bool g_option_shadows;
 bool g_option_lighting;
@@ -3970,12 +3971,15 @@ inline void transform_camera()
 // ---- Things you can push: see physics.h --------------------------------------------------------------------
 // world.json: "physics": { "balls in": [ rooms ], "blocks": [ the start of their parts' names ] }
 physics::World g_phys;
+int g_held = -1;				// the body (g_phys.bodies) you're holding with the mouse, -1 = none (see grab())
+float g_hold_at = 0;			// how far in front of you, seen from above
+bool g_grab_tried = false;		// this press has looked already
 std::vector<std::string> g_object_desc;		// what the world file called each thing ("desc")
 
 static void place_bodies();
 static void load_physics(json::JSON& world)
 {
-	g_phys = physics::World();
+	g_phys = physics::World(); g_held = -1; g_grab_tried = false;
 	if (!world.hasKey("physics")) return;
 	json::JSON& P = world["physics"];
 	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
@@ -4036,10 +4040,13 @@ static void place_bodies()
 	}
 	for (physics::Body& B : g_phys.bodies) {
 		ZRay_Object& first = g_objects[B.parts[0]];
-		if (first.moving == B.asleep) {		// it's woken, or gone to sleep: the kept shadows of its room's lamps are out of date
+		if (first.moving == B.asleep) {		// it's woken, or gone to sleep where it is: the kept shadows of lamps near it are out of date
 			for (int i : B.parts) g_objects[i].moving = !B.asleep;
+			const Vec3 at = { B.c.x, (B.top + B.bottom) / 2, B.c.z };
 			for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {
-				if (g_lights[l].room != first.room && first.room >= 0) continue;
+				const Light& L = g_lights[l];
+				const float reach = L.reach > 0 ? L.reach : 2000;
+				if (L.Type == 3 || (L.s - at).length() > reach + 200) continue;
 				for (size_t k = 0; k < g_objects.size(); k++) {
 					ShadowMask& M = *g_masks[l * g_objects.size() + k];
 					if (M.state.load() == 0) continue;
@@ -4050,6 +4057,8 @@ static void place_bodies()
 		if (B.moved.x == 0 && B.moved.z == 0) continue;
 		for (int i : B.parts) { g_objects[i].s.x += B.moved.x; g_objects[i].s.z += B.moved.z; }
 		B.moved = { 0, 0 };
+		const int room = g_rooms.empty() ? -1 : room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// it may have been pushed into another room
+		for (int i : B.parts) g_objects[i].room = static_cast<int8_t>(room);
 	}
 }
 
@@ -4117,6 +4126,66 @@ int bench_ray(Vec3 o, Vec3 r, float& dist, Colour<float>& seen)
 }
 
 void bench_bodies() { int awake = 0; for (auto& B : g_phys.bodies) { awake += !B.asleep; if (!B.ball) printf("  block at %.0f %.0f\n", B.c.x, B.c.z); } printf("  %d awake\n", awake); }
+// Hold the left mouse button with something in the middle of the view, near enough, and you take hold of it: it
+// stays that far in front of you, along the floor, wherever you walk or look, until you let go.
+const float GRAB_REACH = 260;	// from your eye to the thing
+
+static int body_of(const ZRay_Object* o)
+{
+	if (!o || !o->movable) return -1;
+	const int id = obj_id(o);
+	for (size_t b = 0; b < g_phys.bodies.size(); b++) for (int i : g_phys.bodies[b].parts) if (i == id) return static_cast<int>(b);
+	return -1;
+}
+
+static void grab(float dt)
+{
+	const float yaw = g_camera_angle.y, pitch = g_camera_angle.x;
+	const float sy = static_cast<float>(MySin(yaw)), cy = static_cast<float>(MyCos(yaw)), sp = static_cast<float>(MySin(pitch)), cp = static_cast<float>(MyCos(pitch));
+	if (!g_mouse_left) {
+		if (g_held >= 0) g_phys.bodies[g_held].held = false;
+		g_held = -1; g_grab_tried = false;
+		return;
+	}
+	if (g_held < 0 && !g_grab_tried) {
+		g_grab_tried = true;
+		Vec3 o = g_camera_position, d = { sy * cp, -sp, cy * cp };
+		Colour<float> seen = { 0,0,0,0 }, glow = { 0,0,0,0 };
+		const ZRay_Object* hit = trace_reflection(o, d, nullptr, 0, 0, 1, seen, glow);
+		const int b = tl_hit < GRAB_REACH ? body_of(hit) : -1;
+		if (b >= 0) {
+			physics::Body& B = g_phys.bodies[b];
+			g_held = b; B.held = true;
+			const float dx = B.c.x - g_camera_position.x, dz = B.c.z - g_camera_position.z;
+			g_hold_at = std::max(std::sqrt(dx * dx + dz * dz), (B.ball ? B.r : std::max(B.half.x, B.half.z)) + 30);
+		}
+	}
+	if (g_held < 0) return;
+	physics::Body& B = g_phys.bodies[g_held];
+	const physics::V2 to = { g_camera_position.x + sy * g_hold_at, g_camera_position.z + cy * g_hold_at };
+	g_phys.drag(B, to, 200.0f * g_movement_multiplier * 1.5f, dt);
+	place_bodies();
+}
+
+// For tests: stand at `eye`, looking `turn`, `tilt`, press the button, then walk `walk` (a second's worth) for
+// `secs`. Says which body was taken hold of (-1 = none), and where it is now.
+int bench_grab(Vec3 eye, float turn, float tilt, Vec3 walk, float secs, float& x, float& z)
+{
+	frame_collect();		// a frame may still be being drawn
+	g_camera_position = eye; g_camera_angle = { tilt, turn, 0 };
+	g_mouse_left = true;
+	const float dt = 1.0f / 60;
+	grab(dt);
+	const int b = g_held;
+	for (float t = 0; t < secs; t += dt) {
+		g_camera_position = g_camera_position + walk * dt; keep_out_of_walls(g_camera_position);
+		grab(dt); g_phys.step(dt); place_bodies();
+	}
+	if (b >= 0) { x = g_phys.bodies[b].c.x; z = g_phys.bodies[b].c.z; }
+	g_mouse_left = false; grab(dt);
+	return b;
+}
+
 // For tests: walk from `from` to `to` at walking speed, pushing things, then wait `after` seconds while they roll on.
 // Says where you got to; `moved` gets how far each thing you can push ended up from where it started.
 Vec3 bench_push_walk(Vec3 from, const Vec3& to, float after, std::vector<float>& moved)
@@ -4219,6 +4288,7 @@ void process_inputs(void)
 		}
 	}
 
+	if (!g_phys.bodies.empty()) grab(dt);
 	if (!g_phys.bodies.empty() && dt > 0) { g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;

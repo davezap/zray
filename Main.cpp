@@ -25,6 +25,7 @@ static void capture_mouse(bool on)
     if (!SDL_SetWindowRelativeMouseMode(window, on) && on) return;
     g_mouse_captured = on;
     g_mouse_dx = g_mouse_dy = 0;
+    if (!on) g_mouse_left = false;
 }
 
 // zray reads world.json and textures/ from the folder it runs in. Double-click the program and that's its own folder,
@@ -88,7 +89,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         case SDL_EVENT_QUIT:
             return SDL_APP_SUCCESS;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (event->button.button == SDL_BUTTON_LEFT && g_mouse_captured) g_mouse_left = true;		// the click that captures it doesn't grab
             capture_mouse(true);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (event->button.button == SDL_BUTTON_LEFT) g_mouse_left = false;
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             capture_mouse(false);

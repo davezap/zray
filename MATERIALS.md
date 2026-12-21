@@ -518,3 +518,10 @@ kept shadows and work them out again with it where it now is. So it's only slowe
 
 Not done: balls don't turn as they roll (they're mostly mirrors, so it hardly shows), blocks don't turn when pushed
 off-centre, and the light bounced off a block stays where it was worked out at the start.
+
+**Pushing, gentler; and pulling.** A pushed ball now rolls off at your walking speed along the push, no faster, and
+keeps rolling when you stop. A block moves only while you push it. Hold the left mouse button with a ball or block
+in the middle of the view (within 260) and you hold it at that distance as you walk and look about; let go and a
+ball rolls on at the speed it was pulled. **Fixes:** a thing pushed into another room now belongs to that room (it
+vanished when you followed it, as the room it started in wasn't in view), and when it stops, the lamps near where it
+stopped (not those of the room it started in) work out their kept shadows again, so it casts a shadow there.

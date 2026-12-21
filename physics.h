@@ -7,7 +7,9 @@
 //   - anything that has gone into a wall or into something else is pushed straight back out, the shortest way, and
 //     loses the part of its speed that went into it (a ball bounces back with some of it);
 //   - two balls that meet share their speed along the line between them, as billiard balls do.
-// You're a circle too. Walking into something pushes it out of your way at your speed; a ball keeps rolling after.
+// You're a circle too. Walking into something pushes it out of your way, never faster than you're walking. A ball
+// keeps rolling after you stop; a block stops at once, as heavy things on a floor do. You can also take hold of
+// something (drag) and pull it about.
 #include <cmath>
 #include <vector>
 #include <algorithm>
@@ -87,6 +89,7 @@ struct Body {
 	// Asleep: it hasn't moved for a while. The renderer can then treat it as part of the room (its shadows kept, not
 	// traced each frame), until something moves it again.
 	bool asleep = true; float still = 0;
+	bool held = false;			// you're holding it: it goes where it's pulled, and only there
 	void nudge(V2 m) { c = c + m; moved = moved + m; asleep = false; still = 0; }
 	Shape shape() const
 	{
@@ -155,12 +158,28 @@ struct World {
 			V2 m; if (!separate(B.shape(), me, m)) continue;
 			B.nudge(m); any = true;
 			const V2 n = m * (1 / std::max(m.len(), 1e-6f));
-			const float along = walk.dot(n) * (B.ball ? 1.15f : 1.0f);		// a ball rolls off a little faster than you
-			if (B.vel.dot(n) < along) B.vel = B.vel + n * (along - B.vel.dot(n));
+			if (B.ball) {		// it rolls on at your speed along the push, no faster
+				const float along = walk.dot(n);
+				if (B.vel.dot(n) < along) B.vel = B.vel + n * (along - B.vel.dot(n));
+			}
 			off_walls(B);
 		}
 		if (any) hit_each_other();
 		return any;
+	}
+
+	// Pull B towards `to`, no faster than `most` a second, pushing whatever's in the way. When you let go, a ball
+	// keeps the speed it was pulled at.
+	void drag(Body& B, V2 to, float most, float dt)
+	{
+		V2 d = to - B.c;
+		const float L = d.len(), far_ = most * dt;
+		if (L < 0.01f || dt <= 0) { if (B.ball) B.vel = { 0, 0 }; return; }
+		if (L > far_) d = d * (far_ / L);
+		B.nudge(d);
+		B.vel = B.ball ? d * (1 / dt) : V2{ 0, 0 };
+		off_walls(B);
+		hit_each_other();
 	}
 
 	void step(float dt)
@@ -169,6 +188,8 @@ struct World {
 		const float h = dt / N;
 		for (int s = 0; s < N; s++) {
 			for (Body& B : bodies) {
+				if (B.held) continue;
+				if (!B.ball) B.vel = { 0, 0 };		// a block moves only while it's pushed
 				const float sp = B.vel.len();
 				if (sp < 0.5f) { B.vel = { 0, 0 }; if (!B.asleep && (B.still += h) > 0.5f) B.asleep = true; continue; }
 				B.nudge(B.vel * h);

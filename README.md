@@ -39,6 +39,7 @@ example, neither of which I have really looked at much.
 |---|---|
 | Click in the window | Capture the mouse and look around with it |
 | Esc | Release the mouse (so does switching to another window) |
+| Hold the left button | With the mouse captured: take hold of the ball or block in the middle of the view, if it's near, and pull it about. Let go and it stays (a ball rolls on) |
 | Arrow keys | Forward, back, strafe left, strafe right |
 | Shift / Ctrl | Move faster / slower |
 | Y / H | Look down / up |

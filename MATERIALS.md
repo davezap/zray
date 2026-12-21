@@ -498,6 +498,3 @@ see, so it's a new material, "dark glass" ("backed": 1): only its reflection is 
 isn't a hall of mirrors of mirrors. The hall 25 to 26 ms (from 16), looking back at the sphere room from it 36 ms.
 **No trim in the sphere room** (`"trim": false` on a room). **The video's sound** now starts, from nothing, as you
 enter the hall from the Cornell box, and grows to 80% ("volume") at the sphere room's west door.
-
-**Heavy fog in the sphere room** ("fog": 4, four times the mist in the rest of the hill). The lamps get glowing halos.
-Inside the room 45 ms (from 27.5). The fog goes with the room you stand in, so from the hall it starts at the doorway.

@@ -622,3 +622,9 @@ open door you now also see the rooms the planetarium looks into (the walkway, th
 Door sounds: a whoosh now plays every time (finished ones were never cleared, so after six there was no room).
 - Away from the door 19 to 25 ms (was 15 to 20): the pillars cost about 3 ms, the cut corners about 1.
 - Near the open door, looking through it, 30 to 36 ms: the rooms beyond are drawn now, as they should be.
+
+**Starship corridor, third go**, from Dave's reference picture: stacked blue-grey padded panels with dark gaps between
+(bevelled top and bottom), consoles set into the gap where the top panels would be, cross beams under a softly lit
+ceiling, muted taupe frames and pillars, blue-grey carpet, orange doors, a dimmer ceiling light (emit 0.22, was 0.45;
+the eye's exposure makes up some of it). The rail is gone. Away from the door 19 to 28 ms; looking back through the
+open door up to 39 ms (the panels add about 2 ms).

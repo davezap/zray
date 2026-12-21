@@ -244,9 +244,53 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 }
 
 // Pictures made here rather than loaded, named "made:...". "made:disc" is a white disc on black that fills the picture,
-// with a soft edge a texel wide, for a round patch on a floor.
+// with a soft edge a texel wide, for a round patch on a floor. "made:pitted" is cast metal: pale grey, mottled, and
+// covered in small dark pits with a pale rim; it tiles, and its relief is worked out from it like any other.
 inline bool made_texture(Texture& T, const std::string& name)
 {
+	if (name == "made:pitted") {
+		const int N = 1024;
+		T = Texture();
+		T.colour_mips.push_back({ N, N, std::vector<Colour<BYTE>>(static_cast<size_t>(N) * N) });
+		T.filename = name;
+		T.bmWidth = T.bmHeight = N;
+		T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmType = SDL_PIXELFORMAT_ABGR32; T.bmWidthBytes = N * 4;
+		T.mat_diffuse = { 100,0,0 };
+		auto hash = [](uint32_t a, uint32_t b) { uint32_t h = a * 374761393u + b * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return h ^ (h >> 16); };
+		auto noise = [&](int x, int y, int cell) {		// smooth value noise that tiles over N
+			const int n = N / cell, X = x / cell, Y = y / cell;
+			const float fx = (x % cell + 0.5f) / cell, fy = (y % cell + 0.5f) / cell;
+			auto at = [&](int i, int j) { return (hash((i % n + n) % n, (j % n + n) % n + 7919) & 1023) / 1023.0f; };
+			const float sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+			const float a = at(X, Y) + (at(X + 1, Y) - at(X, Y)) * sx, b = at(X, Y + 1) + (at(X + 1, Y + 1) - at(X, Y + 1)) * sx;
+			return a + (b - a) * sy;
+		};
+		std::vector<float> h(static_cast<size_t>(N) * N);
+		for (int y = 0; y < N; y++) for (int x = 0; x < N; x++)
+			h[static_cast<size_t>(y) * N + x] = 0.74f + 0.08f * (noise(x, y, 128) - 0.5f) + 0.05f * (noise(x, y, 32) - 0.5f) + 0.03f * ((hash(x, y) & 255) / 255.0f - 0.5f);
+		for (uint32_t k = 0; k < 2600; k++) {		// the pits: many small, a few big
+			const uint32_t r0 = hash(k, 1), r1 = hash(k, 2), r2 = hash(k, 3);
+			const float cx = static_cast<float>(r0 % N), cy = static_cast<float>(r1 % N), u = (r2 & 1023) / 1023.0f;
+			const float R = 1.5f + 9.0f * u * u * u, deep = 0.18f + 0.22f * ((r2 >> 10) & 255) / 255.0f;
+			const int span = static_cast<int>(R * 1.5f) + 1;
+			for (int dy = -span; dy <= span; dy++) for (int dx = -span; dx <= span; dx++) {
+				const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy)) / R;
+				float dh = 0;
+				if (d < 1) dh = -deep * (1 - d * d);					// the hollow
+				else if (d < 1.5f) dh = 0.05f * deep * (1.5f - d) * 2;	// a little lip
+				if (dh == 0) continue;
+				const int x = ((static_cast<int>(cx) + dx) % N + N) % N, y = ((static_cast<int>(cy) + dy) % N + N) % N;
+				float& v = h[static_cast<size_t>(y) * N + x];
+				v = dh < 0 ? std::min(v, 0.74f + dh) : v + dh;
+			}
+		}
+		for (size_t a = 0; a < h.size(); a++) {
+			const BYTE v = static_cast<BYTE>(std::min(std::max(h[a] * 255, 0.0f), 255.0f));
+			Colour<BYTE>& px = T.colour_mips[0].c[a];
+			px.r = px.g = px.b = v; px.a = 255;
+		}
+		return true;
+	}
 	if (name != "made:disc") return false;
 	const int N = 1024;
 	T = Texture();

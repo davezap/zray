@@ -370,3 +370,9 @@ long as the first one runs from it and turns right, and comes into the sphere ro
 is turned 45 degrees, a square 900 across, and a strip of the grey floor runs from the doorway to the disc (now 900
 across, touching all four walls). The two mirrors are on the far walls. The old doorway in the back wall is closed.
 Coming in at the corner: 23 ms; standing on the disc: 25 ms.
+
+**Cast aluminium.** The aluminium balls are now rough cast metal, covered in small pits. The pattern is a picture
+made at start-up (`"made:pitted"`: pale mottled grey with dark round pits of many sizes, each with a slight lip, and
+it tiles), and its relief comes from its colours as for any bumpy material. Relief now works on balls as well as flat
+surfaces: round the ball is across the picture and pole to pole is down it. A bumpy ball's pattern also stays put;
+other balls' patterns turn with the camera, as they always have. Cost: none measurable (31.2 to 31.4 ms close up).

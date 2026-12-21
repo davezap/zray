@@ -2516,8 +2516,18 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
 		// and everything to do with the real shape keep the true normal.
 		Vec3 nrm = face_n;
-		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType == 1 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture]->normal_mips.empty();
-		if (bumpy) {
+		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType <= 2 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture]->normal_mips.empty();
+		if (bumpy && MyFace->pType == 2) {		// a ball: the texture's across is round it, its down is pole to pole (see sphere_uv)
+			Texture& T = *g_textures[MyFace->SurfaceTexture];
+			const Vec3 q = sphere_n * -1;		// outwards
+			const float ring = std::max(std::sqrt(q.x * q.x + q.z * q.z), 1e-4f);
+			const Vec3 tu = { -q.z / ring, 0, q.x / ring }, tv = { q.x * q.y / ring, -ring, q.z * q.y / ring };
+			const float slant = std::max(std::fabs(r.dot(face_n)), 0.02f);
+			const float texels = dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / (2 * Pi * std::sqrt(MyFace->radius_squared)) / std::sqrt(slant);
+			Vec3 t = T.get_normal(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, texels);
+			nrm = (face_n * t.z - tu * (mat.bump * t.x) - tv * (mat.bump * t.y)).unitary();
+		}
+		else if (bumpy) {
 			Texture& T = *g_textures[MyFace->SurfaceTexture];
 			// Texels per screen pixel: the pixel's width out at this distance, stretched when the wall is seen at
 			// a shallow angle (square root: a compromise, as it's only stretched one way).
@@ -3118,7 +3128,8 @@ static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, 
 {
 	Vec3 q = (ii - ball->s).unitary();
 	float qx, qy, qz;
-	worldToLocal(q.x, q.y, q.z, 0.5f * g_camera_angle.y * 0.0174533f, qx, qy, qz);
+	if (ball->material.bump != 0) { qx = q.x; qy = q.y; qz = q.z; }		// a bumpy ball's pattern stays put
+	else worldToLocal(q.x, q.y, q.z, 0.5f * g_camera_angle.y * 0.0174533f, qx, qy, qz);
 	u = (std::atan2(qz, qx) + Pi) / (2.0f * Pi);
 	v = std::acos(qy) / Pi;
 }

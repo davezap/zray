@@ -9,7 +9,20 @@
 		"panda3.bmp",
 		"grass.bmp"
 	],
+	"rooms": [
+		{ "name": "cornell", "box": [ -402, -102, -1902, 102, 102, -1398 ], "sees": [ "elsewhere" ] },
+		{ "name": "corridor", "box": [ -702, -102, -2222, -88, 102, -1899 ], "sees": [ "cornell", "elsewhere" ] },
+		{ "name": "spheres", "box": [ -1702, -302, -2702, -698, 102, -1698 ], "sees": [ "corridor" ] }
+	],
 	"materials": {
+		"dark wall": {},
+		"satin floor": {"specular": 0.25, "shininess": 20},
+		"gold": {"specular": 1.0, "shininess": 160, "reflect": 0.85, "metal": 1},
+		"silver": {"specular": 1.0, "shininess": 200, "reflect": 0.92, "metal": 1},
+		"bronze": {"specular": 0.8, "shininess": 90, "reflect": 0.72, "metal": 1},
+		"copper": {"specular": 0.9, "shininess": 120, "reflect": 0.8, "metal": 1},
+		"aluminium": {"specular": 0.7, "shininess": 50, "reflect": 0.65, "metal": 1},
+		"chrome": {"specular": 1.0, "shininess": 250, "reflect": 0.95, "metal": 1},
 		"matte":         { },
 		"glow panel":    { "emit": 1.0, "cast": 1.8, "reach": 460 },
 		"stone":         { "bump": 1.0, "joints": 0.15 },
@@ -44,7 +57,7 @@
 	"neon": { "wall": 12, "at": [ 0.5882, 0.46 ], "width": 300, "cast": 0.9, "reach": 450 },
 	"outside": { "s": [ 930.0, 0.0, -4780.0 ], "turn": 335.0, "tilt": 3.0 },
 	"hill": {
-		"over":   [ -420.0, 620.0, -2840.0, 420.0 ],
+		"over": [ -1760.0, 620.0, -2840.0, 420.0 ],
 		"height": [ 340.0 ],
 		"slopes": [ 700.0, 540.0, 900.0 ],
 		"mouth":  [ 400.0, 600.0, -100.0, 100.0, -3400.0 ],
@@ -130,7 +143,11 @@
 			"type": 3,
 			"enabled": true,
 			"size": 0.8
-		}
+		},
+		{"type": 1, "enabled": true, "s": [-1450.0, -200.0, -1950.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 22.0, "reach": 720.0},
+		{"type": 1, "enabled": true, "s": [-1500.0, -40.0, -2500.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 16.0, "reach": 720.0},
+		{"type": 1, "enabled": true, "s": [-1150.0, 10.0, -1900.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 20.0, "reach": 720.0},
+		{"type": 1, "enabled": true, "s": [-1100.0, -230.0, -2550.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 24.0, "reach": 720.0}
 	],
 	"objects": [
 		{
@@ -404,7 +421,6 @@
 		{"type": 1, "desc": "grey passage right", "material": "stone", "s": [-400.0, -100.0, -1400.0], "da": [0.0, 0.0, 200.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.6, 1]},
 		{"type": 1, "desc": "grey passage left", "material": "stone", "s": [-280.0, -100.0, -1200.0], "da": [0.0, 0.0, -200.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.6, 1]},
 		{"type": 1, "desc": "Cornell box north", "material": "matte", "s": [-280.0, -100.0, -1400.0], "da": [380.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
-		{"type": 1, "desc": "Cornell box back", "material": "matte", "s": [100.0, -100.0, -1900.0], "da": [-500.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "Cornell box green wall", "material": "matte", "s": [-400.0, -100.0, -1900.0], "da": [0.0, 0.0, 500.0], "db": [0.0, 200.0, 0.0], "colour": [0.1, 0.6, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "Cornell box red wall", "material": "matte", "s": [100.0, -100.0, -1400.0], "da": [0.0, 0.0, -500.0], "db": [0.0, 200.0, 0.0], "colour": [0.75, 0.08, 0.06, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "Cornell box floor", "material": "matte", "s": [100.0, 99.9, -1900.0], "da": [-500.0, 0.0, 0.0], "db": [0.0, 0.0, 500.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
@@ -419,6 +435,42 @@
 		{"type": 1, "desc": "Cornell short block side", "material": "matte", "s": [-241.108, 35.0, -1636.703], "da": [27.812, 0.0, 85.595], "db": [0.0, 65.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "Cornell short block side", "material": "matte", "s": [-213.297, 35.0, -1551.108], "da": [-85.595, 0.0, 27.812], "db": [0.0, 65.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "Cornell short block side", "material": "matte", "s": [-298.892, 35.0, -1523.297], "da": [-27.812, 0.0, -85.595], "db": [0.0, 65.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
-		{"type": 1, "desc": "Cornell short block top", "material": "matte", "s": [-241.108, 35.0, -1636.703], "da": [-85.595, 0.0, 27.812], "db": [27.812, 0.0, 85.595], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]}
+		{"type": 1, "desc": "Cornell short block top", "material": "matte", "s": [-241.108, 35.0, -1636.703], "da": [-85.595, 0.0, 27.812], "db": [27.812, 0.0, 85.595], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "Cornell box back left", "material": "matte", "s": [-210.0, -100.0, -1900.0], "da": [-190.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "Cornell box back right", "material": "matte", "s": [100.0, -100.0, -1900.0], "da": [-190.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [0.75, 0.75, 0.72, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere passage east", "material": "stone", "s": [-90.0, -100.0, -1900.0], "da": [0.0, 0.0, -320.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.96, 1]},
+		{"type": 1, "desc": "sphere passage west", "material": "stone", "s": [-210.0, -100.0, -2100.0], "da": [0.0, 0.0, 200.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [0.6, 1]},
+		{"type": 1, "desc": "sphere corridor south", "material": "stone", "s": [-90.0, -100.0, -2220.0], "da": [-610.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [1.83, 1]},
+		{"type": 1, "desc": "sphere corridor north", "material": "stone", "s": [-700.0, -100.0, -2100.0], "da": [490.0, 0.0, 0.0], "db": [0.0, 200.0, 0.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 1, "uvm": [1.47, 1]},
+		{"type": 1, "desc": "sphere corridor floor", "material": "polished wood", "s": [-400.0, 100.0, -2220.0], "da": [-300.0, 0.0, 0.0], "db": [0.0, 0.0, 120.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 2, "uvm": [0.375, 0.1125]},
+		{"type": 1, "desc": "sphere corridor ceiling", "s": [-700.0, -100.0, -2220.0], "da": [300.0, 0.0, 0.0], "db": [0.0, 0.0, 120.0], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.5, 0.05]},
+		{"type": 1, "desc": "sphere room east (south of door)", "material": "dark wall", "s": [-700.0, -300.0, -2220.0], "da": [0.0, 0.0, -480.0], "db": [0.0, 400.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room east (north of door)", "material": "dark wall", "s": [-700.0, -300.0, -1700.0], "da": [0.0, 0.0, -400.0], "db": [0.0, 400.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room east (over door)", "material": "dark wall", "s": [-700.0, -300.0, -2100.0], "da": [0.0, 0.0, -120.0], "db": [0.0, 200.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room west", "material": "dark wall", "s": [-1700.0, -300.0, -2700.0], "da": [0.0, 0.0, 1000.0], "db": [0.0, 400.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room north", "material": "dark wall", "s": [-1700.0, -300.0, -1700.0], "da": [1000.0, 0.0, 0.0], "db": [0.0, 400.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room south", "material": "dark wall", "s": [-700.0, -300.0, -2700.0], "da": [-1000.0, 0.0, 0.0], "db": [0.0, 400.0, 0.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room floor", "material": "satin floor", "s": [-700.0, 100.0, -2700.0], "da": [-1000.0, 0.0, 0.0], "db": [0.0, 0.0, 1000.0], "colour": [0.62, 0.64, 0.7, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room ceiling", "material": "dark wall", "s": [-1700.0, -300.0, -2700.0], "da": [1000.0, 0.0, 0.0], "db": [0.0, 0.0, 1000.0], "colour": [0.22, 0.17, 0.14, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room mirror west", "material": "mirror", "s": [-1699.0, -270.0, -2450.0], "da": [0.0, 0.0, 400.0], "db": [0.0, 360.0, 0.0], "colour": [0.1, 0.1, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 1, "desc": "sphere room mirror north", "material": "mirror", "s": [-1450.0, -270.0, -1701.0], "da": [400.0, 0.0, 0.0], "db": [0.0, 360.0, 0.0], "colour": [0.1, 0.1, 0.1, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "gold ball", "material": "gold", "s": [-1340.934, 40.0, -2479.321], "r": 60.0, "colour": [1.0, 0.78, 0.34, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "silver ball", "material": "silver", "s": [-1077.743, 45.0, -2546.327], "r": 55.0, "colour": [0.97, 0.96, 0.92, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "bronze ball", "material": "bronze", "s": [-1170.577, 50.0, -2310.135], "r": 50.0, "colour": [0.8, 0.52, 0.28, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "copper ball", "material": "copper", "s": [-1566.861, 55.0, -2193.828], "r": 45.0, "colour": [0.96, 0.62, 0.5, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "aluminium ball", "material": "aluminium", "s": [-1559.601, 58.0, -2542.164], "r": 42.0, "colour": [0.88, 0.89, 0.91, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "chrome ball", "material": "chrome", "s": [-1263.404, 60.0, -1925.444], "r": 40.0, "colour": [0.75, 0.76, 0.78, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "gold ball", "material": "gold", "s": [-1519.016, 64.0, -2434.693], "r": 36.0, "colour": [1.0, 0.78, 0.34, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "silver ball", "material": "silver", "s": [-1091.427, 66.0, -1818.552], "r": 34.0, "colour": [0.97, 0.96, 0.92, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "bronze ball", "material": "bronze", "s": [-790.421, 70.0, -2589.939], "r": 30.0, "colour": [0.8, 0.52, 0.28, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "copper ball", "material": "copper", "s": [-890.283, 72.0, -2381.778], "r": 28.0, "colour": [0.96, 0.62, 0.5, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "aluminium ball", "material": "aluminium", "s": [-1366.238, 74.0, -1925.602], "r": 26.0, "colour": [0.88, 0.89, 0.91, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "chrome ball", "material": "chrome", "s": [-1478.407, 76.0, -2128.845], "r": 24.0, "colour": [0.75, 0.76, 0.78, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "gold ball", "material": "gold", "s": [-1078.312, 78.0, -2311.78], "r": 22.0, "colour": [1.0, 0.78, 0.34, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "silver ball", "material": "silver", "s": [-1363.55, 80.0, -2124.706], "r": 20.0, "colour": [0.97, 0.96, 0.92, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "bronze ball", "material": "bronze", "s": [-1241.385, 82.0, -2377.006], "r": 18.0, "colour": [0.8, 0.52, 0.28, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "copper ball", "material": "copper", "s": [-938.591, 84.0, -2023.293], "r": 16.0, "colour": [0.96, 0.62, 0.5, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "aluminium ball", "material": "aluminium", "s": [-1177.575, 85.0, -1866.128], "r": 15.0, "colour": [0.88, 0.89, 0.91, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 2, "desc": "chrome ball", "material": "chrome", "s": [-995.335, 86.0, -2389.16], "r": 14.0, "colour": [0.75, 0.76, 0.78, 0.0], "texture": -1, "uvm": [1.0, 1.0]}
 	]
 }

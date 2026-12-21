@@ -396,3 +396,9 @@ only its distance from the whole wall was checked, so a floor or ceiling that ru
 skipped it. Pictures are unchanged.
 
 **Next:** working out which rooms can be seen from which (through doorways) would take the hidden room's cost away.
+
+### 11. Light balls with a reach (21 Dec 2026)
+
+An ordinary lamp in world.json can be given `"reach"`. Its light fades to nothing there, all round (a glowing
+panel's goes one way only), so points further off skip it before any sums. The sphere room's four lamps use 720.
+Lamps with a reach are drawn as nearly white balls, tinted by their colour. See MATERIALS.md change 13.

@@ -657,6 +657,32 @@ its smaller copies, and the whole texture again in the cache that saves reloadin
 
 Missing pictures still get their stand-ins, and the plain (non-SIMD) build gives the same pictures.
 
+### 16. Rooms behind walls, and balls among balls (21 Dec 2026)
+
+**Rooms.** world.json may now list walled rooms: a box, and which rooms can be seen from inside it through doorways.
+Anything wholly inside a room's box belongs to it. While the eye is in a room that can't see it, it's left out of
+the frame: not drawn, no shadows, nothing reflected, and its lamps are off. Lamps outside every room count as
+"elsewhere", so the first room's lamps are off in the sphere room too: they were lighting it through the walls,
+and every point tested every wall for their shadows.
+
+| view | before | after |
+|---|---|---|
+| first room, with the sphere room built | 28.1 ms | 22.6 ms |
+| sphere room, looking north | 74.5 ms | 59.7 ms |
+
+**Balls among balls.** In a room of 18 balls, every point on every ball tested all 18 for each lamp's shadow. Now
+each still ball gets, per lamp, its own short list: only the balls touching the tube from the lamp to it. Balls
+further from a lamp than its reach are left out of its lists altogether.
+
+| view | before | after |
+|---|---|---|
+| sphere room, looking north | 59.7 ms | 53.4 ms |
+| sphere room, across | 40.0 ms | 36.7 ms |
+
+Then two of the six light balls went, which took those to 40 and 27 ms.
+
+**Tried, no gain:** hard shadows for points only seen in reflections. It saved nothing measurable, so it was taken out.
+
 ### How to reproduce
 
 Each change is its own commit on branch `perf/prototype` (`git log --oneline`):

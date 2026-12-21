@@ -691,6 +691,26 @@ Vec3 lv = { 0,0,0 };
 // ---- OPT: per-frame lists built in transform_camera() ----
 std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
 std::vector<ZRay_Object*> g_view_spheres;
+
+// ---- Rooms ------------------------------------------------------------------------------------------
+// Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
+// wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
+// frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; };
+std::vector<Room> g_rooms;
+uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
+constexpr uint32_t ROOM_ELSEWHERE = 1u << 31;
+
+static int room_at(const Vec3& p)
+{
+	for (size_t i = 0; i < g_rooms.size(); i++) {
+		const Room& R = g_rooms[i];
+		if (p.x >= R.lo.x && p.x <= R.hi.x && p.y >= R.lo.y && p.y <= R.hi.y && p.z >= R.lo.z && p.z <= R.hi.z) return static_cast<int>(i);
+	}
+	return -1;
+}
+static inline bool room_seen(int room) { return (g_rooms_seen & (room < 0 ? ROOM_ELSEWHERE : 1u << room)) != 0; }
+constexpr int ROOM_LAMP_ELSEWHERE = -2;		// a lamp outside every room (-1 = it goes everywhere: the sun, the camera's)
 // OPT 8: everything about a plane that depends only on the plane and the ray ORIGIN is fixed for a whole
 // frame (all camera rays start at fp, all shadow rays at the light). Precompute it, so the per-ray test is
 // three dot products and some compares.
@@ -713,8 +733,19 @@ struct LightLists {
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
 	std::vector<ZRay_Object*> glass;	// see-through balls: in none of the other lists
 	std::vector<ShadowPlane> dyn_planes; std::vector<ZRay_Object*> dyn_spheres;	// OPT 10: the ones that do (box, panda ball)
+	// For a ball being lit: the few still balls that can come between it and the lamp (by the ball's index; -1 = use
+	// st_spheres). A room full of balls would otherwise test every ball for every point on every ball.
+	std::vector<int32_t> ball_list_of; std::vector<std::vector<ZRay_Object*>> ball_lists;
+	const std::vector<ZRay_Object*>& st_spheres_for(const ZRay_Object* self) const;
 };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
+static inline int obj_id(const ZRay_Object* o);
+inline const std::vector<ZRay_Object*>& LightLists::st_spheres_for(const ZRay_Object* self) const
+{
+	if (self->pType != 2 || ball_list_of.empty()) return st_spheres;
+	const int32_t k = ball_list_of[obj_id(self)];
+	return k < 0 ? st_spheres : ball_lists[k];
+}
 
 // ---- OPT 9: SIMD plane tests ----------------------------------------------------------------------
 // The plane lists are also stored "structure of arrays": every field in its own float array, padded to a
@@ -945,6 +976,11 @@ static inline bool trace_light_opt(const Vec3& o, const Vec3& r, float r_len, co
 		if (k == lastP || P.obj == OBJ) continue;
 		if (shadow_plane_hit(P, r)) { if (cache) *cache = k + 1; return true; }
 	}
+	if (OBJ->pType == 2 && !L.ball_list_of.empty() && L.ball_list_of[obj_id(OBJ)] >= 0) {		// a ball: only what can come between
+		for (auto* sp : L.st_spheres_for(OBJ)) if (sp != OBJ && test_sphere(sp)) return true;
+		for (auto* sp : L.dyn_spheres) if (sp != OBJ && test_sphere(sp)) return true;
+		return false;
+	}
 	for (int k = 0; k < nS; k++) {
 		if (k == lastS || L.spheres[k] == OBJ) continue;
 		if (test_sphere(L.spheres[k])) { if (cache) *cache = -(k + 1); return true; }
@@ -1000,7 +1036,7 @@ static inline bool static_blocked(z_size_t li, const Vec3& o, const Vec3& r, flo
 	else
 #endif
 	for (const ShadowPlane& P : L.st_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
-	for (auto* sp : L.st_spheres) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
+	for (auto* sp : L.st_spheres_for(self)) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
 	return false;
 }
 // ---- Soft shadows ---------------------------------------------------------------------------------
@@ -1114,7 +1150,7 @@ static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, floa
 		sum += c;
 	}
 	if (sum >= 1) return 1;
-	for (auto* sp : L.st_spheres) if (sp != self) sum += sphere_cover(sp, o, r, r_len, L.lamp);
+	for (auto* sp : L.st_spheres_for(self)) if (sp != self) sum += sphere_cover(sp, o, r, r_len, L.lamp);
 	if (L.hill && sum < 1 && self->pType != 3 && !self->indoors && sun_behind_hill(o + r)) return 1;
 	return std::min(sum, 1.0f);
 }
@@ -1254,6 +1290,7 @@ static inline float glass_light(const ZRay_Object* ball, const Vec3& o, const Ve
 
 // How much of a light gets past the solid things to a point on MyFace (u,v = where on the plane):
 // 0 = full shadow, 1 = all of it.
+
 static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
 {
 	const int Lidx = static_cast<int>(MyLS - g_lights.data());
@@ -2061,7 +2098,7 @@ static void draw_sign(const NeonSign& S, const ZRay_Object& wall, const Vec3& r,
 // to exactly nothing at its reach, so everything further off can be skipped.
 static inline float panel_light(const Light& L, const Vec3& d, float len)
 {
-	const float left = 1 - len * len / (L.reach * L.reach), ahead = L.faces.dot(d) / len;
+	const float left = 1 - len * len / (L.reach * L.reach), ahead = L.panel ? L.faces.dot(d) / len : 1;
 	return left > 0 && ahead > 0 ? left * left * ahead : 0;
 }
 
@@ -2613,6 +2650,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		if (lit && lit->mirrored) { seen = lit->mirrored->pixel; shine = lit->mirrored->glow; }		// done already (see mirror_layer)
 		else if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
 			trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
+		if (mat.metal) {		// gold reflects gold
+			const Colour<float>& m = MyFace->colour;
+			seen.r *= m.r; seen.g *= m.g; seen.b *= m.b; shine.r *= m.r; shine.g *= m.g; shine.b *= m.b;
+		}
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
 		Colour<float>& into = seen.a != 0 ? glow : pixel;
 		into.r += seen.r * mat.reflect; into.g += seen.g * mat.reflect; into.b += seen.b * mat.reflect;
@@ -2739,7 +2780,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 		vf F = one;
 		if (L->reach > 0) {		// as panel_light()
 			const vf left = vmax(vsub(one, vdiv(len2, vset(L->reach * L->reach))), zero);
-			const vf ahead = vmax(vmul(vadd(vadd(vmul(vset(L->faces.x), dx), vmul(vset(L->faces.y), dy)), vmul(vset(L->faces.z), dz)), inv), zero);
+			const vf ahead = L->panel ? vmax(vmul(vadd(vadd(vmul(vset(L->faces.x), dx), vmul(vset(L->faces.y), dy)), vmul(vset(L->faces.z), dz)), inv), zero) : one;
 			F = vmul(vmul(left, left), ahead);
 			if (!vbits(vgt(F, zero))) continue;
 		}
@@ -3492,8 +3533,34 @@ void build_opt_lists()
 			}
 			else if (o->material.glass > 0) LL.glass.push_back(o);
 			else {
+				if (const float reach = g_lights_active[i]->reach; reach > 0) {		// a ball further off than the light goes shades nothing that's lit
+					const Vec3 d = o->s - ls;
+					const float R = std::sqrt(o->radius_squared) + reach;
+					if (d.dot(d) >= R * R) continue;
+				}
 				LL.spheres.push_back(o);
 				(is_dynamic_object(o) ? LL.dyn_spheres : LL.st_spheres).push_back(o);
+			}
+		}
+		// Each still ball's own short list: a ball can shade it only if it touches the tube from the lamp to it, as wide
+		// as the lamp or the ball, whichever is wider.
+		LL.ball_list_of.clear(); LL.ball_lists.clear();
+		if (LL.st_spheres.size() > 8) {
+			LL.ball_list_of.assign(g_objects.size(), -1);
+			for (auto* b : LL.st_spheres) {
+				const Vec3 lb = b->s - ls;
+				const float lb2 = std::max(lb.dot(lb), 1e-6f), wide = std::max(std::sqrt(b->radius_squared), LL.lamp);
+				std::vector<ZRay_Object*> near_;
+				for (auto* c : LL.st_spheres) {
+					if (c == b) continue;
+					const Vec3 lc = c->s - ls;
+					const float t = std::min(std::max(lc.dot(lb) / lb2, 0.0f), 1.0f);
+					const Vec3 d = lc - lb * t;
+					const float R = std::sqrt(c->radius_squared) + wide;
+					if (d.dot(d) < R * R) near_.push_back(c);
+				}
+				LL.ball_list_of[obj_id(b)] = static_cast<int32_t>(LL.ball_lists.size());
+				LL.ball_lists.push_back(std::move(near_));
 			}
 		}
 #ifdef ZRAY_SIMD
@@ -3670,9 +3737,18 @@ inline void transform_camera()
 	extern bool shut_in(const Vec3& eye);
 	const bool no_outside = shut_in(g_camera.fp);
 
+	g_rooms_seen = ~0u;
+	if (!g_rooms.empty()) {
+		const int at = room_at(g_camera.fp);
+		g_rooms_seen = at < 0 ? ROOM_ELSEWHERE : (1u << at);
+		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? (g_rooms[i].sees & ROOM_ELSEWHERE) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
+		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
+	}
+
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
 	{
 		if (no_outside && !g_objects[a].indoors && g_objects[a].pType != 3) continue;
+		if (g_objects[a].room >= 0 && !room_seen(g_objects[a].room)) continue;		// behind walls
 		if (g_objects[a].material.glass > 0 && !g_option_glass) continue;
 		if (g_objects[a].casts_shadows) {
 			g_objects_shadowers.push_back(&g_objects[a]);
@@ -3693,7 +3769,7 @@ inline void transform_camera()
 	g_lights_active.clear();
 	for (Light &light : g_lights)
 	{
-		if (light.Enabled && !(no_outside && light.Type == 3) && (light.reach == 0 || g_option_glow))
+		if (light.Enabled && !(no_outside && light.Type == 3) && (!light.panel || g_option_glow) && (light.room == -1 || room_seen(light.room)))
 		{
 			g_lights_active.push_back(&light);
 			b++;
@@ -4037,6 +4113,7 @@ static void add_panel_light(const ZRay_Object& wall, float u, float v, float out
 	Light L;
 	L.Type = 1; L.Enabled = true;
 	L.faces = wall.nu * -1;		// nu points into the wall
+	L.panel = true;
 	L.s = wall.s + wall.dA * u + wall.dB * v + L.faces * out;
 	L.direction = L.s; L.Cone = L.FuzFactor = 0;
 	L.colour = colour; L.size = size; L.reach = reach;
@@ -4131,6 +4208,7 @@ void load_world(void)
 		}
 
 		if (j.hasKey("size")) light.size = static_cast<float>(j["size"].ToFloat());
+		if (j.hasKey("reach")) light.reach = static_cast<float>(j["reach"].ToFloat());	// fades to nothing there, so it costs nothing further off
 		g_lights.push_back(light);
 		g_lights_cnt++;
 
@@ -4144,6 +4222,10 @@ void load_world(void)
 		//s.x = s.x - 2;
 		c.fromJSON(j["colour"]);
 		c = c * 1.1;
+		if (light.reach > 0) {		// a light ball: as bright as the screen goes, nearly white, tinted by its colour
+			const float top = std::max(c.r, std::max(c.g, c.b));
+			if (top > 0) { c.r = 0.4f + 0.6f * c.r / top; c.g = 0.4f + 0.6f * c.g / top; c.b = 0.4f + 0.6f * c.b / top; }
+		}
 		c.limit_rgba();
 		int a = create_sphere(s, radius, c, -1, tx_uv);
 		g_objects[a].casts_shadows = false;
@@ -4353,6 +4435,48 @@ void load_world(void)
 	if (g_sky_on) set_sun();
 	bake_ao();
 	g_bounce = 0;
+	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if
+	// they're outside every room's box, which they are.
+	g_rooms.clear(); g_rooms_seen = ~0u;
+	if (world.hasKey("rooms")) {
+		for (auto& j : world["rooms"].ArrayRange()) {
+			Room R; R.name = j["name"].ToString();
+			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
+			g_rooms.push_back(R);
+		}
+		size_t i = 0;
+		for (auto& j : world["rooms"].ArrayRange()) {
+			for (auto& s : j["sees"].ArrayRange()) {
+				const std::string n = s.ToString();
+				if (n == "elsewhere") g_rooms[i].sees |= ROOM_ELSEWHERE;
+				for (size_t k = 0; k < g_rooms.size(); k++) if (g_rooms[k].name == n) {
+					g_rooms[i].sees |= 1u << k;
+					if (!(j.hasKey("one way") && j["one way"].ToBool())) g_rooms[k].sees |= 1u << i;
+				}
+			}
+			i++;
+		}
+		for (auto& o : g_objects) {
+			if (o.pType == 3) continue;
+			Vec3 lo, hi;
+			if (o.pType == 2) { const float r = std::sqrt(o.radius_squared); lo = o.s - Vec3{ r, r, r }; hi = o.s + Vec3{ r, r, r }; }
+			else {
+				lo = hi = o.s;
+				for (Vec3 q : { o.s + o.dA, o.s + o.dB, o.s + o.dA + o.dB }) {
+					lo = { std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z) };
+					hi = { std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z) };
+				}
+			}
+			const int a = room_at(lo), b = room_at(hi);
+			if (a >= 0 && a == b) o.room = static_cast<int8_t>(a);
+		}
+		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera
+		int n = 0;
+		for (auto& o : g_objects) n += o.room >= 0;
+		printf("rooms: %zu, %d things in them\n", g_rooms.size(), n);
+	}
+
 	if (world.hasKey("bounce")) {
 		g_bounce = static_cast<float>(world["bounce"]["strength"].ToFloat());
 		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());

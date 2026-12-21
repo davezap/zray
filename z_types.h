@@ -398,6 +398,7 @@ struct Material
 	float emit = 0;			// shines by itself, in its own colours: how brightly, 0 = not at all
 	float cast = 0;			// and how brightly it lights the things in front of it (flat surfaces only)
 	float reach = 300;		// how far that light goes
+	bool metal = false;		// a metal: what it reflects takes on its colour (gold, copper), as do its highlights
 
 	void fromJSON(json::JSON& j)
 	{
@@ -413,6 +414,7 @@ struct Material
 		joints = num("joints", joints);
 		glass = num("glass", glass);
 		blend = num("blend", 0) != 0;
+		metal = num("metal", 0) != 0;
 		emit = std::max(num("emit", emit), 0.0f);
 		cast = std::max(num("cast", cast), 0.0f);
 		reach = std::max(num("reach", reach), 1.0f);
@@ -448,6 +450,7 @@ struct ZRay_Object
 	int32_t sign = -1;			// the neon sign on it, if any
 	int32_t tank = -1;			// the water tank it's part of, if any (see g_tanks)
 	int8_t tank_part = 0;		// and which part: TANK_OUTSIDE etc.
+	int8_t room = -1;			// the walled room it's in (see g_rooms), -1 = none
 	Material material;
 
 	inline void pre_compute() {
@@ -600,10 +603,12 @@ struct Light
 	float size = 5;	// Radius of the lamp. Bigger means softer shadows.
 
 	bool stays_in = false;	// a lamp inside the hill whose light can't get out through the tunnel mouth
+	int8_t room = -1;		// the walled room it's in (see g_rooms), -1 = none
 
 	// The light of a glowing panel or sign: a lamp just in front of it that shines one way and fades out. 0 = an ordinary lamp.
 	float reach = 0;
-	Vec3 faces = { 0, 0, 0 };
+	Vec3 faces = { 0, 0, 0 };	// the way a panel's light goes; 0 = all round (a lamp with a reach)
+	bool panel = false;		// it's a glowing panel's or sign's light, so F2 switches it
 
 	long LastPolyHit;	// This is for an optimization that was not used, it is being recorded.
 

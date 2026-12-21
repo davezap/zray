@@ -332,3 +332,19 @@ the glass walls; caustics are only on the bottom, not on the ground beside the t
 From `zray\` in Git Bash, `bash ../perf/mat-bench.sh` runs the table above. It needs `bench-mat1.exe` to `bench-mat4.exe`,
 built from the four `feat:` commits on branch `materials` with `build-bench.ps1 -Arch AVX2`. The bench switches are
 `NOSPEC`, `NOBUMP`, `DEPTH=<bounces>` and `CAM=x,y,z,yaw,pitch`.
+
+### 13. Metals, and a room of metal balls (21 Dec 2026)
+
+A material can now say `"metal": 1`. What a metal reflects takes on its colour, so a gold ball shows the room in
+gold, not white with a yellow tint. There are six: gold, silver, bronze, copper, aluminium and chrome. They differ in
+colour, in how much they reflect (aluminium 0.65 up to chrome 0.95) and in how tight their highlight is.
+
+They're shown in a new room: through the Cornell box's back wall, down a short passage, right along a corridor, into
+a room 1000 across and 400 high with dark walls, a pale satin floor, two tall mirrors and 18 metal balls of many
+sizes. It's lit only by four glowing balls hanging in the air. These are ordinary lamps that may now be given a
+`"reach"` like a glowing panel's: they fade to nothing there, so nothing beyond costs anything, and they're drawn
+nearly white so they look like the light, not a cream ball.
+
+**Cost:** looking across the room, 25 to 30 ms; close to the big gold ball with a mirror behind, 40 ms. Each light
+ball costs about 6 ms there, which is why there are four and not six (six: 50 to 75 ms). See OPTIMIZATIONS.md
+change 16 for what was done to get there.

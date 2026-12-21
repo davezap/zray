@@ -546,3 +546,8 @@ part.)
 | in the sphere room | 24.0 | 26.9 |
 | in the sphere room, looking out into the hall | 13.8 | 17.6 |
 | first room, Cornell box | 27.6, 14.4 | 27.2, 14.3 |
+
+**Fix: mist on the planetarium's dome from the sphere room.** A ray that met the dome was counted as one that met
+the sky, so the mist took it as going outdoors past the clear rooms, and the dome looked grey with mist from the
+sphere room, then cleared as you stepped into the hall. It now counts as indoors. Also: the settings panel (Tab)
+starts hidden.

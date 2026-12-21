@@ -3525,7 +3525,8 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
-	if (MyFace == &g_dome_face) { if (hit) *hit = nullptr; const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
+	if (MyFace == &g_dome_face) { if (hit) *hit = &g_dome_face;		// indoors, for the mist: not the sky
+	 const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
 		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1, later); }
@@ -3804,7 +3805,7 @@ void threads_clear() {
 
 
 
-bool g_show_panel = true;	// the settings panel (key Tab)
+bool g_show_panel = false;	// the settings panel (key Tab)
 
 // A bar that's always there, and a panel listing every key, what it does and what it's set to.
 // SDL's debug font is 8 x 8 pixels.

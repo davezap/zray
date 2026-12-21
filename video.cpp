@@ -8,6 +8,7 @@ void video_close() {}
 const VideoFrame* video_frame() { return nullptr; }
 void video_set_volume(float) {}
 bool video_playing() { return false; }
+void video_stats(int& dry, int& dropped, int& made) { dry = dropped = made = 0; }
 #else
 
 #include <atomic>
@@ -47,10 +48,16 @@ struct Player {
 	SDL_AudioStream* audio = nullptr;
 	int W = 0, H = 0;
 
-	std::thread worker;
+	// One thread reads the file and decodes the sound, which is quick; another decodes the picture, which isn't.
+	// Between them, the picture's packets wait in a queue (with the loop they belong to), so the sound never has
+	// to wait for a picture to be decoded and taken: when the renderer is busy, frames are late, not the music.
+	std::thread worker, pictures;
 	std::atomic<bool> stop{ false };
 	std::mutex m;
-	std::condition_variable cv;
+	std::condition_variable cv, pcv;
+	struct Packet { AVPacket* p; double base; };		// p nullptr: the end of one time through
+	std::deque<Packet> packets;
+	static constexpr size_t PACKETS = 600;			// at most this many waiting: 10 seconds at 60 a second
 	std::deque<std::unique_ptr<VideoFrame>> ready, spare;
 	std::unique_ptr<VideoFrame> shown;
 	std::atomic<float> volume{ 1 };
@@ -59,6 +66,7 @@ struct Player {
 	double loop_base = 0;			// added to every time stamp: the length of the video times the loops so far
 	double duration = 0;
 	int64_t samples_queued = 0;		// sound put in, in frames of 2 floats
+	std::atomic<int> dry{ 0 }, dropped{ 0 }, shown_n{ 0 };	// for tests: times the sound ran out, frames dropped and shown
 	std::chrono::steady_clock::time_point started;
 	double paused_for = 0; std::chrono::steady_clock::time_point paused_at;
 
@@ -73,15 +81,16 @@ struct Player {
 	}
 
 	void run();
-	void on_video(AVFrame* f);
+	void run_pictures();
+	void on_video(AVFrame* f, double base);
 	void on_audio(AVFrame* f);
 };
 
 Player* g = nullptr;
 
-void Player::on_video(AVFrame* f)
+void Player::on_video(AVFrame* f, double base)
 {
-	const double t = loop_base + (f->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : f->best_effort_timestamp * av_q2d(fmt->streams[vs]->time_base));
+	const double t = base + (f->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : f->best_effort_timestamp * av_q2d(fmt->streams[vs]->time_base));
 	std::unique_ptr<VideoFrame> out;
 	{
 		std::unique_lock<std::mutex> lk(m);
@@ -97,11 +106,13 @@ void Player::on_video(AVFrame* f)
 	sws_scale(sws, f->data, f->linesize, 0, f->height, dst, pitch);
 	std::lock_guard<std::mutex> lk(m);
 	ready.push_back(std::move(out));
+	shown_n++;
 }
 
 void Player::on_audio(AVFrame* f)
 {
 	if (!audio) return;
+	if (samples_queued > RATE && SDL_GetAudioStreamQueued(audio) < 8 * RATE / 50 && !paused) dry++;
 	while (!stop) {		// don't run too far ahead of what's been heard
 		if (static_cast<double>(SDL_GetAudioStreamQueued(audio)) / (8.0 * RATE) < AUDIO_AHEAD) break;
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -117,26 +128,53 @@ void Player::run()
 {
 	AVPacket* pkt = av_packet_alloc();
 	AVFrame* f = av_frame_alloc();
+	auto picture = [&](AVPacket* p) {		// hand it to the other thread
+		std::unique_lock<std::mutex> lk(m);
+		pcv.wait(lk, [&] { return stop || packets.size() < PACKETS; });
+		if (stop) { av_packet_free(&p); return; }
+		packets.push_back({ p, loop_base });
+		pcv.notify_all();
+	};
 	while (!stop) {
 		const int r = av_read_frame(fmt, pkt);
 		if (r < 0) {		// the end: start again
-			for (AVCodecContext* d : { vdec, adec }) {
-				if (!d) continue;
-				avcodec_send_packet(d, nullptr);
-				while (avcodec_receive_frame(d, f) == 0) { if (d == vdec) on_video(f); else on_audio(f); av_frame_unref(f); }
-				avcodec_flush_buffers(d);
+			if (adec) {
+				avcodec_send_packet(adec, nullptr);
+				while (avcodec_receive_frame(adec, f) == 0) { on_audio(f); av_frame_unref(f); }
+				avcodec_flush_buffers(adec);
 			}
+			picture(nullptr);
 			loop_base += duration;
 			av_seek_frame(fmt, -1, 0, AVSEEK_FLAG_BACKWARD);
 			continue;
 		}
-		AVCodecContext* d = pkt->stream_index == vs ? vdec : pkt->stream_index == as ? adec : nullptr;
-		if (d && avcodec_send_packet(d, pkt) >= 0)
-			while (!stop && avcodec_receive_frame(d, f) == 0) { if (d == vdec) on_video(f); else on_audio(f); av_frame_unref(f); }
+		if (pkt->stream_index == vs) { AVPacket* p = av_packet_alloc(); av_packet_move_ref(p, pkt); picture(p); continue; }
+		if (pkt->stream_index == as && adec && avcodec_send_packet(adec, pkt) >= 0)
+			while (!stop && avcodec_receive_frame(adec, f) == 0) { on_audio(f); av_frame_unref(f); }
 		av_packet_unref(pkt);
 	}
 	av_frame_free(&f);
 	av_packet_free(&pkt);
+}
+
+void Player::run_pictures()
+{
+	AVFrame* f = av_frame_alloc();
+	while (!stop) {
+		Packet P;
+		{
+			std::unique_lock<std::mutex> lk(m);
+			pcv.wait(lk, [&] { return stop || !packets.empty(); });
+			if (stop) break;
+			P = packets.front(); packets.pop_front();
+			pcv.notify_all();
+		}
+		if (avcodec_send_packet(vdec, P.p) >= 0)
+			while (!stop && avcodec_receive_frame(vdec, f) == 0) { on_video(f, P.base); av_frame_unref(f); }
+		if (!P.p) avcodec_flush_buffers(vdec);		// the end of a time through: start the next afresh
+		av_packet_free(&P.p);
+	}
+	av_frame_free(&f);
 }
 
 AVCodecContext* open_decoder(AVFormatContext* fmt, int s)
@@ -193,6 +231,7 @@ bool video_open(const char* path, bool sound, double start)
 	printf("video: %s, %dx%d shown at %dx%d, %.0f s, %s\n", path, P->vdec->width, P->vdec->height, P->W, P->H, P->duration, P->audio ? "with sound" : "no sound");
 	g = P;
 	P->worker = std::thread([P] { P->run(); });
+	P->pictures = std::thread([P] { P->run_pictures(); });
 	return true;
 }
 
@@ -200,8 +239,10 @@ void video_close()
 {
 	if (!g) return;
 	{ std::lock_guard<std::mutex> lk(g->m); g->stop = true; }
-	g->cv.notify_all();
+	g->cv.notify_all(); g->pcv.notify_all();
 	if (g->worker.joinable()) g->worker.join();
+	if (g->pictures.joinable()) g->pictures.join();
+	for (auto& P : g->packets) av_packet_free(&P.p);
 	if (g->audio) SDL_DestroyAudioStream(g->audio);
 	sws_freeContext(g->sws);
 	swr_free(&g->swr);
@@ -242,5 +283,6 @@ void video_set_volume(float v)
 }
 
 bool video_playing() { return g && !g->paused; }
+void video_stats(int& dry, int& dropped, int& shown) { dry = g ? g->dry.load() : 0; dropped = g ? g->dropped.load() : 0; shown = g ? g->shown_n.load() : 0; }
 
 #endif

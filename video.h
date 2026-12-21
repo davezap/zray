@@ -18,3 +18,4 @@ void video_close();
 const VideoFrame* video_frame();				// the frame to show now (nullptr until there is one)
 void video_set_volume(float v);					// 0 to 1. Below 0 it pauses, picture and all, and costs nothing
 bool video_playing();
+void video_stats(int& dry, int& dropped, int& made);	// for tests: times the sound ran out, frames dropped and made

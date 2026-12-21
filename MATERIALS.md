@@ -614,3 +614,11 @@ costs anything from the other side.
   dropped: its reflections took the window view from 17 to 41 ms.
 - Other rooms within about 1 ms of before (start 26.5 / 27.6, Cornell 21.1 / 21.5, spheres 30.3 / 31.2, outside
   23.7 / 24.6, before / after; the PC was noisy by about 1.5 ms). Start-up's bounced light takes 0.9 s longer (37 lamps, from 19).
+
+**Starship corridor, second go**, after the 1980s and 90s television ships' hallways: walls that round over into the
+ceiling (three facets a side), a lit trough down the middle of the ceiling, a maroon rail at waist height with light
+under it, cream walls with darker rounded pillars, carpet edge to edge, windows with their corners cut. Through the
+open door you now also see the rooms the planetarium looks into (the walkway, the planet hall, the spheres).
+Door sounds: a whoosh now plays every time (finished ones were never cleared, so after six there was no room).
+- Away from the door 19 to 25 ms (was 15 to 20): the pillars cost about 3 ms, the cut corners about 1.
+- Near the open door, looking through it, 30 to 36 ms: the rooms beyond are drawn now, as they should be.

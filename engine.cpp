@@ -29,6 +29,7 @@
 #include "z_helpers.h"
 #include "dome.h"
 #include "geodesic.h"
+#include "video.h"
 #include "config.h"
 #include "engine.h"
 #include "neon.h"
@@ -283,6 +284,7 @@ bool init_world()
 // Called once by SDL_AppQuit()
 void deinit_world()
 {
+	video_close();
 	threads_clear();
 	extern void water_stop(); water_stop();
 
@@ -715,7 +717,32 @@ static int room_at(const Vec3& p)
 static inline bool room_seen(int room) { return (g_rooms_seen & (room < 0 ? ROOM_ELSEWHERE : 1u << room)) != 0; }
 Dome g_dome;					// the planetarium's (see dome.h)
 bool g_dome_seen = false;		// this frame: its room can be seen
+bool g_video_sound = true;		// play a video's sound (not in tests)
 ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shaded like an object
+// A video shown on the dome (see video.h): a big curved screen in front of you as you walk in, its middle `up`
+// degrees above the walkway, `across` degrees wide. Round it, the stars.
+struct DomeVideo { std::string file; float across = 150, up = 20, bright = 1; bool on = false; } g_dome_video;
+const VideoFrame* g_video_now = nullptr;	// this frame's picture
+
+static inline Colour<float> dome_colour(const Vec3& d)		// d: unit, from the dome's middle
+{
+	Colour<float> c = g_dome.look(d);
+	const VideoFrame* F = g_video_now;
+	if (!F || F->px.empty()) return c;
+	const float k = Pi / 180;
+	const float yaw = std::atan2(d.z, -d.x), pitch = std::asin(std::min(std::max(-d.y, -1.0f), 1.0f));	// facing -x; y points down
+	const float wide = g_dome_video.across * k, high = wide * F->h / F->w;
+	const float u = 0.5f + yaw / wide, v = 0.5f - (pitch - g_dome_video.up * k) / high;
+	if (u <= 0 || u >= 1 || v <= 0 || v >= 1) return c;
+	const float edge = std::min(std::min(u, 1 - u) * F->w / F->h, std::min(v, 1 - v)) * 40;		// a soft edge, 1/40 of its height
+	const float a = std::min(edge, 1.0f);
+	const uint32_t p = F->px[static_cast<size_t>(v * F->h) * F->w + static_cast<size_t>(u * F->w)];
+	const float s = g_dome_video.bright / 255;
+	c.r = c.r * (1 - a) + a * s * ((p >> 16) & 255);
+	c.g = c.g * (1 - a) + a * s * ((p >> 8) & 255);
+	c.b = c.b * (1 - a) + a * s * (p & 255);
+	return c;
+}
 constexpr int ROOM_LAMP_ELSEWHERE = -2;		// a lamp outside every room (-1 = it goes everywhere: the sun, the camera's)
 // OPT 8: everything about a plane that depends only on the plane and the ray ORIGIN is fixed for a whole
 // frame (all camera rays start at fp, all shadow rays at the light). Precompute it, so the per-ray test is
@@ -3290,7 +3317,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	const bool in = g_ground.inside(o);
 	const bool crack = meet_ground(o, r, in, R, MyFace);
 	struct Report { float& to; const float& R; ~Report() { to = R; } } report{ tl_hit, R };	// on the way out, after any rays it led to
-	if (MyFace == &g_dome_face) { const Colour<float> c = g_dome.look((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return nullptr; }
+	if (MyFace == &g_dome_face) { const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return nullptr; }
 	if (!MyFace) {	// sky, as in trace()
 		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1, later);
 		if (crack && g_ground.on) return nullptr;
@@ -3352,7 +3379,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
-	if (MyFace == &g_dome_face) { if (hit) *hit = nullptr; const Colour<float> c = g_dome.look((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
+	if (MyFace == &g_dome_face) { if (hit) *hit = nullptr; const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
 		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1, later); }
@@ -3786,6 +3813,10 @@ inline void transform_camera()
 	}
 
 	g_dome_seen = g_dome.on && (g_dome.room < 0 || room_seen(g_dome.room));
+	if (g_dome_video.on) {		// heard in the planetarium, faintly from the next room, paused further off
+		video_set_volume(!g_dome_seen ? 0 : g_eye_room == g_dome.room ? 1.0f : 0.3f);
+		g_video_now = video_frame();
+	}
 
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
 	{
@@ -4523,6 +4554,7 @@ void load_world(void)
 	if (g_geodesic.tris.empty()) g_geodesic.build();
 
 	// The planetarium's dome (see dome.h): its sky is worked out once, here.
+	video_close(); g_dome_video = DomeVideo(); g_video_now = nullptr;
 	g_dome.on = false; g_dome.sky.clear(); g_dome_seen = false;
 	g_dome_face = ZRay_Object(); g_dome_face.indoors = true; g_dome_face.pType = 2;
 	if (world.hasKey("dome")) {
@@ -4538,6 +4570,15 @@ void load_world(void)
 		g_dome.bake();
 		g_dome.on = true;
 		printf("dome: night sky made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		if (j.hasKey("video")) {
+			json::JSON& v = j["video"];
+			g_dome_video.file = v["file"].ToString();
+			if (v.hasKey("across")) g_dome_video.across = num(v["across"]);
+			if (v.hasKey("up")) g_dome_video.up = num(v["up"]);
+			if (v.hasKey("bright")) g_dome_video.bright = num(v["bright"]);
+			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound);
+			if (g_dome_video.on) video_set_volume(0);		// until you're near
+		}
 	}
 
 	if (world.hasKey("bounce")) {

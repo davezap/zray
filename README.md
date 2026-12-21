@@ -150,6 +150,14 @@ Follow the SDL docs\README.visualc.md for build instructions.
 Add C:\Libs\SDL\VisualC\x64\Release to your environment variables or copy the 
 SDL3.dll to the project folder either works.
 
+Optional: video on the planetarium's dome. If [FFmpeg](https://github.com/BtbN/FFmpeg-Builds/releases)
+(a win64 lgpl-shared build) is in C:\Libs\ffmpeg, with Visual Studio import libraries made from its .def files
+into C:\Libs\ffmpeg\lib-msvc (for each DLL: `lib /machine:x64 /def:avformat-63.def /name:avformat-63.dll
+/out:..\lib-msvc\avformat.lib`, run in C:\Libs\ffmpeg\lib), the dome plays the video file named in world.json
+("dome", "video"), with its sound. Without FFmpeg it builds and runs as before, with stars on the dome. FFmpeg's
+DLLs are only loaded when a video plays, from next to the program or C:\Libs\ffmpeg\bin. The video itself isn't
+part of the repository.
+
 Assuming it can find both of those my project "should" build and run just fine.
 
 

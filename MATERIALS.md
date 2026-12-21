@@ -413,3 +413,21 @@ guess. Near a panel's edge is a strut: pale, and no reflection. The dome counts 
 inside the hill, so the sun lights it, and from deep inside the hill it's skipped like everything else outside.
 
 **Cost:** outside views 19 to 23 ms as before (it's one more ball, with one reflection); inside unchanged.
+
+### 16. A video on the planetarium's dome (21 Dec 2026)
+
+The dome can show a video, with its sound, as a big curved screen ahead as you walk in: 150 degrees across, its
+middle 22 degrees above the walkway, with a soft edge fading into the stars round it. world.json names the file
+("dome", "video": file, across, up, bright).
+
+**How it's done (video.h, video.cpp).** FFmpeg decodes on a thread of its own (4 decoding threads at most, so the
+renderer keeps the rest), a few frames ahead, scaled to at most 1920 wide. The sound goes to SDL, and its clock
+paces the pictures. Once per frame the renderer takes the latest frame that's due, and every ray that hits the dome
+inside the screen reads one pixel of it, so it costs about what the stars do. It loops. The sound is full in the
+planetarium, quieter from the hall, and further off the video pauses, picture and all, so it costs nothing in the
+rest of the world. Without FFmpeg, or without the file, the dome shows stars as before.
+
+**Cost:** with a 1280 x 720 test clip, 8.8 to 10 ms on the walkway (stars only: 7 to 8 ms).
+
+**Also:** the hall's ceiling now reaches the sphere room's doorway (the stars showed through a gap above it), and
+the walkway is the same grey as the sphere room's path, with only a faint glow of its own.

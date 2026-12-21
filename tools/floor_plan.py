@@ -1,6 +1,6 @@
 """Draws a floor plan of world.json, seen from above: python tools/floor_plan.py [world.json] [out.png]
 
-Up the page is -z (the way you face to read the neon sign), so +x is on the left, as it is when you stand there.
+North (+z) is up the page and +x is to the right. The neon sign faces north: you read it looking south.
 Walls are dark lines, floors pale, balls circles, lamps yellow dots. The grid is every 500 units."""
 import json, sys, math
 from PIL import Image, ImageDraw, ImageFont
@@ -9,22 +9,22 @@ world = json.load(open(sys.argv[1] if len(sys.argv) > 1 else "world.json"))
 out = sys.argv[2] if len(sys.argv) > 2 else "floor-plan.png"
 X0, X1, Z0, Z1 = -2000, 2600, -5700, 1700		# the part of the world drawn
 K, M = 0.22, 60									# pixels per unit, margin
-W, H = int((X1 - X0) * K) + 2 * M, int((Z1 - Z0) * K) + 2 * M
+W, H = int((X1 - X0) * K) + 2 * M + 40, int((Z1 - Z0) * K) + 2 * M
 img = Image.new("RGB", (W, H), (250, 250, 246)); d = ImageDraw.Draw(img)
 try: font = ImageFont.truetype("arial.ttf", 15); small = ImageFont.truetype("arial.ttf", 11); big = ImageFont.truetype("arialbd.ttf", 17)
 except OSError: font = small = big = ImageFont.load_default()
-P = lambda x, z: (M + (X1 - x) * K, M + (z - Z0) * K)		# +x to the left, -z up
+P = lambda x, z: (M + (x - X0) * K, M + (Z1 - z) * K)		# +x right, +z (north) up
 
 hill = world.get("hill", {})
 if "lawn" in hill:
-    a, b, c, e = hill["lawn"]; d.rectangle([*P(b, c), *P(a, e)], fill=(214, 236, 200))
+    a, b, c, e = hill["lawn"]; d.rectangle([*P(a, e), *P(b, c)], fill=(214, 236, 200))
 if "over" in hill:
-    a, b, c, e = hill["over"]; x = [*P(b, c), *P(a, e)]
+    a, b, c, e = hill["over"]; x = [*P(a, e), *P(b, c)]
     d.rectangle(x, fill=(236, 232, 218)); d.rectangle(x, outline=(150, 130, 90), width=2)
 for g in range(-2000, 2601, 500):
     d.line([P(g, Z0), P(g, Z1)], fill=(225, 225, 225)); d.text((P(g, Z0)[0] - 14, M - 20), f"x {g}", fill=(150, 150, 150), font=small)
 for g in range(-5500, 1701, 500):
-    d.line([P(X0, g), P(X1, g)], fill=(225, 225, 225)); d.text((W - M + 4, P(0, g)[1] - 6), f"z {g}", fill=(150, 150, 150), font=small)
+    d.line([P(X0, g), P(X1, g)], fill=(225, 225, 225)); d.text((W - M - 36, P(0, g)[1] - 6), f"z {g}", fill=(150, 150, 150), font=small)
 
 def corners(o):
     s, a, b = o["s"], o["da"], o["db"]
@@ -45,14 +45,14 @@ for o in objs:
     elif t == 2:
         x, z, r = o["s"][0], o["s"][2], o["r"]
         c = {"gold": (212, 170, 40), "copper": (200, 110, 70), "bronze": (170, 110, 50), "glass": (120, 190, 230)}.get(o.get("material"), (130, 130, 140))
-        d.ellipse([P(x + r, z - r), P(x - r, z + r)], fill=c, outline=(60, 60, 60))
+        d.ellipse([P(x - r, z + r), P(x + r, z - r)], fill=c, outline=(60, 60, 60))
     elif t in (3, 4):
         s, e = o["s"], o["e"]
-        d.rectangle([*P(s[0] + e[0], s[2]), *P(s[0], s[2] + e[2])], fill=(150, 200, 235) if t == 4 else (170, 170, 170), outline=(60, 60, 60))
+        d.rectangle([*P(s[0], s[2] + e[2]), *P(s[0] + e[0], s[2])], fill=(150, 200, 235) if t == 4 else (170, 170, 170), outline=(60, 60, 60))
 for L in world["lights"]:
     if L.get("type") == 3 or "s" not in L: continue
     x, z = L["s"][0], L["s"][2]
-    d.ellipse([P(x + 22, z - 22), P(x - 22, z + 22)], fill=(255, 215, 0), outline=(150, 110, 0))
+    d.ellipse([P(x - 22, z + 22), P(x + 22, z - 22)], fill=(255, 215, 0), outline=(150, 110, 0))
 
 def label(text, x, z, f=font, col=(20, 20, 20)):
     px, pz = P(x, z); w = d.textlength(text, font=f); d.text((px - w / 2, pz - 9), text, fill=col, font=f)
@@ -63,11 +63,11 @@ for n, x, z in names: label(n, x, z, big)
 label("neon sign", 0, -1240, small, (200, 0, 120))
 d.line([P(150, -1203), P(-150, -1203)], fill=(255, 0, 160), width=5)
 if "outside" in world:
-    s = world["outside"]["s"]; label("outside view (F1)", s[0], s[2] - 70, small, (90, 90, 90))
-    d.ellipse([P(s[0] + 15, s[2] - 15), P(s[0] - 15, s[2] + 15)], fill=(200, 40, 40))
-label("Hill (everything inside it is indoors)", (hill["over"][0] + hill["over"][1]) / 2, hill["over"][2] + 60, font, (120, 100, 60)) if "over" in hill else None
-d.text((M, H - M + 12), "Up = -z (facing the neon sign); +x is on the left. Grid 500 units. Lines: walls (blue = mirror). Dots: lamps.", fill=(80, 80, 80), font=font)
-ax, az = W - 110, H - M - 70		# a north arrow, pointing -z
+    s = world["outside"]["s"]; label("outside view (F1)", s[0], s[2] + 70, small, (90, 90, 90))
+    d.ellipse([P(s[0] - 15, s[2] + 15), P(s[0] + 15, s[2] - 15)], fill=(200, 40, 40))
+label("Hill (everything inside it is indoors)", (hill["over"][0] + hill["over"][1]) / 2, hill["over"][2] + 80, font, (120, 100, 60)) if "over" in hill else None
+d.text((M, H - M + 12), "North (+z) is up, +x is right. Grid 500 units. Lines: walls (blue = mirror). Dots: lamps.", fill=(80, 80, 80), font=font)
+ax, az = W - 170, H - M - 70		# a north arrow, pointing +z
 d.line([(ax, az + 40), (ax, az - 20)], fill=(0, 0, 0), width=3); d.polygon([(ax - 8, az - 10), (ax + 8, az - 10), (ax, az - 26)], fill=(0, 0, 0))
-d.text((ax - 10, az - 46), "-z", fill=(0, 0, 0), font=font); d.text((ax - 45, az + 20), "+x", fill=(0, 0, 0), font=font); d.text((ax + 22, az + 20), "-x", fill=(0, 0, 0), font=font)
+d.text((ax - 22, az - 46), "N (+z)", fill=(0, 0, 0), font=font); d.text((ax - 45, az + 20), "-x", fill=(0, 0, 0), font=font); d.text((ax + 22, az + 20), "+x", fill=(0, 0, 0), font=font)
 img.save(out); print(out, W, H)

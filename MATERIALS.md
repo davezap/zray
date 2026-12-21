@@ -656,3 +656,13 @@ turn together about their roots, 7 degrees up and down every 5 seconds. The whal
 tried and dropped: Dave wanted it still). The flippers shade nothing ("shades" false): moving shadows are traced live,
 and with the whole body moving that had doubled the bay's cost. Bay views are as before, 20 to 33 ms.
 ZRAY_FLAP_T (seconds) sets the moment, for pictures.
+
+**Star field in the whale bay's north wall, fixed.** From inside the bay, the north wall west of the door (and the
+door's trim on the bay side) showed the corridor's warp star field, or black. The wall sits at z -1252, just outside
+the bay's room box (it ended at -1253), so it belonged to no room, and the bay can't see "elsewhere": it wasn't drawn,
+and rays went on through to the corridor's star-field boxes. The bay's box now runs to -1251. That overlaps the
+starship's box by two units, and a thing used to belong to a room only when both its corners' first room was the same,
+which the overlap breaks; so now a thing belongs to the first room whose box holds it whole. That also gives 25 other
+things a room (the planet hall's walls, the planetarium walkway's rails); views there look the same. Timings about the
+same or a little better: bay views 30.4 to 32.1 ms before, 28.0 to 30.4 after; corridor 36.2 / 27.8 ms before,
+35.9 / 27.1 after.

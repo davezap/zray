@@ -21,7 +21,7 @@
 		{ "name": "planet hall", "box": [ -1967, -102, -406, -1634, 102, -282 ], "sees": [ "spheres", "planetarium", "west hall" ], "fog": 0 },
 		{ "name": "planetarium", "box": [ -3469.5, -660, -1096, -1948, 860, 408 ], "sees": [ "planet hall", "spheres" ], "fog": 0 },
 		{ "name": "starship", "box": [ -3818, -402, -1253, -3469.5, 402, 558 ], "sees": [ "planetarium", "whale bay" ], "fog": 0, "trim": false },
-		{ "name": "whale bay", "box": [ -4302, -602, -2402, -2898, 102, -1253 ], "sees": [ "starship" ], "fog": 0, "trim": false }
+		{ "name": "whale bay", "box": [ -4302, -602, -2402, -2898, 102, -1251 ], "sees": [ "starship" ], "fog": 0, "trim": false }
 	],
 	"starship": { "room": "starship", "aboard": [ "whale bay" ], "song": "whale bay", "hum": 0.55, "ahead": [ 0, 0, -1 ],
 		"windows": { "at": [ [ -3682, -10, -1144 ], [ -3682, -10, -944 ], [ -3682, -10, -744 ], [ -3682, -10, -544 ], [ -3682, -10, -344 ], [ -3682, -10, -144 ], [ -3682, -10, 56 ], [ -3682, -10, 256 ], [ -3682, -10, 456 ] ], "faces": [ 1, 0, 0 ], "colour": [ 0.12, 0.15, 0.32, 0.0 ], "size": 35, "reach": 330 } },

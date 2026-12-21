@@ -5219,8 +5219,11 @@ void load_world(void)
 					hi = { std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z) };
 				}
 			}
-			const int a = room_at(lo), b = room_at(hi);
-			if (a >= 0 && a == b) o.room = static_cast<int8_t>(a);
+			// the first room whose box holds it whole (rooms may overlap a little where a doorway joins them)
+			for (size_t r = 0; r < g_rooms.size(); r++) {
+				const Room& R = g_rooms[r];
+				if (lo.x >= R.lo.x && lo.y >= R.lo.y && lo.z >= R.lo.z && hi.x <= R.hi.x && hi.y <= R.hi.y && hi.z <= R.hi.z) { o.room = static_cast<int8_t>(r); break; }
+			}
 		}
 		for (size_t r = 0; r < g_rooms.size(); r++) {
 			for (Door& D : g_doors) for (int k = 0; k < 2; k++) if (D.between[k] == g_rooms[r].name) D.rooms[k] = static_cast<int>(r);

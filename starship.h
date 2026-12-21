@@ -54,7 +54,8 @@ inline const uint8_t* glyph(char c)
 struct Canvas {
 	int W, H;
 	std::vector<float> r, g, b; std::vector<uint8_t> a;
-	Canvas(int w, int h) : W(w), H(h), r(size_t(w) * h), g(size_t(w) * h), b(size_t(w) * h), a(size_t(w) * h, 255) {}
+	float S = 1;		// pixels to each unit we draw in: drawing is laid out in units, so a finer canvas only needs a bigger S
+	Canvas(int w, int h, float s = 1) : W(w), H(h), r(size_t(w) * h), g(size_t(w) * h), b(size_t(w) * h), a(size_t(w) * h, 255), S(s) {}
 	void put(int x, int y, float cr, float cg, float cb, float k, uint8_t blink = 255)
 	{
 		if (x < 0 || y < 0 || x >= W || y >= H || k <= 0) return;
@@ -66,6 +67,7 @@ struct Canvas {
 	// A rectangle with round corners, filled, or just its edge `line` wide. Soft edges a pixel wide.
 	void box(float x0, float y0, float x1, float y1, float rad, const float* c, float line = 0, uint8_t blink = 255, float k = 1)
 	{
+		x0 *= S; y0 *= S; x1 *= S; y1 *= S; rad *= S; line *= S;
 		const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
 		for (int y = int(y0) - 1; y <= int(y1) + 1; y++) for (int x = int(x0) - 1; x <= int(x1) + 1; x++) {
 			const float qx = std::fabs(x + 0.5f - cx) - (hx - rad), qy = std::fabs(y + 0.5f - cy) - (hy - rad);
@@ -76,6 +78,7 @@ struct Canvas {
 	}
 	void ring(float cx, float cy, float R, float line, const float* c, float a0 = 0, float a1 = 6.2831853f, float k = 1)
 	{
+		cx *= S; cy *= S; R *= S; line *= S;
 		for (int y = int(cy - R - line); y <= int(cy + R + line); y++) for (int x = int(cx - R - line); x <= int(cx + R + line); x++) {
 			const float dx = x + 0.5f - cx, dy = y + 0.5f - cy, d = std::fabs(std::sqrt(dx * dx + dy * dy) - R);
 			float ang = std::atan2(dy, dx); if (ang < 0) ang += 6.2831853f;
@@ -106,9 +109,10 @@ inline void draw_console(Canvas& C, int ox, int oy, int w, int h, int kind, uint
 	auto R = [&](int k) { return rnd01(seed, k); };
 	uint8_t next_blink = 1;
 	auto blinker = [&]() { next_blink = static_cast<uint8_t>(next_blink % 240 + 1 + (hash(seed, next_blink) % 7)); return next_blink; };
-	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {		// the glass: near black, a faint grid in it
-		const float grid = (x % 32 == 0 || y % 32 == 0) ? 6.0f : 0.0f, v = 1 - 0.3f * y / h;
-		C.put(ox + x, oy + y, (5 + grid * 0.5f) * v, (7 + grid) * v, (13 + grid * 1.6f) * v, 1);
+	const int s = int(C.S);
+	for (int y = 0; y < h * s; y++) for (int x = 0; x < w * s; x++) {		// the glass: near black, a faint grid in it
+		const float grid = ((x / s) % 32 == 0 || (y / s) % 32 == 0) ? 6.0f : 0.0f, v = 1 - 0.3f * y / (h * s);
+		C.put(ox * s + x, oy * s + y, (5 + grid * 0.5f) * v, (7 + grid) * v, (13 + grid * 1.6f) * v, 1);
 	}
 	const float* edge = kind % 2 ? AMBER : CYAN;
 	C.box(ox + 6, oy + 6, ox + w - 6, oy + h - 6, 14, edge, 2.5f);			// the frame round it
@@ -134,10 +138,10 @@ inline void draw_console(Canvas& C, int ox, int oy, int w, int h, int kind, uint
 	const int wx = 14, wy = 150, ww = w / 2 - 20, wh = 60;
 	C.box(ox + wx, oy + wy, ox + wx + ww, oy + wy + wh, 6, DIM, 1.5f);
 	const float f1 = 2 + 3 * R(500), f2 = 7 + 6 * R(501), p = 6.28f * R(502);
-	for (int x = 4; x < ww - 4; x++) {
-		const float t = x / float(ww), yv = 0.5f + 0.32f * std::sin(6.2831853f * f1 * t + p) * (0.6f + 0.4f * std::sin(6.2831853f * f2 * t));
-		const float y = wy + wh * yv;
-		for (int dy = -3; dy <= 3; dy++) C.put(ox + wx + x, oy + int(y) + dy, kind == 2 ? AMBER[0] : CYAN[0], kind == 2 ? AMBER[1] : CYAN[1], kind == 2 ? AMBER[2] : CYAN[2], 1.6f - std::fabs(int(y) + dy + 0.5f - y));
+	for (int xp = 4 * s; xp < (ww - 4) * s; xp++) {		// in pixels
+		const float t = xp / float(ww * s), yv = 0.5f + 0.32f * std::sin(6.2831853f * f1 * t + p) * (0.6f + 0.4f * std::sin(6.2831853f * f2 * t));
+		const float y = (oy + wy + wh * yv) * s;
+		for (int dy = -3 * s; dy <= 3 * s; dy++) C.put((ox + wx) * s + xp, int(y) + dy, kind == 2 ? AMBER[0] : CYAN[0], kind == 2 ? AMBER[1] : CYAN[1], kind == 2 ? AMBER[2] : CYAN[2], 1.6f * s - std::fabs(int(y) + dy + 0.5f - y));
 	}
 	// a dial
 	const float dcx = ox + w * 0.78f, dcy = oy + 180, dR = 34;
@@ -145,7 +149,8 @@ inline void draw_console(Canvas& C, int ox, int oy, int w, int h, int kind, uint
 	C.ring(dcx, dcy, dR - 7, 5, kind % 2 ? CYAN : AMBER, 0.4f, 0.4f + 4.5f * R(600));
 	for (int i = 0; i < 12; i++) {
 		const float a = i * 6.2831853f / 12;
-		for (float s = dR + 3; s < dR + 8; s += 0.5f) C.put(int(dcx + s * std::cos(a)), int(dcy + s * std::sin(a)), PALE[0], PALE[1], PALE[2], 0.8f);
+		for (float u = dR + 3; u < dR + 8; u += 0.5f / s) for (float v = -0.5f; v <= 0.5f; v += 1.0f / s)
+			C.put(int((dcx + u * std::cos(a) - v * std::sin(a)) * s), int((dcy + u * std::sin(a) + v * std::cos(a)) * s), PALE[0], PALE[1], PALE[2], 0.8f);
 	}
 	C.box(dcx - 4, dcy - 4, dcx + 4, dcy + 4, 4, CORAL, 0, blinker());
 	// rows of codes
@@ -164,7 +169,7 @@ inline void draw_console(Canvas& C, int ox, int oy, int w, int h, int kind, uint
 
 inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, const char* small, const float* ink, const float* bar)
 {
-	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) C.put(ox + x, oy + y, 8, 9, 12, 1);
+	for (int y = 0; y < h * int(C.S); y++) for (int x = 0; x < w * int(C.S); x++) C.put(int(ox * C.S) + x, int(oy * C.S) + y, 8, 9, 12, 1);
 	C.box(ox + 6, oy + 8, ox + 30, oy + h - 8, 8, bar);
 	C.box(ox + w - 30, oy + 8, ox + w - 6, oy + h - 8, 8, bar);
 	const float dot = 7;
@@ -178,8 +183,8 @@ template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
 	if (name != "made:console" && name != "made:signs") return false;
-	const int W = 1024, H = 512;
-	Canvas C(W, H);
+	const int S = 2, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at twice that
+	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else {
 		draw_sign(C, 0, 0, 1024, 128, "DECK 07", "SECTION 12  FORWARD", AMBER, CYAN);

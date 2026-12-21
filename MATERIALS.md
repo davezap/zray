@@ -492,3 +492,9 @@ picture and sound, in the order they're stored; it waited whenever 6 pictures we
 sound behind them waited too. Now the sound is decoded as the file is read, and the pictures on a thread of their
 own, from a queue of up to 10 seconds of packets. Test, 15 seconds on the walkway with the sound going to a dummy
 device: the sound ran out 20 times before, none after; 60 pictures a second either way.
+
+**The planet hall is dark glass**, walls, floor and ceiling, the same as the walkway. There's nothing behind them to
+see, so it's a new material, "dark glass" ("backed": 1): only its reflection is traced, and only one, so the hall
+isn't a hall of mirrors of mirrors. The hall 25 to 26 ms (from 16), looking back at the sphere room from it 36 ms.
+**No trim in the sphere room** (`"trim": false` on a room). **The video's sound** now starts, from nothing, as you
+enter the hall from the Cornell box, and grows to 80% ("volume") at the sphere room's west door.

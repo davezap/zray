@@ -399,6 +399,7 @@ struct Material
 	float cast = 0;			// and how brightly it lights the things in front of it (flat surfaces only)
 	float reach = 300;		// how far that light goes
 	bool metal = false;		// a metal: what it reflects takes on its colour (gold, copper), as do its highlights
+	float backed = 0;		// glass with nothing to be seen behind it: 1 = only its reflection is traced
 	float geodesic = 0;		// a ball made of flat panels on struts (see geodesic.h): how wide the struts are, 0 = a smooth ball
 
 	void fromJSON(json::JSON& j)
@@ -417,6 +418,7 @@ struct Material
 		blend = num("blend", 0) != 0;
 		metal = num("metal", 0) != 0;
 		geodesic = num("geodesic", geodesic);
+		backed = num("backed", backed);
 		emit = std::max(num("emit", emit), 0.0f);
 		cast = std::max(num("cast", cast), 0.0f);
 		reach = std::max(num("reach", reach), 1.0f);

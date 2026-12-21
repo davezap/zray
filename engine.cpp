@@ -723,20 +723,20 @@ ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shad
 // degrees above the walkway, `across` degrees wide. Round it, the stars.
 struct DomeVideo {
 	std::string file; float across = 150, up = 20, bright = 1; bool on = false;
-	// Where it's heard: full in `loud` rooms; in the `rising` room, from nothing at `quiet` to full at `full` (two
-	// points on the floor, x and z); paused anywhere else.
-	std::vector<int> loud; int rising = -1; float quiet[2] = { 0,0 }, full[2] = { 0,0 };
+	// Where it's heard: full in `loud` rooms; in the `rising` rooms, from nothing at `quiet` to full at `full` (two
+	// points on the floor, x and z); paused anywhere else. Full is `volume`.
+	std::vector<int> loud, rising; float quiet[2] = { 0,0 }, full[2] = { 0,0 }, volume = 1;
 } g_dome_video;
 
 static float video_volume(const Vec3& eye)
 {
 	const DomeVideo& V = g_dome_video;
-	for (int r : V.loud) if (r == g_eye_room) return 1;
-	if (V.rising < 0 || V.rising != g_eye_room) return -1;
+	for (int r : V.loud) if (r == g_eye_room) return V.volume;
+	if (std::find(V.rising.begin(), V.rising.end(), g_eye_room) == V.rising.end() || g_eye_room < 0) return -1;
 	const float ax = V.full[0] - V.quiet[0], az = V.full[1] - V.quiet[1];
 	const float t = ((eye.x - V.quiet[0]) * ax + (eye.z - V.quiet[1]) * az) / (ax * ax + az * az);
 	const float k = std::min(std::max(t, 0.0f), 1.0f);
-	return k * k;		// it sounds like it grows evenly
+	return k * k * V.volume;		// it sounds like it grows evenly
 }
 const VideoFrame* g_video_now = nullptr;	// this frame's picture
 
@@ -2614,7 +2614,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
 			glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
 		};
-		if (weight * clear >= g_reflect_cutoff) {		// looking through doesn't use up a bounce
+		if (weight * clear >= g_reflect_cutoff && MyFace->material.backed <= 0) {		// looking through doesn't use up a bounce
 			if (is_dynamic_object(MyFace) && g_box_idx != NONE) {		// the spinning cube: solid glass, so the light bends going in and coming out
 				Vec3 dir, p; const float d = glass_cube(r, ii, MyFace, g, p, dir);
 				add(p, dir, depth, clear, MyFace->colour);
@@ -2622,7 +2622,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			}
 			else add(ii + r * 0.05f, r, depth, clear, MyFace->colour);
 		}
-		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r - MyFace->nu * (2 * r.dot(MyFace->nu)), depth - 1, mirror, { 0, 1, 1, 1 });
+		// Glass with nothing behind it, in a hall of it, would show reflections of reflections: one is enough
+		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r - MyFace->nu * (2 * r.dot(MyFace->nu)), MyFace->material.backed > 0 ? 0 : depth - 1, mirror, { 0, 1, 1, 1 });
 		return;
 	}
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
@@ -4667,6 +4668,11 @@ void load_world(void)
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
 			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
 			g_rooms.push_back(R);
+			if (j.hasKey("trim") && !j["trim"].ToBool())		// no glowing strip along this room's walls
+				for (auto& o : g_objects) if (o.trim) {
+					const Vec3 m = o.s + o.dA * 0.5f + o.dB * 0.5f;
+					if (m.x > R.lo.x && m.x < R.hi.x && m.y > R.lo.y && m.y < R.hi.y && m.z > R.lo.z && m.z < R.hi.z) o.trim = false;
+				}
 		}
 		size_t i = 0;
 		for (auto& j : world["rooms"].ArrayRange()) {
@@ -4732,12 +4738,15 @@ void load_world(void)
 			if (v.hasKey("across")) g_dome_video.across = num(v["across"]);
 			if (v.hasKey("up")) g_dome_video.up = num(v["up"]);
 			if (v.hasKey("bright")) g_dome_video.bright = num(v["bright"]);
+			if (v.hasKey("volume")) g_dome_video.volume = num(v["volume"]);
 			auto room_named = [](const std::string& n) { for (size_t i = 0; i < g_rooms.size(); i++) if (g_rooms[i].name == n) return static_cast<int>(i); return -1; };
 			if (v.hasKey("loud")) for (int i = 0; i < static_cast<int>(v["loud"].length()); i++) g_dome_video.loud.push_back(room_named(v["loud"][i].ToString()));
 			else g_dome_video.loud.push_back(g_dome.room);
 			if (v.hasKey("rising")) {
 				json::JSON& q = v["rising"];
-				g_dome_video.rising = room_named(q["room"].ToString());
+				g_dome_video.rising.clear();
+				if (q["room"].JSONType() == json::JSON::Class::Array) for (int i = 0; i < static_cast<int>(q["room"].length()); i++) g_dome_video.rising.push_back(room_named(q["room"][i].ToString()));
+				else g_dome_video.rising.push_back(room_named(q["room"].ToString()));
 				for (int k = 0; k < 2; k++) { g_dome_video.quiet[k] = num(q["from"][k]); g_dome_video.full[k] = num(q["to"][k]); }
 			}
 			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);

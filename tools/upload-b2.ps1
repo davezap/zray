@@ -8,11 +8,14 @@
 # typed here and kept by the b2 tool in your user folder (~/.b2_account_info); this script never sees or stores it.
 param(
     [Parameter(Mandatory = $true)][string]$Bucket,
-    [string]$Zip = (Join-Path $PSScriptRoot "..\..\share\zRay.zip"),
+    [string]$Zip = "",
     [string]$Name = "zRay.zip"
 )
 $ErrorActionPreference = "Stop"
+if (-not $Zip) { $Zip = Join-Path $PSScriptRoot "..\..\share\zRay.zip" }	# (PowerShell 5.1 has no $PSScriptRoot yet in param defaults)
 $Zip = (Resolve-Path $Zip).Path
+Write-Host "Zip: $Zip"
+$ErrorActionPreference = "Continue"		# from here on, b2 and pip report by their exit codes (5.1 would stop at any line they print to stderr)
 
 if (-not (Get-Command b2 -ErrorAction SilentlyContinue)) {
     Write-Host "Installing Backblaze's b2 tool (pip install b2)..."

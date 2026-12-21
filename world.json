@@ -87,6 +87,7 @@
 		"reach": 40.0,
 		"colour": [ 1.0, 1.0, 1.0, 0.0 ]
 	},
+	"swimmers": [ { "parts": [ "whale body", "whale knob", "whale dorsal", "whale flipper", "whale fluke" ], "turn": [ "whale fluke" ], "head": [ -3200, -150, -1910 ], "length": 720, "beat": 7 } ],
 	"physics": { "balls in": [ "spheres" ], "blocks": [ "Cornell tall block", "Cornell short block" ] },
 	"neon": [ { "wall": 4, "at": [ 0.5, 0.4 ], "width": 300, "cast": 0.9, "reach": 450 },
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],

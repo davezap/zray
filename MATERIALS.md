@@ -650,3 +650,11 @@ four to nine seconds between phrases: slow moans that rise and fall, whoops up, 
 groans. Each is a gliding voice with a few harmonics and a slow vibrato, dulled as under water, with two long
 crossed echoes for the steel tank. Heard in the whale bay ("song" in world.json's starship), faintly through the
 open door.
+
+**The whale swims** ("swimmers" in world.json; swim() in engine.cpp, once a frame before it's drawn): a slow wave
+runs down its body every 7 seconds, barely moving the head and swinging the tail most, the flukes tilting with the
+tail's slope; and the whole whale drifts to and fro (45 either way over 41 s), up and down and side to side.
+- With moving shadows (each part traced live, as the balls you push are) the bay doubled, 26 to 70 ms in one view.
+  So the whale casts no shadow (new: "shades" false; it is still lit, and its own round shape shades it). Bay views
+  are 17 and 27 ms, as before it moved.
+- ZRAY_SWIM_T (seconds) sets the moment, for pictures.

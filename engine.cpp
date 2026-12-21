@@ -3854,15 +3854,15 @@ static void render_settings_panel(SDL_Renderer* renderer)
 	const Row rows[] = {
 		{ "", "LIGHTING" },
 		flag("L", "Lighting", g_option_lighting),
-		flag("S", "Shadows", g_option_shadows),
-		num("D", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
+		flag("F6", "Shadows", g_option_shadows),
+		num("F7", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
 		flag("E", "Ambient light (soft, all round)", g_option_ambient),
 		flag("J", "Corner shading (needs ambient)", g_option_ao),
 		flag("F3", "Bounced light (needs ambient)", g_option_bounce && g_bounce > 0),
 		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num("0-9", "Lights", ""),		// drawn below
-		num("Q / W", "Time of day", g_sky_on ? std::format("{:02}:{:02}", static_cast<int>(g_sky_time), static_cast<int>(g_sky_time * 60) % 60) : "no sky", g_sky_on),
+		num(", / .", "Time of day", g_sky_on ? std::format("{:02}:{:02}", static_cast<int>(g_sky_time), static_cast<int>(g_sky_time * 60) % 60) : "no sky", g_sky_on),
 		{ "", "MATERIALS" },
 		flag("T", "Textures", g_option_textures),
 		flag("G", "Shiny highlights", g_option_specular),
@@ -3875,12 +3875,12 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
-		flag("A", "Anti-aliasing (slow)", g_option_antialias),
+		flag("F5", "Anti-aliasing (slow)", g_option_antialias),
 		flag("C", "Shadow cache", g_option_shadow_cache),
 		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
 		{ "", "CAMERA" },
 		num("F1", "Jump outside / to the room", g_ground.on ? (g_ground.inside(g_camera_position) ? "inside" : "outside") : "no hill", g_ground.on),
-		num("Arrows", "Move", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
+		num("WASD", "Move (or arrows)", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
 		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
 		num("[ / ]", "Mouse speed", std::format("{:.2f}", g_mouse_sensitivity)),
@@ -4416,10 +4416,10 @@ void process_inputs(void)
 
 	// Move: forward/back and strafe, always level with the floor.
 	float fwd = 0, side = 0;
-	if (key_get(SDL_SCANCODE_UP)) fwd += 1;
-	if (key_get(SDL_SCANCODE_DOWN)) fwd -= 1;
-	if (key_get(SDL_SCANCODE_RIGHT)) side += 1;
-	if (key_get(SDL_SCANCODE_LEFT)) side -= 1;
+	if (key_get(SDL_SCANCODE_UP) || key_get(SDL_SCANCODE_W)) fwd += 1;
+	if (key_get(SDL_SCANCODE_DOWN) || key_get(SDL_SCANCODE_S)) fwd -= 1;
+	if (key_get(SDL_SCANCODE_RIGHT) || key_get(SDL_SCANCODE_D)) side += 1;
+	if (key_get(SDL_SCANCODE_LEFT) || key_get(SDL_SCANCODE_A)) side -= 1;
 	if (fwd != 0 || side != 0)
 	{
 		float step = 200.0f * g_movement_multiplier * dt;	// world units
@@ -4448,12 +4448,12 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_I)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
 	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
-	if (key_get_clear(SDL_SCANCODE_A)) g_option_antialias = !g_option_antialias;
-	if (key_get_clear(SDL_SCANCODE_S)) g_option_shadows = !g_option_shadows;
+	if (key_get_clear(SDL_SCANCODE_F5)) g_option_antialias = !g_option_antialias;
+	if (key_get_clear(SDL_SCANCODE_F6)) g_option_shadows = !g_option_shadows;
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
-	if (key_get_clear(SDL_SCANCODE_D)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
+	if (key_get_clear(SDL_SCANCODE_F7)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
 	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
@@ -4470,7 +4470,7 @@ void process_inputs(void)
 	for (size_t k = 0; k < 10; k++) if (key_get_clear(number[k]) && k < g_lights.size()) g_lights[k].Enabled = !g_lights[k].Enabled;
 
 	// Time of day: hold to move the sun.
-	const float hours = (key_get(SDL_SCANCODE_W) ? dt : 0) - (key_get(SDL_SCANCODE_Q) ? dt : 0);
+	const float hours = (key_get(SDL_SCANCODE_PERIOD) ? dt : 0) - (key_get(SDL_SCANCODE_COMMA) ? dt : 0);
 	if (g_sky_on && hours != 0) { g_sky_time = std::min(std::max(g_sky_time + hours, 5.0f), 19.0f); set_sun(); }
 
 	// A short cut: between the room and the world outside.

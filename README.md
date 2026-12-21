@@ -44,14 +44,16 @@ example, neither of which I have really looked at much.
 | Click in the window | Capture the mouse and look around with it |
 | Esc | Release the mouse (so does switching to another window) |
 | Hold the left button | With the mouse captured: take hold of the ball or block in the middle of the view, if it's near, and pull it about. Let go and it stays (a ball rolls on) |
-| Arrow keys | Forward, back, strafe left, strafe right |
+| W A S D (or arrow keys) | Forward, strafe left, back, strafe right |
 | Shift / Ctrl | Move faster / slower |
 | Y / H | Look down / up |
 | [ / ] | Mouse sensitivity |
 | N / M | Fewer / more threads (starts with all the processor can run) |
 | Z / X | Finer / coarser pixel step |
 | 0-9 | Lights on and off |
-| A, T, S, C, L | Anti-aliasing, textures, shadows, shadow cache, lighting |
+| T, C, L | Textures, shadow cache, lighting |
+| F5 | Anti-aliasing (slow) |
+| F6 | Shadows |
 | G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
 | V | Reflection bounces, 0 to 8 |
 | F | Full-detail reflections (slower) |
@@ -65,8 +67,8 @@ example, neither of which I have really looked at much.
 | I | Fog: x1, x2, x4, off |
 | F1 | Jump outside, or back to the room (or walk: down the long corridor and through the tunnel) |
 | Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
-| Q / W | Hold to move the time of day back / on (needs a sky) |
-| D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
+| , / . | Hold to move the time of day back / on (needs a sky) |
+| F7 | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |
 | R | Reset the best render time |
 
@@ -128,7 +130,7 @@ This project requires the Microsoft Visual C++ Redistributable [downloaded here]
 keyboard controls and current settings are listed in a panel (Tab shows or hides it).
 
 
-- Use arrow keys to move around.
+- Use W A S D (or the arrow keys) to move around, and click to look with the mouse.
 - hold left shift (fast) or crtl (slow) movement.
 - Y, H : To look up and down.
 - O, P : change field of view.

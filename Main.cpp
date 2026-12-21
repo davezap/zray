@@ -59,6 +59,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 	renderer = SDL_CreateRenderer(window, NULL);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 	g_pixels = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_BGRX32, SDL_TEXTUREACCESS_STREAMING, SCREEN_WIDTH, SCREEN_HEIGHT);
+	// Full screen (Alt+Enter) only stretches the picture: zray still draws SCREEN_WIDTH x SCREEN_HEIGHT, and the graphics
+	// card scales it up, smoothly, keeping its shape (black bars if the screen's is different).
+	SDL_SetTextureScaleMode(g_pixels, SDL_SCALEMODE_LINEAR);
+	SDL_SetRenderLogicalPresentation(renderer, SCREEN_WIDTH, SCREEN_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
     t1 = SDL_GetTicks();
 
@@ -97,6 +101,10 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             break;
         case SDL_EVENT_KEY_DOWN:
             if (event->key.scancode == SDL_SCANCODE_ESCAPE) capture_mouse(false);
+            if ((event->key.scancode == SDL_SCANCODE_RETURN || event->key.scancode == SDL_SCANCODE_KP_ENTER) && (event->key.mod & SDL_KMOD_ALT) && !event->key.repeat) {
+                SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));	// the desktop's own size, not a change of mode
+                break;
+            }
             handle_key_event_down(event->key.scancode);
             break;
         case SDL_EVENT_KEY_UP:

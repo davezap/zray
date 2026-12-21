@@ -59,6 +59,7 @@ example, neither of which I have really looked at much.
 | U | Glass ball |
 | I | Fog: x1, x2, x4, off |
 | F1 | Jump outside, or back to the room (or walk: down the long corridor and through the tunnel) |
+| Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
 | Q / W | Hold to move the time of day back / on (needs a sky) |
 | D | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
 | O / P | Focal distance |

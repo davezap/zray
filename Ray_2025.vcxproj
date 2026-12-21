@@ -174,10 +174,13 @@
     <ClInclude Include="engine.h" />
     <ClInclude Include="terrain.h" />
     <ClInclude Include="neon.h" />
+    <ClInclude Include="sound.h" />
+    <ClInclude Include="starship.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="video.cpp" />
+    <ClCompile Include="sound.cpp" />
     <ClCompile Include="engine.cpp" />
   </ItemGroup>
   <ItemGroup>

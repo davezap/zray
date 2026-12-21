@@ -31,6 +31,7 @@
 #include "geodesic.h"
 #include "physics.h"
 #include "video.h"
+#include "sound.h"
 #include "config.h"
 #include "engine.h"
 #include "neon.h"
@@ -196,7 +197,7 @@ z_size_t g_lights_cnt;				// Number of lights
 z_size_t g_lights_active_cnt;
 
 z_size_t g_textures_cnt = 0;
-std::shared_ptr<Texture> g_textures[10];		// shared with g_texture_cache, so a picture is in memory once
+std::shared_ptr<Texture> g_textures[32];		// shared with g_texture_cache, so a picture is in memory once
 
 Vec3 g_camera_angle = { 0, 0, 0 };				// View Point Angle
 Vec3 g_camera_position;				// View Point Pos
@@ -233,6 +234,14 @@ extern bool g_use_simd;
 Vec3 box_angle = { 0,0,0 };
 const z_size_t NONE = static_cast<z_size_t>(-1);
 z_size_t g_box_idx = NONE;		// spinning cube!! 
+float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screens, the view at warp); set between frames
+// The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
+struct Starship { std::string room_name; int room = -1; float hum = 0.5f; Vec3 ahead = { 0, 0, -1 }; } g_ship;
+// Sliding doors: leaves that slide aside as you come near, and back when you go. Each leaf is a block (see physics.h)
+// that only this moves. While a door is shut, the rooms either side of it can't see each other.
+struct Door { std::vector<int> leaves; std::vector<physics::V2> slide; physics::V2 at; float near_ = 220, open = 0; int rooms[2] = { -1, -1 }; std::string between[2]; bool opening = false; };
+std::vector<Door> g_doors;
+extern physics::World g_phys;
 z_size_t g_box_texture = -1;
 z_size_t g_panda_ball_idx = -1;
 
@@ -378,6 +387,11 @@ void main_loop(ScreenPixel* src_pixels)
 	gro_eye = g_eye;
 
 	update_exposure();
+	g_anim_t = static_cast<float>(SDL_GetTicks() % 3600000) * 0.001f;
+	for (size_t l = 0, w = 0; l < g_lights.size(); l++) if (g_lights[l].warp) {		// the light from space flickers
+		const float k = ship::warp_light(g_anim_t, static_cast<int>(w++));
+		g_lights[l].colour = { 0, g_lights[l].base.b * k, g_lights[l].base.g * k, g_lights[l].base.r * k };
+	}
 
 
 	// Render the next frame into the other buffer.
@@ -2662,6 +2676,12 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 {
 	bool strut = false;		// on a geodesic dome's frame
 	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
+	if (MyFace->material.screen == 2) {		// a window onto space at warp: what's seen depends only on which way you look
+		float R, G, B; const Vec3 d = r.unitary();
+		ship::warp_colour(d.x, d.y, d.z, g_ship.ahead.x, g_ship.ahead.y, g_ship.ahead.z, g_anim_t, R, G, B);
+		glow.r += R; glow.g += G; glow.b += B; pixel.a = 1;
+		return;
+	}
 	if (MyFace->material.glass > 0 && MyFace->pType == 1) {		// a thin pane of glass: see straight through it, darkened by its colour, plus a reflection that's faint face on and strong at a glance (Schlick)
 		const float g = MyFace->material.glass, f0 = (g - 1) / (g + 1), e = 1 - std::min(std::max(r.dot(MyFace->nu), 0.0f), 1.0f);
 		const float mirror = f0 * f0 + (1 - f0 * f0) * e * e * e * e * e, clear = 1 - mirror;
@@ -2861,6 +2881,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	}
 
 	Colour<float> own = MyFace->colour;		// the surface's own colour here
+	BYTE texel_a = 255;						// and the texture's alpha there (a starship screen's blinkers)
 	if (MyFace->SurfaceTexture != -1 && g_option_textures)
 	{
 		Texture& T = *g_textures[MyFace->SurfaceTexture];
@@ -2876,6 +2897,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			const Colour<BYTE> c = lit && lit->texel ? *lit->texel : sized ? T.get_sized(U, V, dist / std::fabs(static_cast<float>(gro_eye)) * std::min(T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len, T.bmHeight * std::fabs(MyFace->SurfaceMultH) / MyFace->dB_len))
 				: T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
+			texel_a = c.a;
 		}
 		const float k = 1.0f / 255;
 		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
@@ -2900,7 +2922,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	}
 	// Light of its own goes in with the shine, so it never shows pink.
 	const bool shining = g_option_glow && g_option_lighting;
-	if (shining && mat.emit > 0) { glow.r += own.r * mat.emit; glow.g += own.g * mat.emit; glow.b += own.b * mat.emit; }
+	if (shining && mat.emit > 0) {
+		const float e = mat.screen == 1 ? mat.emit * ship::blink(texel_a, g_anim_t) : mat.emit;
+		glow.r += own.r * e; glow.g += own.g * e; glow.b += own.b * e;
+	}
 	if (MyFace->trim && g_trim.on && MyFace->indoors && ii.y > g_trim.floor - g_trim.high - 0.5f) {		// the glowing strip at the foot of the wall, its top edge soft
 		const float k = std::min((ii.y - (g_trim.floor - g_trim.high - 0.5f)) * 2, 1.0f);
 		pixel.r *= 1 - k; pixel.g *= 1 - k; pixel.b *= 1 - k;
@@ -3958,12 +3983,26 @@ inline void transform_camera()
 		g_rooms_seen = at < 0 ? ROOM_ELSEWHERE : (1u << at);
 		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? ((g_rooms[i].sees & ROOM_ELSEWHERE) || g_rooms[i].from_elsewhere) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
 		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
+		for (const Door& D : g_doors) {		// a shut door: nothing through it. Its leaves belong to whichever side you're on
+			if (D.rooms[0] < 0 || D.rooms[1] < 0) continue;
+			const int mine = at == D.rooms[1] ? D.rooms[1] : D.rooms[0];
+			for (int b : D.leaves) for (int i : g_phys.bodies[b].parts) g_objects[i].room = static_cast<int8_t>(mine);
+			if (D.open <= 0 && (at == D.rooms[0] || at == D.rooms[1])) g_rooms_seen &= ~(1u << (at == D.rooms[0] ? D.rooms[1] : D.rooms[0]));
+		}
 	}
 
 	g_dome_seen = g_dome.on && (g_dome.room < 0 || room_seen(g_dome.room));
 	if (g_dome_video.on) {		// heard in the planetarium, faintly from the next room, paused further off
 		video_set_volume(video_volume(g_camera_position));
 		g_video_now = video_frame();
+	}
+	if (g_ship.room >= 0 && g_video_sound) {		// the starship's hum: in it, and faintly through an open door
+		float hum = g_eye_room == g_ship.room ? 1.0f : 0.0f;
+		for (const Door& D : g_doors) if ((D.rooms[0] == g_ship.room && D.rooms[1] == g_eye_room) || (D.rooms[1] == g_ship.room && D.rooms[0] == g_eye_room)) {
+			const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
+			hum = std::max(hum, 0.3f * D.open * std::max(0.0f, 1 - d / 900));
+		}
+		sound_hum(hum * g_ship.hum);
 	}
 
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
@@ -4035,8 +4074,8 @@ static void load_physics(json::JSON& world)
 		B.c = { o.s.x, o.s.z }; B.top = o.s.y - B.r; B.bottom = o.s.y + B.r; B.mass = B.r * B.r * B.r;
 		g_phys.bodies.push_back(B); o.movable = true;
 	}
-	if (P.hasKey("blocks")) for (auto& n : P["blocks"].ArrayRange()) {
-		const std::string start = n.ToString();
+	// A block: the flat objects whose names start with `start`, one of them its top. -1 if there isn't one.
+	auto add_block = [&](const std::string& start, bool fixed) -> int {
 		physics::Body B; B.ball = false; B.top = 1e9f; B.bottom = -1e9f; B.mass = 1e5f;
 		int blocks = 0; for (auto& b : g_phys.bodies) blocks += !b.ball;
 		const ZRay_Object* lid = nullptr;
@@ -4048,12 +4087,35 @@ static void load_physics(json::JSON& world)
 			for (const Vec3& c : { o.s, o.s + o.dA, o.s + o.dB, o.s + o.dA + o.dB }) { B.top = std::min(B.top, c.y); B.bottom = std::max(B.bottom, c.y); }
 			if (std::fabs(o.nu.y) > 0.9f) lid = &o;
 		}
-		if (!lid) { for (int i : B.parts) { g_objects[i].movable = false; g_objects[i].block = -1; } printf("physics: %s has no top\n", start.c_str()); continue; }
+		if (!lid) { for (int i : B.parts) { g_objects[i].movable = false; g_objects[i].block = -1; } printf("physics: %s has no top\n", start.c_str()); return -1; }
 		const Vec3 m = lid->s + lid->dA * 0.5f + lid->dB * 0.5f;
 		B.c = { m.x, m.z };
 		B.u = { lid->dAu.x, lid->dAu.z }; B.v = { lid->dBu.x, lid->dBu.z };
 		B.half = { lid->dA_len / 2, lid->dB_len / 2 };
+		B.fixed = fixed;
 		g_phys.bodies.push_back(B);
+		return static_cast<int>(g_phys.bodies.size()) - 1;
+	};
+	if (P.hasKey("blocks")) for (auto& n : P["blocks"].ArrayRange()) add_block(n.ToString(), false);
+	g_doors.clear();
+	if (world.hasKey("doors")) for (auto& j : world["doors"].ArrayRange()) {
+		Door D;
+		for (int k = 0; k < static_cast<int>(j["leaves"].length()); k++) {
+			const int b = add_block(j["leaves"][k].ToString(), true);
+			if (b < 0) continue;
+			D.leaves.push_back(b); D.slide.push_back({ num(j["slide"][k][0]), num(j["slide"][k][1]) });
+		}
+		D.at = { num(j["at"][0]), num(j["at"][1]) };
+		if (j.hasKey("near")) D.near_ = num(j["near"]);
+		if (j.hasKey("between")) for (int k = 0; k < 2; k++) D.between[k] = j["between"][k].ToString();		// rooms: found once they're loaded
+		if (!D.leaves.empty()) g_doors.push_back(D);
+	}
+	g_ship = Starship();
+	if (world.hasKey("starship")) {
+		json::JSON& S = world["starship"];
+		if (S.hasKey("room")) g_ship.room_name = S["room"].ToString();
+		if (S.hasKey("hum")) g_ship.hum = num(S["hum"]);
+		if (S.hasKey("ahead")) g_ship.ahead = Vec3{ num(S["ahead"][0]), num(S["ahead"][1]), num(S["ahead"][2]) }.unitary();
 	}
 	for (const ZRay_Object& q : g_objects) {		// the walls, as keep_out_of_walls() sees them
 		if (q.pType != 1 || q.movable || is_dynamic_object(&q) || std::fabs(q.nu.y) > 0.5f || (!q.casts_shadows && q.material.glass <= 0)) continue;
@@ -4094,6 +4156,7 @@ static void place_bodies()
 		if (B.moved.x == 0 && B.moved.z == 0) continue;
 		for (int i : B.parts) { g_objects[i].s.x += B.moved.x; g_objects[i].s.z += B.moved.z; }
 		B.moved = { 0, 0 };
+		if (B.fixed) continue;		// a door's leaves: see the rooms
 		const int room = g_rooms.empty() ? -1 : room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// it may have been pushed into another room
 		for (int i : B.parts) g_objects[i].room = static_cast<int8_t>(room);
 	}
@@ -4171,7 +4234,7 @@ static int body_of(const ZRay_Object* o)
 {
 	if (!o || !o->movable) return -1;
 	const int id = obj_id(o);
-	for (size_t b = 0; b < g_phys.bodies.size(); b++) for (int i : g_phys.bodies[b].parts) if (i == id) return static_cast<int>(b);
+	for (size_t b = 0; b < g_phys.bodies.size(); b++) for (int i : g_phys.bodies[b].parts) if (i == id) return g_phys.bodies[b].fixed ? -1 : static_cast<int>(b);
 	return -1;
 }
 
@@ -4250,6 +4313,52 @@ Vec3 bench_walk(Vec3 from, const Vec3& to)
 	return p;
 }
 
+// Each door opens as you come within its reach, and shuts once you're out of it, with a whoosh either way. The
+// leaves start and stop gently.
+static void doors_move(float dt)
+{
+	for (Door& D : g_doors) {
+		const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
+		const bool want = d < D.near_;
+		if (want != D.opening) { D.opening = want; if (g_video_sound) sound_whoosh(want, std::max(0.0f, 1 - d / 900)); }
+		const float was = D.open;
+		D.open = want ? std::min(D.open + dt / 0.4f, 1.0f) : std::max(D.open - dt / 0.5f, 0.0f);
+		if (D.open == was) continue;
+		auto ease = [](float x) { return x * x * (3 - 2 * x); };
+		const float k = ease(D.open) - ease(was);
+		for (size_t i = 0; i < D.leaves.size(); i++) g_phys.bodies[D.leaves[i]].nudge(D.slide[i] * k);
+		place_bodies();
+	}
+}
+
+// For tests: walk from `from` to `to` at walking speed (400 a second), a 60th of a second at a time, with the doors
+// working, then stand `after` seconds. Prints where you are, how open each door is and what you'd hear, when any changes.
+Vec3 bench_walk_doors(Vec3 from, const Vec3& to, float after)
+{
+	g_camera_position = from;
+	const float dx = to.x - from.x, dz = to.z - from.z, len = std::sqrt(dx * dx + dz * dz), dt = 1.0f / 60;
+	int was_room = -2; bool was_open = false, was_shut = false;
+	for (float t = 0, walked = 0; walked < len || t < after; ) {
+		if (walked < len) {
+			const float step = std::min(400 * dt, len - walked); walked += step;
+			for (int k = 0; k < 2; k++) {
+				g_camera_position.x += step / 2 * dx / len; g_camera_position.z += step / 2 * dz / len;
+				keep_out_of_walls(g_camera_position);
+			}
+		}
+		else t += dt;
+		doors_move(dt);
+		g_phys.step(dt); place_bodies();
+		g_eye_room = room_at(g_camera_position);
+		const bool open = !g_doors.empty() && g_doors[0].open >= 1, shut = !g_doors.empty() && g_doors[0].open <= 0;
+		if (g_eye_room != was_room || open != was_open || shut != was_shut)
+			printf("  at %.0f %.0f: room %s, door %.2f, music %.2f\n", g_camera_position.x, g_camera_position.z, g_eye_room >= 0 ? g_rooms[g_eye_room].name.c_str() : "none",
+				g_doors.empty() ? -1.0f : g_doors[0].open, video_volume(g_camera_position));
+		was_room = g_eye_room; was_open = open; was_shut = shut;
+	}
+	return g_camera_position;
+}
+
 // For the benchmark: walk about at random inside. Nobody should get out except through the tunnel mouth.
 void bench_hits(int walks)
 {
@@ -4326,6 +4435,7 @@ void process_inputs(void)
 	}
 
 	if (!g_phys.bodies.empty()) grab(dt);
+	doors_move(dt);
 	if (!g_phys.bodies.empty() && dt > 0) { g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
@@ -4572,6 +4682,22 @@ static void load_glow(json::JSON& world)
 		add_panel_light(o, 0.5f, 0.5f, 10, std::min(o.dA_len, o.dB_len) * 0.25f, { 0, c[2] * k, c[1] * k, c[0] * k }, o.material.reach);
 	}
 
+	// A starship's windows: the light of space at warp comes in through each (see starship.h), from just inside it.
+	if (world.hasKey("starship") && world["starship"].hasKey("windows")) {
+		json::JSON& W = world["starship"]["windows"];
+		auto num = [](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+		Colour<float> c; c.fromJSON(W["colour"]);
+		const Vec3 faces = Vec3{ num(W["faces"][0]), num(W["faces"][1]), num(W["faces"][2]) }.unitary();
+		for (auto& at : W["at"].ArrayRange()) {
+			Light L;
+			L.Type = 1; L.Enabled = true; L.panel = true; L.warp = true;
+			L.s = { num(at[0]), num(at[1]), num(at[2]) }; L.faces = faces;
+			L.direction = L.s; L.Cone = L.FuzFactor = 0;
+			L.colour = L.base = c; L.size = num(W["size"]); L.reach = num(W["reach"]);
+			g_lights.push_back(L); g_lights_cnt++;
+		}
+	}
+
 	g_signs.clear();
 	if (!world.hasKey("neon")) return;
 	// One sign, or a list of them, each on a wall of its own.
@@ -4798,6 +4924,7 @@ void load_world(void)
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_object_desc[k] = j.hasKey("desc") ? j["desc"].ToString() : std::string();
 		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }
 		if (t == 3) for (z_size_t k = first; k < g_objects_cnt; k++) if (g_objects[k].material.glass > 0) g_objects[k].casts_shadows = false;	// clear glass: the light goes through
+		for (z_size_t k = first; k < g_objects_cnt; k++) if (g_objects[k].material.screen == 2) { g_objects[k].casts_shadows = false; g_objects[k].trim = false; }	// space: nothing to light, nothing it shades
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
 	}
 	// A tank sunk into flat ground: cut a hole in the ground for it, and line the pit with the ground's own picture.
@@ -4860,6 +4987,7 @@ void load_world(void)
 	for (auto& s : g_textures) if (!s) s = std::make_shared<Texture>();		// a slot no world fills is an empty texture, as before
 	for (auto& j : world.at("textures").ArrayRange())
 	{
+		if (g_textures_cnt >= std::size(g_textures)) { SDL_Log("world.json: more than %zu textures", std::size(g_textures)); break; }
 		const auto known = g_texture_cache.find(j.ToString());
 		std::shared_ptr<Texture>& slot = g_textures[g_textures_cnt++];		// every name gets a slot, as objects refer to them by number
 		if (known != g_texture_cache.end()) { slot = known->second; continue; }
@@ -4944,6 +5072,10 @@ void load_world(void)
 			}
 			const int a = room_at(lo), b = room_at(hi);
 			if (a >= 0 && a == b) o.room = static_cast<int8_t>(a);
+		}
+		for (size_t r = 0; r < g_rooms.size(); r++) {
+			for (Door& D : g_doors) for (int k = 0; k < 2; k++) if (D.between[k] == g_rooms[r].name) D.rooms[k] = static_cast<int>(r);
+			if (g_ship.room_name == g_rooms[r].name) g_ship.room = static_cast<int>(r);
 		}
 		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera
 		int n = 0;

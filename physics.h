@@ -90,6 +90,7 @@ struct Body {
 	// traced each frame), until something moves it again.
 	bool asleep = true; float still = 0;
 	bool held = false;			// you're holding it: it goes where it's pulled, and only there
+	bool fixed = false;			// a sliding door: only the program moves it; nothing pushes it, and it slides into walls
 	void nudge(V2 m) { c = c + m; moved = moved + m; asleep = false; still = 0; }
 	Shape shape() const
 	{
@@ -117,6 +118,7 @@ struct World {
 	{
 		for (int pass = 0; pass < 3; pass++) {
 			bool any = false;
+			if (B.fixed) return;
 			for (const Wall& w : walls) {
 				if (!level(B, w.top, w.bottom)) continue;
 				Shape line; line.corners = { w.a, w.b }; line.c = (w.a + w.b) * 0.5f;
@@ -133,7 +135,7 @@ struct World {
 	{
 		for (size_t i = 0; i < bodies.size(); i++) for (size_t j = i + 1; j < bodies.size(); j++) {
 			Body& A = bodies[i]; Body& B = bodies[j];
-			if (!level(A, B.top, B.bottom)) continue;
+			if (A.fixed || B.fixed || !level(A, B.top, B.bottom)) continue;
 			if (std::fabs(A.c.x - B.c.x) > 300 || std::fabs(A.c.z - B.c.z) > 300) continue;
 			V2 m; if (!separate(A.shape(), B.shape(), m)) continue;
 			const float ka = B.mass / (A.mass + B.mass), kb = 1 - ka;
@@ -154,7 +156,7 @@ struct World {
 		bool any = false;
 		Shape me; me.c = p; me.r = you;
 		for (Body& B : bodies) {
-			if (!level(B, head, knees)) continue;
+			if (B.fixed || !level(B, head, knees)) continue;
 			V2 m; if (!separate(B.shape(), me, m)) continue;
 			B.nudge(m); any = true;
 			const V2 n = m * (1 / std::max(m.len(), 1e-6f));

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <SDL3/SDL.h>
 #include "z_types.h"
+#include "starship.h"
 #include "config.h"
 #include "z_helpers.h"
 #include <cstring>
@@ -176,7 +177,7 @@ inline void build_colour_mips(Texture& T)
 		for (int y = 0; y < N.H; y++) for (int x = 0; x < N.W; x++) {
 			const Colour<BYTE>* p = &P.c[static_cast<size_t>(2 * y) * P.W + 2 * x], * q = p + P.W;
 			auto avg = [](int a, int b, int c, int d) { return static_cast<BYTE>((a + b + c + d + 2) / 4); };
-			N.c[static_cast<size_t>(y) * N.W + x] = { 255, avg(p[0].b, p[1].b, q[0].b, q[1].b), avg(p[0].g, p[1].g, q[0].g, q[1].g), avg(p[0].r, p[1].r, q[0].r, q[1].r) };
+			N.c[static_cast<size_t>(y) * N.W + x] = { T.blinks ? p[0].a : BYTE(255), avg(p[0].b, p[1].b, q[0].b, q[1].b), avg(p[0].g, p[1].g, q[0].g, q[1].g), avg(p[0].r, p[1].r, q[0].r, q[1].r) };
 		}
 		W = N.W; H = N.H;
 		T.colour_mips.push_back(std::move(N));
@@ -248,6 +249,7 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 // grainy with flakes, and scattered with small shallow pits with a pale rim; it tiles, and its relief is worked out from it like any other.
 inline bool made_texture(Texture& T, const std::string& name)
 {
+	if (ship::make_texture(T, name, Colour<BYTE>())) { T.bmType = SDL_PIXELFORMAT_ABGR32; T.mat_diffuse = { 100,0,0 }; T.blinks = true; return true; }
 	if (name == "made:pitted") {
 		const int N = 1024;
 		T = Texture();

@@ -6,7 +6,7 @@
 //
 // The dome isn't one of the world's objects: it's only ever seen from inside (from outside, the far side shows, as
 // the back of a one-sided wall would), it casts no shadows and takes no light. A doorway is a hole in it: a ray that
-// hits the dome inside the hole goes on to whatever is beyond.
+// hits the dome inside the hole goes on to whatever is beyond. There's one each side, the way through.
 #include <vector>
 #include <cmath>
 #include <cstdint>
@@ -18,7 +18,7 @@ struct Dome {
 	bool on = false;			// there is one in this world
 	Vec3 c = { 0,0,0 }; float R = 0;
 	int room = -1;				// the room it's in: it's only tested while that room can be seen
-	float hole[4] = { 0,0,0,0 };	// the doorway: z0, z1, y0, y1, on the side of the dome facing +x
+	float hole[4] = { 0,0,0,0 };	// the doorways: z0, z1, y0, y1, on the sides of the dome facing +x and -x (a way straight through)
 	float bright = 1;
 	static constexpr int N = 1024;	// each face of the cube
 	std::vector<uint16_t> sky;		// 6 faces, N x N, r g b, in 1/4096ths
@@ -32,7 +32,7 @@ struct Dome {
 		const float t = b + std::sqrt(disc);		// the far side: from inside, the only side
 		if (t <= 0.01f || t >= Rmax) return false;
 		const Vec3 p = o + r * t;
-		if (p.x > c.x && p.z > hole[0] && p.z < hole[1] && p.y > hole[2] && p.y < hole[3]) return false;	// the doorway
+		if (p.z > hole[0] && p.z < hole[1] && p.y > hole[2] && p.y < hole[3]) return false;	// a doorway
 		Rmax = t;
 		return true;
 	}

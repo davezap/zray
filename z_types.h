@@ -392,6 +392,7 @@ struct Material
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
+	int screen = 0;			// 1 = a starship's screen: what's lit on it blinks (see starship.h); 2 = a window onto space at warp
 	float upright = 0;		// 0 = a flat sheet, 1 = covered in upright blades, like grass: they catch a low sun that skims a flat sheet
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
@@ -423,6 +424,7 @@ struct Material
 		cast = std::max(num("cast", cast), 0.0f);
 		reach = std::max(num("reach", reach), 1.0f);
 		upright = num("upright", upright);
+		screen = static_cast<int>(num("screen", static_cast<float>(screen)));
 		if (glass != 0) glass = std::max(glass, 1.01f);
 	}
 };
@@ -617,6 +619,8 @@ struct Light
 	float reach = 0;
 	Vec3 faces = { 0, 0, 0 };	// the way a panel's light goes; 0 = all round (a lamp with a reach)
 	bool panel = false;		// it's a glowing panel's or sign's light, so F2 switches it
+	bool warp = false;		// light from space at warp, through a starship's window: it flickers with the view (see starship.h)
+	Colour<float> base = { 0,0,0,0 };	// and its colour when steady
 
 	long LastPolyHit;	// This is for an optimization that was not used, it is being recorded.
 
@@ -701,6 +705,7 @@ struct Texture
 	uint16_t bmWidthBytes = 0;
 	Colour<BYTE> mat_diffuse = { 0,0,0 };
 	bool hasAlpha = 0;
+	bool blinks = false;		// a starship screen: its alpha says which parts blink (see starship.h), so the small copies keep it
 
 	inline Colour<BYTE> get_pixel(z_screen_t x, z_screen_t y)
 	{

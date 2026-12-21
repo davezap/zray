@@ -379,3 +379,23 @@ other balls' patterns turn with the camera, as they always have. Cost: none meas
 
 Then matched to a photo of two cast aluminium pucks: fewer and shallower pits, a fine grain of flakes, a slightly
 warmer grey and a broader, brighter sheen (specular 0.8, shininess 9, relief 1.0). Same speed.
+
+### 14. A planetarium (21 Dec 2026)
+
+Through a doorway in the sphere room's far west corner, a short stone hall leads into a sphere 1500 across, seen
+from inside, showing the night sky: the Milky Way with dark dust lanes and a warm glowing core, pink and teal
+nebulae, stars of many colours and brightnesses (thicker along the Milky Way), and spiral galaxies, one of them big.
+A straight white walkway, as wide as the doorway, runs through the middle of it with a railing on each side, and the
+sky goes on below it as well as above. At the far end is a door that goes nowhere yet. The walkway glows a little by
+itself ("emit"), as there are no lamps; the railings show against the sky.
+
+**How it's done (dome.h).** The dome isn't one of the world's objects. A ray that reaches it hits the inside of a
+sphere (the far side, so from outside it's like the back of a one-sided wall), except where the doorway is. The sky
+never changes, so it's worked out once at start-up (about 0.5 s, on all threads) into a cube of six 1024 x 1024
+pictures, and a ray that hits the dome looks its direction up in that, blended between texels. Stars are drawn about a
+texel wide so they stay round. It's only tested while its room can be seen (see rooms), takes no light, casts no
+shadows, and the planetarium and its hall have clear air.
+
+**Cost:** 6 to 8 ms on the walkway (mostly sky, which is just a look-up), 13 to 15 ms looking in from the sphere room.
+The rest of the world is unchanged (first room 23 to 24 ms). The hill now reaches further west to cover it, which
+makes start-up a little longer.

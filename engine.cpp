@@ -27,6 +27,7 @@
 
 #include "z_types.h"
 #include "z_helpers.h"
+#include "dome.h"
 #include "config.h"
 #include "engine.h"
 #include "neon.h"
@@ -711,6 +712,9 @@ static int room_at(const Vec3& p)
 	return -1;
 }
 static inline bool room_seen(int room) { return (g_rooms_seen & (room < 0 ? ROOM_ELSEWHERE : 1u << room)) != 0; }
+Dome g_dome;					// the planetarium's (see dome.h)
+bool g_dome_seen = false;		// this frame: its room can be seen
+ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shaded like an object
 constexpr int ROOM_LAMP_ELSEWHERE = -2;		// a lamp outside every room (-1 = it goes everywhere: the sun, the camera's)
 // OPT 8: everything about a plane that depends only on the plane and the ray ORIGIN is fixed for a whole
 // frame (all camera rays start at fp, all shadow rays at the light). Precompute it, so the per-ray test is
@@ -3263,10 +3267,12 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		float t0 = b - std::sqrt(disc);
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
+	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool in = g_ground.inside(o);
 	const bool crack = meet_ground(o, r, in, R, MyFace);
 	struct Report { float& to; const float& R; ~Report() { to = R; } } report{ tl_hit, R };	// on the way out, after any rays it led to
+	if (MyFace == &g_dome_face) { const Colour<float> c = g_dome.look((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return nullptr; }
 	if (!MyFace) {	// sky, as in trace()
 		if (crack && tries < 2) return trace_reflection(o, nudged(r, tries), view, dist, depth, weight, pixel, glow, tries + 1, later);
 		if (crack && g_ground.on) return nullptr;
@@ -3325,8 +3331,10 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
+	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
+	if (MyFace == &g_dome_face) { if (hit) *hit = nullptr; const Colour<float> c = g_dome.look((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
 	if (hit) *hit = MyFace;
 	if (!MyFace) {
 		if (crack && tries < 2) { Vec3 r2 = nudged(r, tries); return trace_eye(o, r2, px, pixel, glow, hit, tries + 1, later); }
@@ -3758,6 +3766,8 @@ inline void transform_camera()
 		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? (g_rooms[i].sees & ROOM_ELSEWHERE) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
 		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
 	}
+
+	g_dome_seen = g_dome.on && (g_dome.room < 0 || room_seen(g_dome.room));
 
 	for (z_size_t a = 0; a < g_objects_cnt; a++)
 	{
@@ -4490,6 +4500,24 @@ void load_world(void)
 		int n = 0;
 		for (auto& o : g_objects) n += o.room >= 0;
 		printf("rooms: %zu, %d things in them\n", g_rooms.size(), n);
+	}
+
+	// The planetarium's dome (see dome.h): its sky is worked out once, here.
+	g_dome.on = false; g_dome.sky.clear(); g_dome_seen = false;
+	g_dome_face = ZRay_Object(); g_dome_face.indoors = true; g_dome_face.pType = 2;
+	if (world.hasKey("dome")) {
+		json::JSON& j = world["dome"];
+		auto num = [](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+		g_dome.c = { num(j["centre"][0]), num(j["centre"][1]), num(j["centre"][2]) };
+		g_dome.R = num(j["r"]);
+		for (int k = 0; k < 4; k++) g_dome.hole[k] = num(j["hole"][k]);
+		g_dome.bright = j.hasKey("bright") ? num(j["bright"]) : 1.0f;
+		g_dome.room = -1;
+		if (j.hasKey("room")) for (size_t i = 0; i < g_rooms.size(); i++) if (g_rooms[i].name == j["room"].ToString()) g_dome.room = static_cast<int>(i);
+		const auto t0 = std::chrono::steady_clock::now();
+		g_dome.bake();
+		g_dome.on = true;
+		printf("dome: night sky made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 	}
 
 	if (world.hasKey("bounce")) {

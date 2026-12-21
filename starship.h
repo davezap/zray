@@ -183,7 +183,7 @@ template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
 	if (name != "made:console" && name != "made:signs") return false;
-	const int S = 2, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at twice that
+	const int S = 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else {

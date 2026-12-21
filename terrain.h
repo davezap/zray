@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 // The ground outside: a hill with the rooms inside it, a tunnel mouth, and land out to the horizon.
 // Included by engine.cpp, after the SIMD helpers.
 //
@@ -367,7 +368,14 @@ struct Ground
 	}
 
 	// Is p inside the hill (in the rooms or the tunnel)?
-	bool inside(const Vec3& p) const { return on && p.z > mouth_z && p.y > y_at(p.x, p.z); }
+	// Rooms are always inside, even where one pokes up out of the hill (the planetarium's dome).
+	std::vector<std::array<float, 6>> rooms_in;		// x0, y0, z0, x1, y1, z1
+	bool in_a_room(const Vec3& p) const
+	{
+		for (const auto& b : rooms_in) if (p.x > b[0] && p.x < b[3] && p.y > b[1] && p.y < b[4] && p.z > b[2] && p.z < b[5]) return true;
+		return false;
+	}
+	bool inside(const Vec3& p) const { return on && p.z > mouth_z && (p.y > y_at(p.x, p.z) || in_a_room(p)); }
 
 	// The mouth is the only way between inside and outside. Does a ray from p, inside, leave through it?
 	// `spread`: how much wider to make it for each unit of distance, for a lamp that has a size.

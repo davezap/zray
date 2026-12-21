@@ -3459,7 +3459,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		float disc = b * b - c;
 		if (disc < 0) continue;
 		float sq = std::sqrt(disc);
-		float t0 = b - sq; if (t0 < 0) t0 = b + sq;
+		float t0 = b - sq; if (t0 < 0) { if (tob->material.geodesic > 0) continue; t0 = b + sq; }		// a dome is only a shell, seen from outside
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
@@ -3995,6 +3995,17 @@ static void walk_on_ground(const Vec3& was, Vec3& now)
 	now.y = G.y_at(now.x, now.z) - 100;
 }
 
+// For tests: what one ray from the eye hits, and how far off. -1 = nothing; -2 = the dome.
+int bench_ray(Vec3 o, Vec3 r, float& dist, Colour<float>& seen)
+{
+	Colour<float> glow = { 0,0,0,0 }; seen = { 0,0,0,0 };
+	r = r.unitary();
+	const ZRay_Object* hit = trace_reflection(o, r, nullptr, 0, 2, 1, seen, glow);
+	dist = tl_hit;
+	seen.r += glow.r; seen.g += glow.g; seen.b += glow.b;
+	return hit ? obj_id(hit) : -1;
+}
+
 // For tests: walk in a straight line from `from` towards `to`, as the arrow keys would, and say where you got to.
 Vec3 bench_walk(Vec3 from, const Vec3& to)
 {
@@ -4278,7 +4289,14 @@ void bench_tree(int rays)
 	printf("tree: %d rays, %d hit, %d wrong, %d wrong for shadows\n", rays, hits, wrong, wrong_any);
 }
 
-bool shut_in(const Vec3& eye) { return g_ground.inside(eye) && !sees_tunnel(eye, g_ground.mouth_z + 600); }
+bool shut_in(const Vec3& eye)
+{
+	if (!g_ground.inside(eye)) return false;
+	// In a room that sees nowhere outside the rooms, there's no seeing the tunnel mouth either. (The test below only knows
+	// about walls: from the planetarium, where there are none, it would see the mouth straight through the hill.)
+	if (const int at = room_at(eye); at >= 0 && !(g_rooms[at].sees & ROOM_ELSEWHERE)) return true;
+	return !sees_tunnel(eye, g_ground.mouth_z + 600);
+}
 
 std::map<std::string, std::shared_ptr<Texture>> g_texture_cache;		// so changing worlds doesn't load them again
 
@@ -4628,6 +4646,12 @@ void load_world(void)
 		if (k.hasKey("ground")) g_sky_ground.fromJSON(k["ground"]);
 		if (k.hasKey("haze")) g_haze_density = static_cast<float>(k["haze"].ToFloat());
 		g_daylight = k.hasKey("daylight") ? static_cast<float>(k["daylight"].ToFloat()) : 1.0f;
+	}
+	g_ground.rooms_in.clear();
+	if (world.hasKey("rooms")) for (auto& j : world["rooms"].ArrayRange()) {		// inside, wherever the hill is
+		std::array<float, 6> b;
+		for (int k = 0; k < 6; k++) b[k] = static_cast<float>(j["box"][k].JSONType() == json::JSON::Class::Integral ? j["box"][k].ToInt() : j["box"][k].ToFloat());
+		g_ground.rooms_in.push_back(b);
 	}
 	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
 	if (g_sky_on) set_sun();

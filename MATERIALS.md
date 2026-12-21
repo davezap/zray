@@ -469,3 +469,11 @@ coming out, with a reflection on top weighted by Fresnel. It casts no shadow.
 
 **Cost:** the first room 24 to 27 ms (from 23 to 24), the cube filling the screen close up 58 ms. The halls are
 unchanged.
+
+**Fix: the sphere room vanished from the far end of the walkway.** Not a distance cut-off: from there, the test
+for "can you see the tunnel mouth from here?" (which only knows about walls, and the planetarium has none) said
+yes, through the hill. So the program thought you were near the outside: it switched the sun on and drew the
+outdoor things, and the geodesic dome, seen from inside, hid the hall and the sphere room. Now a room that sees
+nowhere outside the rooms is always shut in, every room counts as inside the hill, and the geodesic dome is a shell
+that only shows from outside. Rooms are still only skipped when they can't be seen from the room you're in (the
+"sees" lists in world.json), never for distance. Far end of the walkway: 12.9 ms, from 14.3.

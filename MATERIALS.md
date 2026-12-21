@@ -716,3 +716,7 @@ PLEASE"), made:signs2 in starship.h.
 box, the west hall), so the sphere room's light is as it was, and there's no dark patch left where a ball was taken
 from. A refresh waits only for things moving in those rooms: a ball still rolling in the sphere room doesn't hold up
 the Cornell box. Start-up's bounced light 2.4 s again.
+
+**Balls come to rest sooner** (physics.h): a little more drag (0.8 a second, from 0.6) and a rolling resistance that
+takes 12 a second off a ball's speed, so it stops instead of creeping. A ball sent off at 200 now rests after 3.8 s,
+200 away (was 10.5 s and 333); at 100, 3.0 s (was 9.3); at 400, 4.6 s (was 11.6).

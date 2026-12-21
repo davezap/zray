@@ -109,7 +109,8 @@ struct Wall { V2 a, b; float top, bottom; };
 struct World {
 	std::vector<Body> bodies;
 	std::vector<Wall> walls;
-	float ball_drag = 0.6f, block_drag = 7, bounce = 0.55f;
+	float ball_drag = 0.8f, block_drag = 7, bounce = 0.55f;
+	float ball_roll = 12;		// and a ball loses this much speed a second as well, so it comes to a stop rather than creeping
 
 	static bool level(const Body& B, float top, float bottom) { return B.top < bottom && B.bottom > top; }
 
@@ -196,6 +197,7 @@ struct World {
 				if (sp < 0.5f) { B.vel = { 0, 0 }; if (!B.asleep && (B.still += h) > 0.5f) B.asleep = true; continue; }
 				B.nudge(B.vel * h);
 				B.vel = B.vel * std::max(0.0f, 1 - (B.ball ? ball_drag : block_drag) * h);
+				if (B.ball) B.vel = B.vel * std::max(0.0f, 1 - ball_roll * h / sp);
 			}
 			hit_each_other();
 			for (Body& B : bodies) off_walls(B);

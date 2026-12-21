@@ -31,6 +31,7 @@
 #include "geodesic.h"
 #include "physics.h"
 #include "krill.h"
+#include "fin.h"
 #include "video.h"
 #include "sound.h"
 #include "config.h"
@@ -184,6 +185,7 @@ static void frame_collect()
 // Scene definitions. ////////////////
 
 std::vector<ZRay_Object> g_objects;	// All objects
+std::vector<Fin> g_fins;				// each belongs to a ball that holds it (ZRay_Object::fin)
 z_size_t g_objects_cnt;			// ...and number off
 
 std::vector<ZRay_Object*> g_objects_shadowers; // Ob[]'s here after transforms, rotate, and frustum check.
@@ -3026,7 +3028,7 @@ static void load_krill(json::JSON& world)
 	if (j.hasKey("sink")) g_krill.sink = num(j["sink"]);
 	if (j.hasKey("rest")) g_krill.rest = num(j["rest"]);
 	g_krill.lo = { K.x0 + 4, K.level + 2, K.z0 + 4 }; g_krill.hi = { K.x1 - 4, K.bottom - 1.5f, K.z1 - 4 };
-	for (const ZRay_Object& o : g_objects) if (o.pType == 2 && o.s.x > K.x0 && o.s.x < K.x1 && o.s.y > K.level && o.s.y < K.bottom && o.s.z > K.z0 && o.s.z < K.z1)
+	for (const ZRay_Object& o : g_objects) if (o.pType == 2 && o.fin < 0 && o.s.x > K.x0 && o.s.x < K.x1 && o.s.y > K.level && o.s.y < K.bottom && o.s.z > K.z0 && o.s.z < K.z1)
 		g_krill.solid.push_back({ { o.s.x, o.s.y, o.s.z }, std::sqrt(o.radius_squared) });
 	g_krill.box_solid();
 }
@@ -3104,6 +3106,7 @@ struct Trim { bool on = false; float floor = 100, high = 3; Colour<float> colour
 // A ball's normal at ii, pointing in. For a geodesic dome, its panel's, and whether ii is on a strut.
 static inline Vec3 ball_normal(const ZRay_Object* o, const Vec3& ii, bool* strut = nullptr)
 {
+	if (o->fin >= 0) return g_fins[o->fin].inwards(ii);
 	const Vec3 n = (o->s - ii).unitary();
 	if (o->material.geodesic <= 0 || g_geodesic.tris.empty()) return n;
 	float in;
@@ -3148,8 +3151,43 @@ static float glass_cube(const Vec3& r, const Vec3& ii, const ZRay_Object* face, 
 	return went;
 }
 
-static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
+// ---- Light on a fin ----
+// Every lamp and its shadow, for every pixel of a big flipper, costs a lot, and light changes slowly across one. So it's
+// worked out on a grid over the fin (along it, and round it by angle, so the sharp front edge gets its share of points),
+// each point once a frame when something first needs it, and pixels blend between the four round them.
+struct FinLight {
+	static constexpr int ROUND = 28;
+	int along = 0;
+	struct Point { std::atomic<uint32_t> state{ 0 }; Colour<float> light, glow; };		// 2 * frame + 1: being worked out; + 2: ready
+	std::unique_ptr<Point[]> at;
+};
+std::vector<FinLight> g_fin_light;		// one for each of g_fins
+uint32_t g_fin_frame = 0;
+
+static void fin_light_point(ZRay_Object* o, int i, int j, float dist, Colour<float>& light, Colour<float>& glow);
+
+static inline void fin_light(ZRay_Object* o, const Vec3& ii, float dist, Lit& out)
 {
+	const Fin& f = g_fins[o->fin]; const FinLight& G = g_fin_light[o->fin];
+	float x, round; f.where(ii, x, round);
+	x *= G.along - 1; round *= FinLight::ROUND;
+	const int i = std::min(static_cast<int>(x), G.along - 2), j = static_cast<int>(round);
+	const float a = x - i, b = round - j;
+	out.light = out.glow = out.focused = out.kept = { 0,0,0,0 };
+	for (int k = 0; k < 4; k++) {
+		const float w = (k & 1 ? a : 1 - a) * (k & 2 ? b : 1 - b);
+		if (w <= 0) continue;
+		Colour<float> l, g; fin_light_point(o, i + (k & 1), (j + (k >> 1)) % FinLight::ROUND, dist, l, g);
+		out.light.r += l.r * w; out.light.g += l.g * w; out.light.b += l.b * w;
+		out.glow.r += g.r * w; out.glow.g += g.g * w; out.glow.b += g.b * w;
+	}
+	out.done = true;
+}
+
+static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr, Lit* want = nullptr)
+{
+	Lit fin_lit;
+	if (MyFace->fin >= 0 && !want && !(lit && lit->done) && g_option_lighting && MyFace->casts_shadows) { fin_light(MyFace, ii, dist, fin_lit); lit = &fin_lit; }
 	bool strut = false;		// on a geodesic dome's frame
 	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
 	if (MyFace->material.screen == 2) {		// a window onto space at warp: what's seen depends only on which way you look
@@ -3308,6 +3346,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		if (tint != 1) { tpixel.r *= tint; tpixel.g *= tint; tpixel.b *= tint; }
 	}
 	else { tpixel.r = 1; tpixel.g = 1; tpixel.b = 1; }
+	if (want) { want->light = tpixel; want->glow = glow; return; }		// only the light on it (see fin_light)
 
 	// Glass: see through it, plus a reflection that's faint face on and strong at the rim (Fresnel, by
 	// Schlick's formula). Looking through doesn't use up a bounce. What it costs is `weight`, which always shrinks.
@@ -3409,6 +3448,19 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	}
 	if (MyFace->sign >= 0) draw_sign(g_signs[MyFace->sign], *MyFace, r, bestU, bestV, dist, shining, own, { 0, tpixel.b + kept.b, tpixel.g + kept.g, tpixel.r + kept.r }, was, was_glow, pixel, glow);
 	if (!MyFace->casts_shadows) pixel.a = 1;
+}
+
+static void fin_light_point(ZRay_Object* o, int i, int j, float dist, Colour<float>& light, Colour<float>& glow)
+{
+	const FinLight& G = g_fin_light[o->fin]; FinLight::Point& P = G.at[static_cast<size_t>(i) * FinLight::ROUND + j];
+	const uint32_t busy = 2 * g_fin_frame + 1, ready = busy + 1;
+	uint32_t st = P.state.load(std::memory_order_acquire);
+	if (st == ready) { light = P.light; glow = P.glow; return; }
+	const Vec3 p = g_fins[o->fin].point(std::min(i / (G.along - 1.0f), 0.995f), j / static_cast<float>(FinLight::ROUND));
+	Lit l; Colour<float> a = { 0,0,0,0 }, b = { 0,0,0,0 };
+	shade((p - g_camera.fp).unitary(), p, o, 0, 0, dist, 0, 1, nullptr, a, b, nullptr, &l);
+	light = l.light; glow = l.glow;
+	if (st != busy && P.state.compare_exchange_strong(st, busy)) { P.light = light; P.glow = glow; P.state.store(ready, std::memory_order_release); }	// if another thread is at it, just use ours
 }
 
 #ifdef ZRAY_SIMD
@@ -3822,6 +3874,7 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 // u, v on a sphere. Only worked out for the nearest hit.
 static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, float& v)
 {
+	if (ball->fin >= 0) { g_fins[ball->fin].uv(ii, u, v); return; }
 	Vec3 q = (ii - ball->s).unitary();
 	float qx, qy, qz;
 	if (ball->material.bump != 0) { qx = q.x; qy = q.y; qz = q.z; }		// a bumpy ball's pattern stays put
@@ -3956,6 +4009,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		if (b < 0) continue;
 		float disc = b * b - (Lv.dot(Lv) - tob->radius_squared);
 		if (disc < 0) continue;
+		if (tob->fin >= 0) { if (const float t = g_fins[tob->fin].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
 		float t0 = b - std::sqrt(disc);
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
@@ -4020,6 +4074,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		float c = Lv.dot(Lv) - tob->radius_squared;
 		float disc = b * b - c;
 		if (disc < 0) continue;
+		if (tob->fin >= 0) { if (const float t = g_fins[tob->fin].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
 		float sq = std::sqrt(disc);
 		float t0 = b - sq; if (t0 < 0) { if (tob->material.geodesic > 0) continue; t0 = b + sq; }		// a dome is only a shell, seen from outside
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
@@ -4183,6 +4238,7 @@ void build_opt_lists()
 
 	g_mask_soft = g_soft_shadows;
 	find_ao_movers();
+	g_fin_frame++;
 
 	g_eye_in = g_ground.inside(g_camera.fp);
 	g_sunny = has_sun();
@@ -4263,7 +4319,9 @@ void build_opt_lists()
 		LL.ball_list_of.clear(); LL.ball_lists.clear();
 		if (LL.st_spheres.size() > 8) {
 			LL.ball_list_of.assign(g_objects.size(), -1);
-			for (auto* b : LL.st_spheres) {
+			std::vector<ZRay_Object*> balls = LL.st_spheres;
+			for (auto* o : g_view_spheres) if (!o->shades && o->material.glass <= 0 && !is_dynamic_object(o)) balls.push_back(o);	// ones that throw no shadow (a fin, say) are still shaded
+			for (auto* b : balls) {
 				const Vec3 lb = b->s - ls;
 				const float lb2 = std::max(lb.dot(lb), 1e-6f), wide = std::max(std::sqrt(b->radius_squared), LL.lamp);
 				std::vector<ZRay_Object*> near_;
@@ -4564,6 +4622,8 @@ struct Flapper {
 	Vec3 body; float angle = 6, beat = 5;
 	struct Part { int obj; Vec3 s, dA, dB, pivot; float side; };
 	std::vector<Part> parts;
+	struct Blade { int obj; float side; };		// a fin (see fin.h): it turns about its own root, and bends as it goes
+	std::vector<Blade> fins;
 };
 std::vector<Flapper> g_flappers;
 
@@ -4582,12 +4642,13 @@ static void load_flappers(json::JSON& world)
 			for (auto& n : j["parts"].ArrayRange()) in |= g_object_desc[i].rfind(n.ToString(), 0) == 0;
 			if (!in) continue;
 			ZRay_Object& o = g_objects[i];
+			if (o.fin >= 0) { F.fins.push_back({ static_cast<int>(i), g_fins[o.fin].root.z < F.body.z ? -1.0f : 1.0f }); continue; }
 			F.parts.push_back({ static_cast<int>(i), o.s, o.dA, o.dB, o.s, o.s.z < F.body.z ? -1.0f : 1.0f });
 			o.shades = false;		// moving shadows are traced live, and cost; these are thin, and lit from above
 		}
 		for (auto& P : F.parts) for (auto& Q : F.parts)		// each side turns about its root
 			if (Q.side == P.side && std::fabs(Q.s.z - F.body.z) < std::fabs(P.pivot.z - F.body.z)) P.pivot = Q.s;
-		if (!F.parts.empty()) g_flappers.push_back(std::move(F));
+		if (!F.parts.empty() || !F.fins.empty()) g_flappers.push_back(std::move(F));
 	}
 }
 
@@ -4599,6 +4660,12 @@ static void flap()
 	const float t = static_cast<float>(SDL_GetTicks() % 3600000) * 0.001f + later, TAU = 6.2831853f;
 	for (const Flapper& F : g_flappers) {
 		const float a = F.angle * 0.0174533f * std::sin(TAU * t / F.beat);
+		for (const Flapper::Blade& B : F.fins) {
+			ZRay_Object& o = g_objects[B.obj]; Fin& f = g_fins[o.fin];
+			f.turn(a * B.side);
+			f.flex = Fin::most_flex * std::min(F.angle / 8, 1.0f) * std::cos(TAU * t / F.beat);		// the tip trails behind: bent back most as it goes through the middle
+			f.set_box(); o.s = f.middle(); o.radius_squared = f.radius() * f.radius();
+		}
 		for (const Flapper::Part& P : F.parts) {
 			const float c = std::cos(a * P.side), s = std::sin(a * P.side);		// both sides up together
 			auto rot = [&](const Vec3& v) { return Vec3{ v.x, v.y * c - v.z * s, v.y * s + v.z * c }; };
@@ -4730,7 +4797,7 @@ static void keep_out_of_walls(Vec3& now)
 	for (int pass = 0; pass < 3; pass++) {		// more than once, for corners
 		bool touched = false;
 		for (const ZRay_Object& q : g_objects) {
-			if (q.pType == 3 || (!q.casts_shadows && q.tank < 0) || (q.material.glass > 0 && !g_option_glass)) continue;
+			if (q.pType == 3 || q.fin >= 0 || (!q.casts_shadows && q.tank < 0) || (q.material.glass > 0 && !g_option_glass)) continue;
 			float x, z, keep = YOU;		// the nearest point of it, seen from above
 			if (q.pType == 2 && q.material.geodesic > 0) {		// a dome: you're kept out of it only from outdoors, as wide as it is at your eyes
 				const Vec3 d = now - q.s;
@@ -5485,7 +5552,7 @@ void load_world(void)
 		g_places.push_back({ j["name"].ToString(), { num(j["s"][0]), num(j["s"][1]), num(j["s"][2]) }, num(j["turn"]), num(j["tilt"]) });
 	}
 
-	g_objects.clear();
+	g_objects.clear(); g_fins.clear(); g_fin_light.clear();
 	g_objects_cnt = 0; g_object_desc.clear();
 	g_tanks.clear(); g_simple_tanks = g_simple_tanks_any = false;
 	g_lights.clear();
@@ -5663,6 +5730,29 @@ void load_world(void)
 			face({ K.x0, K.level, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, -1, 0 }, TANK_WATER_UNDER, -1, none);
 			face({ K.x0, K.bottom - 0.5f, K.z0 }, { e.x, 0, 0 }, { 0, 0, e.z }, { 0, 1, 0 }, TANK_FLOOR, j["texture"].ToInt(), tx_uv);
 		}
+
+		else if (t == 5) {		// a fin (see fin.h): "root", the way it goes ("along") and the way its front edge faces ("front"), then its size and bend
+			auto num = [&](const char* key, float def) { return !j.hasKey(key) ? def : static_cast<float>(j[key].JSONType() == json::JSON::Class::Integral ? j[key].ToInt() : j[key].ToFloat()); };
+			Fin f; Colour<float> c; UV tx_uv;
+			f.root.fromJSON(j["root"]); f.along.fromJSON(j["along"]); f.front.fromJSON(j["front"]);
+			c.fromJSON(j["colour"]); tx_uv.fromJSON(j["uvm"]);
+			f.along = f.along.unitary();
+			f.front = (f.front - f.along * f.front.dot(f.along)).unitary();
+			f.up = f.along.cross_product(f.front); if (f.up.y > 0) f.up = f.up * -1;		// y points down
+			f.along0 = f.along; f.front0 = f.front; f.up0 = f.up;
+			f.L = num("length", f.L); f.wide = num("wide", f.wide); f.thick = num("thick", f.thick);
+			f.sweep = num("sweep", f.sweep); f.droop = num("droop", f.droop); f.knobs = num("knobs", 0);
+			f.neck = num("neck", f.neck); f.taper = num("taper", f.taper);
+			f.set_up();
+			const z_size_t a = create_sphere(f.middle(), f.radius(), c, j["texture"].ToInt(), tx_uv);
+			g_objects[a].fin = static_cast<int16_t>(g_fins.size());
+			g_objects[a].shades = false;		// the ball isn't there, and a moving fin's shadow would cost
+			g_fins.push_back(f);
+			FinLight G; G.along = std::max(static_cast<int>(f.L / 3.5f), 4); G.at = std::make_unique<FinLight::Point[]>(static_cast<size_t>(G.along) * FinLight::ROUND);
+			g_fin_light.push_back(std::move(G));
+		}
+
+		if (j.hasKey("shades") && !j["shades"].ToBool()) for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].shades = false;	// too small for its shadow to matter
 
 		// A box is six planes sharing one material; its front face can have its own.
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");

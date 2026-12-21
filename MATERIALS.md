@@ -760,3 +760,29 @@ Milliseconds a frame, desktop, 24 threads, looking at the whale's mouth past the
 | 3900 krill, the button pressed six times | 23.2, and up to 0.7 more to move them |
 
 The rest of the world is unchanged: seven views are within 1 ms of the code before.
+
+### 24. A more accurate whale: flippers, dorsal fin and head bumps (22 Dec 2026)
+
+**Before:** each flipper was two flat pieces. The dorsal fin and three head bumps were in world.json but never drawn,
+because their radius had no decimal point. **After:** the flippers are one smooth solid shape, a third as long as she
+is, thick along the front with ten knobs, thin at the back, pale with dark blotches (made in code, no image). They still
+flap gently, and now bend as they go. There's a small hooked dorsal fin on a low hump, and 18 bumps on the head and chin.
+
+**The shape** (fin.h, object type 5 in world.json) is a formula: a squashed egg at every point along, looked up in a
+table. A ray that touches the box round it walks up to the surface. A ball round the fin stands in for it everywhere
+else in the engine, and marks which fin it is (`ZRay_Object::fin`). Of 10,000 rays checked against tiny steps, 36
+differed, 30 of them missing a sliver at an edge.
+
+**The light** on a fin is worked out on a grid over it, each point once a frame when a pixel first needs it, and pixels
+blend between points. Lighting every pixel instead cost about 5 ms more in the "under" view. Fins cast no shadow, as before.
+
+Milliseconds a frame, best of five runs each, desktop. The PC was busy on and off, so single runs varied a lot:
+
+| | Before | After |
+|---|---|---|
+| Coming into the bay | 32.9 | 33.2 |
+| Beside the button | 19.7 | 20.5 |
+| Looking up from the glass | 28.9 | 30.5 |
+| From the far end | 28.5 | 30.5 |
+| A flipper filling the view ("under") | 30.3 | 35.3 |
+| The starting room | 32.5 | 32.7 |

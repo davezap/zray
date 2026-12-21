@@ -5,6 +5,7 @@
 // lettering is a small dot font of our own.
 //   "made:console"  four control screens (each a quarter of the picture): dark glass with lit buttons, graphs, a
 //                   wave, a dial and rows of codes. Its alpha says what blinks: 255 = steady, less = which blinker.
+//   "made:flipper"  a humpback's flipper (see Fin::uv): pale, blotched dark on top.
 //   "made:krill"    the sign over the whale tank's red button.
 //   "made:signs"    four signs, one a quarter of the picture high: deck number, section, door number, restricted.
 // warp_colour(): space at warp speed, seen along a direction. Stars stream past as streaks, out of a blue glow
@@ -183,8 +184,8 @@ inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, 
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
-	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:whale") return false;
-	const int S = name == "made:whale" || name == "made:krill" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
+	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:whale") return false;
+	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else if (name == "made:signs2") {
@@ -205,6 +206,23 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 		for (float ax : { 165.0f, W - 165.0f }) {
 			C.box(ax - 24, 70, ax + 24, 160, 6, INK);
 			for (int y = 150; y < 240; y++) for (int x = -100; x <= 100; x++) C.put(int(ax) + x, y, INK[0], INK[1], INK[2], (240 - y) * 0.85f - std::fabs(float(x)));
+		}
+	}
+	else if (name == "made:flipper") {		// across: from the body to the tip. Down: the top from its back edge to its front, then underneath, back again
+		auto noise = [](float x, float y, uint32_t s) {		// smooth, 0 to 1
+			const int ix = int(std::floor(x)), iy = int(std::floor(y)); float u = x - ix, v = y - iy; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+			auto h = [&](int a, int b) { return rnd01(hash(uint32_t(a + 1000), uint32_t(b + 1000)), s); };
+			return (h(ix, iy) * (1 - u) + h(ix + 1, iy) * u) * (1 - v) + (h(ix, iy + 1) * (1 - u) + h(ix + 1, iy + 1) * u) * v;
+		};
+		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+			const float u = (x + 0.5f) / W, v = (y + 0.5f) / H; const bool top = v < 0.5f;
+			const float edge = std::fabs(v - 0.5f) * 2;		// 0 at the front edge, 1 at the back
+			const float n = 0.55f * noise(u * 14, v * 9, 1) + 0.3f * noise(u * 34, v * 22, 2) + 0.15f * noise(u * 90, v * 60, 3);
+			float dark = top ? 1.15f - 2.1f * u + 0.5f * edge : 0.35f - 2.2f * u;		// dark where it joins the body, further along on top
+			dark = std::min(std::max((dark + (n - 0.5f) * 2.4f) * 1.6f, 0.0f), top ? 0.95f : 0.6f);
+			const float fleck = std::max(noise(u * 120, v * 80, 4) - 0.8f, 0.0f) * 2;
+			const float k = std::min(std::max(dark, fleck), 1.0f), grain = 0.94f + 0.12f * noise(u * 200, v * 40, 5);
+			C.put(x, y, (150 - 118 * k) * grain, (154 - 119 * k) * grain, (156 - 114 * k) * grain, 1);
 		}
 	}
 	else if (name == "made:whale") {		// a humpback's skin, top to bottom on a ball (see sphere_uv): dark grey above, pale below

@@ -459,6 +459,7 @@ struct ZRay_Object
 	bool moving = false;		// and is on the move: its shadows are traced live, not kept
 	int16_t block = -1;			// and if it's part of a block, which one (g_mov_blocks)
 	bool trim = false;			// a wall standing on the floor: a glowing strip along its foot (see g_trim), indoors
+	int16_t fin = -1;			// a ball that only marks out a fin: the fin inside it (g_fins, see fin.h)
 	int32_t tank = -1;			// the water tank it's part of, if any (see g_tanks)
 	int8_t tank_part = 0;		// and which part: TANK_OUTSIDE etc.
 	int8_t room = -1;			// the walled room it's in (see g_rooms), -1 = none

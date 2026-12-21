@@ -363,6 +363,8 @@ air (`"fog": 0` in its entry in "rooms"); the sphere room and the corridor to it
 | looking north | 35 ms | 21 ms |
 | from the doorway | 45 ms | 25 ms |
 
-**Moved, the same evening.** The door is now at the far end of the Cornell box's right wall, and the hall to the
-sphere room turns 90 degrees right into the south-east corner of the room, which moved north-east to meet it. The
-old doorway in the back wall is closed again.
+**Moved, the same evening.** The door is now at the far end of the Cornell box's right wall. A stone hall about as
+long as the first one runs from it and turns right, and comes into the sphere room at one of its corners: the room
+is turned 45 degrees, a square 900 across, and a strip of the grey floor runs from the doorway to the disc (now 900
+across, touching all four walls). The two mirrors are on the far walls. The old doorway in the back wall is closed.
+Coming in at the corner: 23 ms; standing on the disc: 25 ms.

@@ -2450,7 +2450,7 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 static inline Colour<float> tank_sun(const ZRay_Object* F, const Vec3& ii, const Colour<float>& light)
 {
 	const Tank& K = g_tanks[F->tank];
-	if (ii.y <= K.level || ii.x < K.x0 || ii.x > K.x1 || ii.z < K.z0 || ii.z > K.z1) return light;		// out of the water
+	if (ii.y <= K.level || ii.x < K.x0 - 1 || ii.x > K.x1 + 1 || ii.z < K.z0 - 1 || ii.z > K.z1 + 1) return light;		// out of the water
 	const float down = std::max(-g_sun.y, 0.05f), L = (ii.y - K.level) / down * 1.1f;		// a little longer: it's bent
 	const float c = caustic_at(ii.x - K.x0, ii.z - K.z0);
 	return { light.a, light.b * c * std::exp(-WATER_ABSORB[2] * L), light.g * c * std::exp(-WATER_ABSORB[1] * L), light.r * c * std::exp(-WATER_ABSORB[0] * L) };
@@ -4250,6 +4250,44 @@ void load_world(void)
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
 	}
+	// A tank sunk into flat ground: cut a hole in the ground for it, and line the pit with the ground's own picture.
+	for (size_t i = 0; i < g_tanks.size(); i++) {
+		const Tank& K = g_tanks[i];
+		const z_size_t count = g_objects_cnt;
+		for (z_size_t k = 0; k < count; k++) {
+			const ZRay_Object q = g_objects[k];
+			if (q.pType != 1 || q.tank >= 0 || q.dA.y != 0 || q.dB.y != 0 || q.s.y <= K.top || q.s.y >= K.bottom) continue;
+			// Where the tank's corners are on it, as shares of dA and dB (they're at right angles).
+			auto at = [&](float x, float z) { const Vec3 d = Vec3{ x, q.s.y, z } - q.s; return std::pair<float, float>{ d.dot(q.dA) / q.dA.dot(q.dA), d.dot(q.dB) / q.dB.dot(q.dB) }; };
+			const auto a = at(K.x0, K.z0), b = at(K.x1, K.z1);
+			const float u0 = std::min(a.first, b.first), u1 = std::max(a.first, b.first), v0 = std::min(a.second, b.second), v1 = std::max(a.second, b.second);
+			if (u0 <= 0 || u1 >= 1 || v0 <= 0 || v1 >= 1) continue;		// only one the tank is wholly inside
+			// The ground goes round the hole in four pieces, each showing its part of the same picture.
+			auto piece = [&](float pu0, float pu1, float pv0, float pv1, bool first) {
+				ZRay_Object m = q;
+				set_plane(m, q.s + q.dA * pu0 + q.dB * pv0, q.dA * (pu1 - pu0), q.dB * (pv1 - pv0));
+				m.SurfaceStartW = q.SurfaceStartW + q.SurfaceMultW * pu0; m.SurfaceMultW = q.SurfaceMultW * (pu1 - pu0);
+				m.SurfaceStartH = q.SurfaceStartH + q.SurfaceMultH * pv0; m.SurfaceMultH = q.SurfaceMultH * (pv1 - pv0);
+				if (first) { m.idx = k; g_objects[k] = m; }
+				else { m.idx = g_objects_cnt; g_objects.push_back(m); g_objects_cnt++; }
+			};
+			piece(0, 1, 0, v0, true); piece(0, 1, v1, 1, false); piece(0, u0, v0, v1, false); piece(u1, 1, v0, v1, false);
+			// The pit's sides, just outside the glass, facing in.
+			const float y = q.s.y, d = K.bottom - y, g = 0.5f;
+			const UV side = { std::fabs(q.SurfaceMultW) * (K.x1 - K.x0) / q.dA_len, std::fabs(q.SurfaceMultH) * d / q.dB_len };
+			const UV end = { std::fabs(q.SurfaceMultW) * (K.z1 - K.z0) / q.dA_len, side.v };
+			auto wall = [&](Vec3 s, Vec3 along, Vec3 in, UV uvm) {
+				Vec3 dn = { 0, d, 0 };
+				if (along.cross_product(dn).dot(in) < 0) std::swap(along, dn);
+				const z_size_t w = create_plane(s, along, dn, q.colour, q.SurfaceTexture, uvm);
+				g_objects[w].material = q.material;
+			};
+			wall({ K.x0 - g, y, K.z0 - g }, { K.x1 - K.x0 + 2 * g, 0, 0 }, { 0, 0, 1 }, side);
+			wall({ K.x0 - g, y, K.z1 + g }, { K.x1 - K.x0 + 2 * g, 0, 0 }, { 0, 0, -1 }, side);
+			wall({ K.x0 - g, y, K.z0 - g }, { 0, 0, K.z1 - K.z0 + 2 * g }, { 1, 0, 0 }, end);
+			wall({ K.x1 + g, y, K.z0 - g }, { 0, 0, K.z1 - K.z0 + 2 * g }, { -1, 0, 0 }, end);
+		}
+	}
 	// Anything standing in a tank's water is lit as its bottom is: through the waves (see tank_sun).
 	for (z_size_t k = 0; k < g_objects_cnt; k++) {
 		ZRay_Object& q = g_objects[k];
@@ -4259,7 +4297,7 @@ void load_world(void)
 		for (const Vec3& v : c) { const float a[3] = { v.x, v.y, v.z }; for (int i = 0; i < 3; i++) { lo[i] = std::min(lo[i], a[i]); hi[i] = std::max(hi[i], a[i]); } }
 		for (size_t i = 0; i < g_tanks.size(); i++) {
 			const Tank& K = g_tanks[i];
-			if (lo[0] < K.x1 && hi[0] > K.x0 && lo[2] < K.z1 && hi[2] > K.z0 && hi[1] > K.level && lo[1] < K.bottom) { q.tank = static_cast<int32_t>(i); q.tank_part = TANK_FLOOR; break; }
+			if (lo[0] < K.x1 + 1 && hi[0] > K.x0 - 1 && lo[2] < K.z1 + 1 && hi[2] > K.z0 - 1 && hi[1] > K.level && lo[1] < K.bottom) { q.tank = static_cast<int32_t>(i); q.tank_part = TANK_FLOOR; break; }
 		}
 	}
 	

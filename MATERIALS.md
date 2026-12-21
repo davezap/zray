@@ -311,6 +311,12 @@ loads and lit like the bottom, through the waves and coloured by the depth of wa
 the way to the eye is now taken over the distance to what the ray hits, not to the far side of the tank, so the
 pillar isn't tinted as if it were at the back. Same speed (in front of the tank 43.7 ms before, 44.3 ms after).
 
+**Sunk into the lawn** (later the same day): half the size each way (170 by 100), the same 90 high, with its lower
+half below the ground. A flat piece of ground with a tank sunk into it is cut into four pieces round the hole when the
+world loads, each keeping its part of the same picture, and the pit is lined with the same ground just outside the
+glass. The pit's sides throw their shadow onto the bottom, as the ground would. Smaller on screen, so cheaper:
+in front of it 25 ms, close over the water 41 ms.
+
 **What it's not:** the waves don't move the surface up and down, only tilt it; the sun's light under water ignores
 the glass walls; caustics are only on the bottom, not on the ground beside the tank or on the walls; nothing floats.
 

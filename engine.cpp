@@ -725,16 +725,16 @@ ZRay_Object g_dome_face;		// stands for the dome as "what a ray hit"; never shad
 // degrees above the walkway, `across` degrees wide. Round it, the stars.
 struct DomeVideo {
 	std::string file; float across = 150, up = 20, bright = 1; bool on = false;
-	// Where it's heard: full in `loud` rooms; elsewhere by how far you are from `at` (x and z on the floor): full
-	// within `near`, nothing (and paused) from `far` on. Full is `volume`.
-	std::vector<int> loud; float at[2] = { 0,0 }, near_ = 0, far_ = 0, volume = 1;
+	// Where it's heard: full in `loud` rooms; in the `heard` rooms by how far you are from `at` (x and z on the floor):
+	// full within `near`, nothing from `far` on; nowhere else (and it's paused when it isn't heard). Full is `volume`.
+	std::vector<int> loud, heard; float at[2] = { 0,0 }, near_ = 0, far_ = 0, volume = 1;
 } g_dome_video;
 
 static float video_volume(const Vec3& eye)
 {
 	const DomeVideo& V = g_dome_video;
 	for (int r : V.loud) if (r == g_eye_room) return V.volume;
-	if (V.far_ <= V.near_) return -1;
+	if (V.far_ <= V.near_ || std::find(V.heard.begin(), V.heard.end(), g_eye_room) == V.heard.end()) return -1;
 	const float d = std::hypot(eye.x - V.at[0], eye.z - V.at[1]);
 	if (d >= V.far_) return -1;
 	const float k = std::min((V.far_ - d) / (V.far_ - V.near_), 1.0f);
@@ -4991,6 +4991,7 @@ void load_world(void)
 				json::JSON& q = v["heard"];
 				for (int k = 0; k < 2; k++) g_dome_video.at[k] = num(q["at"][k]);
 				g_dome_video.near_ = num(q["near"]); g_dome_video.far_ = num(q["far"]);
+				if (q.hasKey("rooms")) for (auto& r : q["rooms"].ArrayRange()) { const int k = room_named(r.ToString()); if (k >= 0) g_dome_video.heard.push_back(k); }
 			}
 			g_dome_video.on = video_open(g_dome_video.file.c_str(), g_video_sound, v.hasKey("start") ? num(v["start"]) : 0);
 			if (g_dome_video.on) video_set_volume(-1);		// until you're near

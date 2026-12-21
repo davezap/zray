@@ -594,3 +594,6 @@ room's door and the light coming out of it, but the sphere room wasn't on the li
 lamps were left out until you stepped into the new hall. A room can now say "seen from elsewhere": true, which puts
 it in view from outside every room without making everything outside in view from it (which cost the sphere room 3
 to 5 ms). Neon sign hall looking west 21 ms (from 16.6).
+
+And only in the rooms on the way: "heard": { "rooms": [ "west hall", "cornell", "spheres" ], ... }, with the planet hall
+and planetarium full as before. Never in the first room or the neon sign hall.

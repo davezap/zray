@@ -530,8 +530,19 @@ stopped (not those of the room it started in) work out their kept shadows again,
 the Cornell box: it comes on (and goes) at the sphere room's doorway instead. The hall 16 ms (from 13), looking from it
 into the sphere room 28 ms (from 19).
 
-**Mist ramps along the hall.** (At first it eased over a second after a doorway; you still saw it change.) Now a room
-can have "fog ramp": [ [x, z, fog], [x, z, fog] ]: the mist goes from one to the other by how far along you are. The
-hall from the Cornell box goes from the full mist at its Cornell end to none just before the sphere room door, so
-both rooms are already as they should be when you step in. Hall: Cornell end 18 ms, halfway 20, at the corner looking
-into the sphere room 29, at the door 23.5 (thin mist costs as much as thick, so it's all gone a little before).
+**Each room's own air.** (First tried: easing the mist over a second after a doorway, then ramping it along the hall
+by where you stand. Either way the mist went by the room your eye was in, so from the misty hall the sphere room's
+black walls looked grey with mist.) Now a room with "fog": 0 is cut out of every ray: a ray from the hall stops
+catching mist at the sphere room's doorway, and one from inside starts catching it where it leaves. Wherever you
+stand, each room looks as it should, and nothing changes at a doorway. When nothing in view has any mist (the planet
+hall, the planetarium) none is worked out. (A ray through a clear room and out into mist again keeps only the near
+part.)
+
+| view | eye's room | each room's own |
+|---|---|---|
+| hall, Cornell end | 17.9 ms | 18.3 ms |
+| hall, corner, looking into the sphere room | 28.6 | 26.0 |
+| hall, sphere room door | 23.4 | 29.3 |
+| in the sphere room | 24.0 | 26.9 |
+| in the sphere room, looking out into the hall | 13.8 | 17.6 |
+| first room, Cornell box | 27.6, 14.4 | 27.2, 14.3 |

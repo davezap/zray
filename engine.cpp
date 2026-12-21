@@ -702,7 +702,7 @@ std::vector<ZRay_Object*> g_view_spheres;
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
 // wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
 // frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
-struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; float ramp[2][3] = {}; bool ramps = false; };	// ramp: the mist goes from ramp[0][2] at (x,z) ramp[0] to ramp[1][2] at ramp[1]	// fog: times the world's while the eye is in it, -1 = as the world
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; };	// fog: 0 = clear air in it, -1 = as the world
 std::vector<Room> g_rooms;
 int g_eye_room = -1;				// the room the eye is in this frame
 uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
@@ -1665,24 +1665,21 @@ struct FogLight {
 };
 std::vector<FogLight> g_fog_lights;		// per active light, rebuilt every frame
 float g_fog_sigma = 0;					// density this frame, 0 = off
+std::vector<const Room*> g_clear_rooms;	// this frame: rooms in view with clear air
 
 static void build_fog()
 {
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
-	// A room with clear air (or thicker mist). A room between two can ramp it, by how far along it you are, so
-	// that it's already as the next room has it when you step in, and there's nothing to see change at the doorway.
-	float want = 1;
-	if (g_eye_room >= 0) {
-		const Room& R = g_rooms[g_eye_room];
-		if (R.fog >= 0) want = R.fog;
-		if (R.ramps) {
-			const Vec3& e = g_camera_position;
-			const float a = std::hypot(e.x - R.ramp[0][0], e.z - R.ramp[0][1]), b = std::hypot(e.x - R.ramp[1][0], e.z - R.ramp[1][1]);
-			const float f = a + b > 0 ? std::min(a / (a + b) / 0.85f, 1.0f) : 0;		// done a little before the end: thin mist costs as much as thick
-			want = R.ramp[0][2] + (R.ramp[1][2] - R.ramp[0][2]) * f;
-		}
+	// Rooms with clear air are cut out of every ray (fog_way), wherever the eye is. If none of what can be seen has
+	// any mist, there's none to work out.
+	g_clear_rooms.clear();
+	bool misty = false;
+	for (size_t i = 0; i < g_rooms.size(); i++) {
+		if (g_rooms[i].fog == 0) { if (room_seen(static_cast<int>(i)) || static_cast<int>(i) == g_eye_room) g_clear_rooms.push_back(&g_rooms[i]); }
+		else misty |= room_seen(static_cast<int>(i)) || static_cast<int>(i) == g_eye_room;
 	}
-	g_fog_sigma *= want;
+	misty |= room_seen(-1);
+	if (!misty) g_fog_sigma = 0;
 	g_haze_sigma = std::max(g_haze_density * g_fog, 1e-9f);
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
@@ -1721,13 +1718,39 @@ struct FogSpan { float a, b; };
 // Which part of a ray is inside the hill and which is outside. The air is different: inside it's mist lit by the
 // lamps, outside it's thin haze lit by the sun. The only way between them is the tunnel mouth.
 struct FogWay { FogSpan in, out; };
+// The mist inside, less the rooms with clear air: a ray from mist into one stops catching mist at its doorway, and
+// one starting in one starts catching it where it leaves. (One through a clear room and out again into mist keeps
+// only the near part: rare, and it hardly shows.)
+static inline FogSpan clear_out(const Vec3& o, const Vec3& r, FogSpan s)
+{
+	for (const Room* R : g_clear_rooms) {
+		if (s.b <= s.a) break;
+		float lo = s.a, hi = s.b;
+		for (int k = 0; k < 3 && lo < hi; k++) {
+			const float d = k == 0 ? r.x : k == 1 ? r.y : r.z, p = k == 0 ? o.x : k == 1 ? o.y : o.z;
+			const float a = k == 0 ? R->lo.x : k == 1 ? R->lo.y : R->lo.z, b = k == 0 ? R->hi.x : k == 1 ? R->hi.y : R->hi.z;
+			if (std::fabs(d) < 1e-9f) { if (p < a || p > b) hi = lo; continue; }
+			float t0 = (a - p) / d, t1 = (b - p) / d; if (t0 > t1) std::swap(t0, t1);
+			lo = std::max(lo, t0); hi = std::min(hi, t1);
+		}
+		if (lo >= hi) continue;
+		if (lo <= s.a) s.a = hi;		// starts in it
+		else s.b = lo;					// goes into it
+	}
+	if (s.b < s.a) s.b = s.a;
+	return s;
+}
 static inline FogWay fog_way(const Vec3& o, const Vec3& r, float T, bool starts_in, const ZRay_Object* hit)
 {
-	if (!g_ground.on) return g_fog_sun ? FogWay{ { 0,0 }, { 0,T } } : FogWay{ { 0,T }, { 0,0 } };
-	const bool ends_in = hit && hit->indoors;
-	if (starts_in == ends_in) return starts_in ? FogWay{ { 0,T }, { 0,0 } } : FogWay{ { 0,0 }, { 0,T } };
-	const float t = std::min(std::max((g_ground.mouth_z - o.z) / r.z, 0.0f), T);
-	return starts_in ? FogWay{ { 0,t }, { t,T } } : FogWay{ { t,T }, { 0,t } };
+	FogWay w;
+	if (!g_ground.on) w = g_fog_sun ? FogWay{ { 0,0 }, { 0,T } } : FogWay{ { 0,T }, { 0,0 } };
+	else {
+		const bool ends_in = hit && hit->indoors;
+		if (starts_in == ends_in) w = starts_in ? FogWay{ { 0,T }, { 0,0 } } : FogWay{ { 0,0 }, { 0,T } };
+		else { const float t = std::min(std::max((g_ground.mouth_z - o.z) / r.z, 0.0f), T); w = starts_in ? FogWay{ { 0,t }, { t,T } } : FogWay{ { t,T }, { 0,t } }; }
+	}
+	if (!g_clear_rooms.empty() && w.in.b > w.in.a) w.in = clear_out(o, r, w.in);
+	return w;
 }
 
 // Where a ray is inside a cone with its tip at the lamp. q = from the lamp to the start of the ray.
@@ -4887,11 +4910,6 @@ void load_world(void)
 			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
 			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
-			if (j.hasKey("fog ramp")) {		// [ [x, z, fog], [x, z, fog] ]: across the room the mist goes from one to the other
-				auto num = [](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
-				for (int e = 0; e < 2; e++) for (int k = 0; k < 3; k++) R.ramp[e][k] = num(j["fog ramp"][e][k]);
-				R.ramps = true;
-			}
 			g_rooms.push_back(R);
 			if (j.hasKey("trim") && !j["trim"].ToBool())		// no glowing strip along this room's walls
 				for (auto& o : g_objects) if (o.trim) {

@@ -543,6 +543,8 @@
 		{"type": 1, "desc": "ship light 6", "material": "ship light", "s": [-3635.0, -121.0, -44.0], "da": [110.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 0.9, 0.78, 0.0], "texture": -1, "uvm": [1, 1]},
 		{"type": 1, "desc": "ship light 7", "material": "ship light", "s": [-3635.0, -121.0, 156.0], "da": [110.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 0.9, 0.78, 0.0], "texture": -1, "uvm": [1, 1]},
 		{"type": 1, "desc": "ship light 8", "material": "ship light", "s": [-3635.0, -121.0, 356.0], "da": [110.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 0.9, 0.78, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "ship ceiling edge", "material": "ship wall", "s": [-3635.0, -122.0, -1244.0], "da": [0, 0, 1800.0], "db": [0, 7.5, 0], "colour": [0.5, 0.42, 0.38, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "ship ceiling edge", "material": "ship wall", "s": [-3525.0, -122.0, 556.0], "da": [0, 0, -1800.0], "db": [0, 7.5, 0], "colour": [0.5, 0.42, 0.38, 0.0], "texture": -1, "uvm": [1, 1]},
 		{"type": 1, "desc": "ship beam 0", "material": "ship wall", "s": [-3635.0, -115.0, -1228.0], "da": [110.0, 0, 0], "db": [0, 0, 18], "colour": [0.5, 0.42, 0.38, 0.0], "texture": -1, "uvm": [1, 1]},
 		{"type": 1, "desc": "ship beam 1", "material": "ship wall", "s": [-3635.0, -115.0, -1178.0], "da": [110.0, 0, 0], "db": [0, 0, 18], "colour": [0.5, 0.42, 0.38, 0.0], "texture": -1, "uvm": [1, 1]},
 		{"type": 1, "desc": "ship beam 2", "material": "ship wall", "s": [-3635.0, -115.0, -1128.0], "da": [110.0, 0, 0], "db": [0, 0, 18], "colour": [0.5, 0.42, 0.38, 0.0], "texture": -1, "uvm": [1, 1]},

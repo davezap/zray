@@ -399,3 +399,17 @@ shadows, and the planetarium and its hall have clear air.
 **Cost:** 6 to 8 ms on the walkway (mostly sky, which is just a look-up), 13 to 15 ms looking in from the sphere room.
 The rest of the world is unchanged (first room 23 to 24 ms). The hill now reaches further west to cover it, which
 makes start-up a little longer.
+
+### 15. A geodesic dome over the planetarium (21 Dec 2026)
+
+From outside, the planetarium now shows as a geodesic dome rising out of the hill: flat glassy panels on a pale
+frame, each panel catching the sky at its own angle. Inside, nothing changes.
+
+**How it's done (geodesic.h).** It's an ordinary ball to every ray, so it costs no more to hit than any other. Its
+material ("geodesic": strut width) makes shading use the flat panel's normal instead of the ball's: the panels are an
+icosahedron with each triangle cut into 64 (1280 panels). Which panel a point is in is looked up in a small cube of
+guesses made at start-up (a few ms), then made exact by stepping to a neighbour while the point lies outside the
+guess. Near a panel's edge is a strut: pale, and no reflection. The dome counts as outdoors even though its centre is
+inside the hill, so the sun lights it, and from deep inside the hill it's skipped like everything else outside.
+
+**Cost:** outside views 19 to 23 ms as before (it's one more ball, with one reflection); inside unchanged.

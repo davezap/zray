@@ -28,6 +28,7 @@
 #include "z_types.h"
 #include "z_helpers.h"
 #include "dome.h"
+#include "geodesic.h"
 #include "config.h"
 #include "engine.h"
 #include "neon.h"
@@ -2499,8 +2500,22 @@ static inline Colour<float> tank_sun(const ZRay_Object* F, const Vec3& ii, const
 	return { light.a, light.b * c * std::exp(-WATER_ABSORB[2] * L), light.g * c * std::exp(-WATER_ABSORB[1] * L), light.r * c * std::exp(-WATER_ABSORB[0] * L) };
 }
 
+Geodesic g_geodesic;		// the panels of any geodesic dome (see geodesic.h)
+
+// A ball's normal at ii, pointing in. For a geodesic dome, its panel's, and whether ii is on a strut.
+static inline Vec3 ball_normal(const ZRay_Object* o, const Vec3& ii, bool* strut = nullptr)
+{
+	const Vec3 n = (o->s - ii).unitary();
+	if (o->material.geodesic <= 0 || g_geodesic.tris.empty()) return n;
+	float in;
+	const Geodesic::Tri& T = g_geodesic.find(n * -1, in);
+	if (strut) *strut = in < o->material.geodesic;
+	return T.n * -1;
+}
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr)
 {
+	bool strut = false;		// on a geodesic dome's frame
 	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
@@ -2514,7 +2529,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	{
 		Vec3 sphere_n;
 		float tint = 1;
-		if (MyFace->pType == 2) sphere_n = (MyFace->s - ii).unitary();
+		if (MyFace->pType == 2) sphere_n = ball_normal(MyFace, ii, &strut);
 		else if (MyFace->pType == 3) sphere_n = -g_ground.up_at(ii, tint);
 		const Vec3& face_n = MyFace->pType == 1 ? MyFace->nu : sphere_n;
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
@@ -2657,9 +2672,9 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 
 	// Reflection: mix in what a ray bounced off the surface sees. The surface's own colour fades to make
 	// room, so a perfect mirror has none left.
-	if (mat.reflect > 0 && depth > 0 && weight * mat.reflect >= g_reflect_cutoff)
+	if (mat.reflect > 0 && !strut && depth > 0 && weight * mat.reflect >= g_reflect_cutoff)
 	{
-		Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
+		Vec3 n = MyFace->pType == 2 ? ball_normal(MyFace, ii) : MyFace->nu;
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 		const int v = px ? g_mirror_view_of[obj_id(MyFace)] : -1;
 		const bool faint = v >= 0 && px->grid && mat.reflect < 0.5f && !g_option_reflect_full;
@@ -2704,6 +2719,9 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.g += focused.g * pXColor.g * lit * MyFace->colour.g;
 		glow.b += focused.b * pXColor.b * lit * MyFace->colour.b;
 		own.r *= pXColor.r * k; own.g *= pXColor.g * k; own.b *= pXColor.b * k;
+	}
+	else if (strut) {		// the frame: plain pale metal
+		pixel.r += tpixel.r * 0.8f; pixel.g += tpixel.g * 0.8f; pixel.b += tpixel.b * 0.82f;
 	}
 	else {
 		pixel.r += tpixel.r * MyFace->colour.r;
@@ -4092,7 +4110,7 @@ static void load_hill(json::JSON& j, const Material& material)
 	g_objects.push_back(o);
 	G.object = &g_objects.back();
 	G.on = true;
-	for (auto& q : g_objects) if (q.pType != 3) q.indoors = G.inside(q.pType == 1 ? q.s + q.dA * 0.5f + q.dB * 0.5f : q.s);
+	for (auto& q : g_objects) if (q.pType != 3) q.indoors = q.material.geodesic <= 0 && G.inside(q.pType == 1 ? q.s + q.dA * 0.5f + q.dB * 0.5f : q.s);	// a dome stands out of the hill
 
 	for (auto& q : g_objects) {
 		if (q.pType == 3 || q.indoors || !q.casts_shadows || q.dA_len * q.dB_len > 1e6f) continue;		// the lawn only gets shadows
@@ -4501,6 +4519,8 @@ void load_world(void)
 		for (auto& o : g_objects) n += o.room >= 0;
 		printf("rooms: %zu, %d things in them\n", g_rooms.size(), n);
 	}
+
+	if (g_geodesic.tris.empty()) g_geodesic.build();
 
 	// The planetarium's dome (see dome.h): its sky is worked out once, here.
 	g_dome.on = false; g_dome.sky.clear(); g_dome_seen = false;

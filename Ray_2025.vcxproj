@@ -161,6 +161,7 @@
     <ClInclude Include="z_types.h" />
     <ClInclude Include="z_helpers.h" />
     <ClInclude Include="dome.h" />
+    <ClInclude Include="geodesic.h" />
     <ClInclude Include="config.h" />
     <ClInclude Include="z_math.h" />
     <ClInclude Include="engine.h" />

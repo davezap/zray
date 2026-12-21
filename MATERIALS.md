@@ -525,3 +525,7 @@ in the middle of the view (within 260) and you hold it at that distance as you w
 ball rolls on at the speed it was pulled. **Fixes:** a thing pushed into another room now belongs to that room (it
 vanished when you followed it, as the room it started in wasn't in view), and when it stops, the lamps near where it
 stopped (not those of the room it started in) work out their kept shadows again, so it casts a shadow there.
+
+**The hall from the Cornell box to the sphere room has the mist again**, so it no longer snaps on as you step back into
+the Cornell box: it comes on (and goes) at the sphere room's doorway instead. The hall 16 ms (from 13), looking from it
+into the sphere room 28 ms (from 19).

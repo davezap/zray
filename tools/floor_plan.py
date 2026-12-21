@@ -60,7 +60,7 @@ for L in world["lights"]:
 def label(text, x, z, f=font, col=(20, 20, 20)):
     px, pz = P(x, z); w = d.textlength(text, font=f); d.text((px - w / 2, pz - 9), text, fill=col, font=f)
 names = [("First room (start)", 0, 60), ("Hall", 0, -700), ("Neon sign hall", 150, -1100), ("Hall 3", 300, -2300),
-         ("Cornell box", -150, -1650), ("Hall to the spheres", -760, -1990), ("Sphere room", -1060, -844), ("Planetarium", -2700, -1250),
+         ("Cornell box", -340, -1650), ("Hall to the spheres", -760, -1990), ("Sphere room", -1060, -844), ("Planetarium", -2700, -1250),
          ("Tunnel", 500, -3150), ("Outside", 600, -3700), ("Water tank", 990, -4200)]
 for n, x, z in names: label(n, x, z, big, (235, 235, 245) if n == "Planetarium" else (20, 20, 20))
 label("neon sign", 0, -1240, small, (200, 0, 120))

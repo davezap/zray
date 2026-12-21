@@ -477,3 +477,10 @@ outdoor things, and the geodesic dome, seen from inside, hid the hall and the sp
 nowhere outside the rooms is always shut in, every room counts as inside the hill, and the geodesic dome is a shell
 that only shows from outside. Rooms are still only skipped when they can't be seen from the room you're in (the
 "sees" lists in world.json), never for distance. Far end of the walkway: 12.9 ms, from 14.3.
+
+**Signs, again.** EXIT is red and GALLERY pink (orange was lost against the sandy stone), the sign is narrower so
+both arrows are in the light, and the words' glass is thicker: as thick, for their size, as the zRay sign's.
+
+**Cornell box moved 190 west**, so the passage from the hall comes into the middle of its north wall, which is now
+two pieces, one each side of the doorway. The hall from it to the sphere room is 190 shorter; everything past that
+stays where it was. Cornell box 13 to 14 ms, the hall 12 ms, as before.

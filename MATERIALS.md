@@ -551,3 +551,20 @@ part.)
 the sky, so the mist took it as going outdoors past the clear rooms, and the dome looked grey with mist from the
 sphere room, then cleared as you stepped into the hall. It now counts as indoors. Also: the settings panel (Tab)
 starts hidden.
+
+### 20. A new way round (21 Dec 2026)
+
+The neon sign hall now runs straight on west to a dead end, and the sphere room's door opens off its north side at
+the end. The Cornell box sits along the south side of that hall with its whole north wall gone, so you look straight
+in from the hall, as in the classic picture; its green wall is whole now. The sphere room, the planet hall and the
+planetarium (with their lamps and the dome) moved 500 north to meet the hall, and the passage that went round the
+back of the Cornell box is gone. The new hall is a room of its own, "west hall", with the hallway's mist; the video
+comes up from nothing to full as you walk along it to the sphere room.
+
+| view | time |
+|---|---|
+| down the hall from the neon sign | 20 ms |
+| into the Cornell box from the hall | 18 ms |
+| along the hall, back east | 26.5 ms |
+| at the sphere room's door | 31 ms |
+| in the sphere room | 29 ms, looking out of its door 15 ms (as before, from the same spots) |

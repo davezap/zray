@@ -29,6 +29,7 @@
 #include "z_helpers.h"
 #include "dome.h"
 #include "geodesic.h"
+#include "physics.h"
 #include "video.h"
 #include "config.h"
 #include "engine.h"
@@ -787,13 +788,16 @@ struct LightLists {
 	std::vector<ShadowPlane> planes; std::vector<ZRay_Object*> spheres;			// every shadow caster
 	std::vector<ShadowPlane> st_planes; std::vector<ZRay_Object*> st_spheres;	// OPT 10: the ones that never move
 	std::vector<ZRay_Object*> glass;	// see-through balls: in none of the other lists
-	std::vector<ShadowPlane> dyn_planes; std::vector<ZRay_Object*> dyn_spheres;	// OPT 10: the ones that do (box, panda ball)
+	std::vector<ShadowPlane> dyn_planes; std::vector<ZRay_Object*> dyn_spheres;	// OPT 10: the ones that do (box, panda ball, balls you push)
+	std::vector<ShadowPlane> mov_planes; std::vector<int> mov_block;	// the sides of blocks you push, and which block (g_mov_blocks)
 	// For a ball being lit: the few still balls that can come between it and the lamp (by the ball's index; -1 = use
 	// st_spheres). A room full of balls would otherwise test every ball for every point on every ball.
 	std::vector<int32_t> ball_list_of; std::vector<std::vector<ZRay_Object*>> ball_lists;
 	const std::vector<ZRay_Object*>& st_spheres_for(const ZRay_Object* self) const;
 };
 std::vector<LightLists> g_light_shadowers;   // per active light: shadowers that can possibly block it
+struct MovBlock { Vec3 c; float R; bool moving; };
+std::vector<MovBlock> g_mov_blocks;			// a ball round each block you can push, this frame
 static inline int obj_id(const ZRay_Object* o);
 inline const std::vector<ZRay_Object*>& LightLists::st_spheres_for(const ZRay_Object* self) const
 {
@@ -1225,9 +1229,21 @@ static inline bool near_box(const Vec3& o, const Vec3& r, float r_len, float lam
 	return d.dot(d) <= reach * reach;
 }
 
+// Does the line from the lamp to the point pass near block b?
+static inline bool near_block(size_t b, const Vec3& o, const Vec3& r, float r_len, float lamp)
+{
+	const Vec3 oc = g_mov_blocks[b].c - o;
+	const float t = std::min(std::max(oc.dot(r) / (r_len * r_len), 0.0f), 1.0f);
+	const Vec3 d = r * t - oc;
+	const float reach = g_mov_blocks[b].R + lamp;
+	return d.dot(d) <= reach * reach;
+}
+
 static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
 {
 	const LightLists& L = g_light_shadowers[li];
+	for (size_t b = 0; b < g_mov_blocks.size(); b++) if (g_mov_blocks[b].moving && near_block(b, o, r, r_len, 0))
+		for (size_t k = 0; k < L.mov_planes.size(); k++) if (L.mov_block[k] == static_cast<int>(b) && L.mov_planes[k].obj != self && shadow_plane_hit(L.mov_planes[k], r)) return true;
 	if (near_box(o, r, r_len, 0)) for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self && shadow_plane_hit(P, r)) return true;
 	for (auto* sp : L.dyn_spheres) if (sp != self && shadow_sphere_hit(sp, o, r, r_len)) return true;
 	return false;
@@ -1241,6 +1257,11 @@ static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, f
 	float box = 0, vis = 1;
 	if (near_box(o, r, r_len, L.lamp)) for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self) box += plane_cover(P, r, L.lamp);
 	if (box >= 1) return 0;
+	for (size_t b = 0; b < g_mov_blocks.size(); b++) if (g_mov_blocks[b].moving && near_block(b, o, r, r_len, L.lamp)) {
+		float cover = 0;
+		for (size_t k = 0; k < L.mov_planes.size(); k++) if (L.mov_block[k] == static_cast<int>(b) && L.mov_planes[k].obj != self) cover += plane_cover(L.mov_planes[k], r, L.lamp);
+		vis *= 1 - std::min(cover, 1.0f);
+	}
 	for (auto* sp : L.dyn_spheres) if (sp != self) vis *= 1 - sphere_cover(sp, o, r, r_len, L.lamp);
 	return vis * (1 - box);
 }
@@ -1353,7 +1374,7 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 #ifdef ZRAY_SOFT_REFERENCE
 	if (soft && g_soft_samples) return reference_visible(MyLS, g_light_shadowers[li].lamp, r, len, MyFace);
 #endif
-	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && MyFace->pType == 1 && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace)) {
+	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && MyFace->pType == 1 && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace) && !MyFace->moving) {
 		ShadowMask& M = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(MyFace)];
 		int st = M.state.load(std::memory_order_acquire);
 		if (st == 0) {
@@ -1432,7 +1453,7 @@ static void bake_ao()
 {
 	auto t0 = std::chrono::steady_clock::now();
 	std::vector<const ZRay_Object*> walls;
-	for (auto& o : g_objects) if (o.pType == 1 && o.casts_shadows && !is_dynamic_object(&o)) walls.push_back(&o);
+	for (auto& o : g_objects) if (o.pType == 1 && o.casts_shadows && !is_dynamic_object(&o) && !o.movable) walls.push_back(&o);
 	g_ao.assign(g_objects.size(), AoGrid());
 
 	// Nearest thing from p along d, whichever way it faces. `back` = it was hit from behind.
@@ -2951,7 +2972,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 			unsigned lit = vbits(vgt(vld(f.v), zero)) & ((1u << n) - 1), near_it = 0;
 			const int Lidx = static_cast<int>(L - g_lights.data());
 			const ShadowMask* M = nullptr;
-			if (Q.lamp > 0 && g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && face->dA_len < BIG_PLANE && face->dB_len < BIG_PLANE && !is_dynamic_object(face)) {
+			if (Q.lamp > 0 && g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && face->dA_len < BIG_PLANE && face->dB_len < BIG_PLANE && !is_dynamic_object(face) && !face->moving) {
 				const ShadowMask& m = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(face)];
 				if (m.state.load(std::memory_order_acquire) == 2) M = &m;
 			}
@@ -2966,6 +2987,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 					return vbits(vand(on, vle(vadd(vadd(vmul(ex, ex), vmul(ey, ey)), vmul(ez, ez)), vmul(far_, far_))));
 				};
 				if (g_dyn_radius2 >= 0) near_it |= near_ball(g_dyn_centre, g_dyn_radius, Q.lamp, true);
+				for (const MovBlock& B : g_mov_blocks) if (B.moving) near_it |= near_ball(B.c, B.R, Q.lamp, true);
 				for (auto* sp : Q.dyn_spheres) near_it |= near_ball(sp->s, std::sqrt(sp->radius_squared) + 0.01f, Q.lamp, false);
 				for (auto* sp : Q.glass) near_it |= near_ball(sp->s, std::sqrt(sp->radius_squared) + 0.01f, Q.lamp, false);
 			}
@@ -3670,7 +3692,7 @@ void build_opt_lists()
 	g_light_shadowers.resize(g_lights_active.size());
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		auto& LL = g_light_shadowers[i];
-		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear(); LL.glass.clear();
+		LL.planes.clear(); LL.spheres.clear(); LL.st_planes.clear(); LL.st_spheres.clear(); LL.dyn_planes.clear(); LL.dyn_spheres.clear(); LL.glass.clear(); LL.mov_planes.clear(); LL.mov_block.clear();
 		Vec3 ls = g_lights_active[i]->s;
 		LL.lamp = g_lights_active[i]->size * g_soft_shadows;
 		LL.hill = g_ground.on && g_lights_active[i]->Type == 3;
@@ -3682,7 +3704,8 @@ void build_opt_lists()
 				if (D1 < 0) continue;	// plane only blocks rays from its front side (same test as original D>0)
 				if (const float reach = g_lights_active[i]->reach; reach > 0 && (D1 >= reach || (sr + o->dA * 0.5f + o->dB * 0.5f).length() - 0.5f * (o->dA_len + o->dB_len) >= reach)) continue;
 				LL.planes.push_back({ o->nu, o->dAu, o->dBu, D1, sr.dot(o->dAu), sr.dot(o->dBu), o->dA_len, o->dB_len, o });
-				(is_dynamic_object(o) ? LL.dyn_planes : LL.st_planes).push_back(LL.planes.back());
+				if (o->moving) { LL.mov_planes.push_back(LL.planes.back()); LL.mov_block.push_back(o->block); }
+				else (is_dynamic_object(o) ? LL.dyn_planes : LL.st_planes).push_back(LL.planes.back());
 			}
 			else if (o->material.glass > 0) LL.glass.push_back(o);
 			else {
@@ -3692,7 +3715,7 @@ void build_opt_lists()
 					if (d.dot(d) >= R * R) continue;
 				}
 				LL.spheres.push_back(o);
-				(is_dynamic_object(o) ? LL.dyn_spheres : LL.st_spheres).push_back(o);
+				(is_dynamic_object(o) || o->moving ? LL.dyn_spheres : LL.st_spheres).push_back(o);
 			}
 		}
 		// Each still ball's own short list: a ball can shade it only if it touches the tube from the lamp to it, as wide
@@ -3944,6 +3967,92 @@ inline void transform_camera()
 }
 
 
+// ---- Things you can push: see physics.h --------------------------------------------------------------------
+// world.json: "physics": { "balls in": [ rooms ], "blocks": [ the start of their parts' names ] }
+physics::World g_phys;
+std::vector<std::string> g_object_desc;		// what the world file called each thing ("desc")
+
+static void place_bodies();
+static void load_physics(json::JSON& world)
+{
+	g_phys = physics::World();
+	if (!world.hasKey("physics")) return;
+	json::JSON& P = world["physics"];
+	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+	std::vector<std::array<float, 6>> boxes;
+	if (P.hasKey("balls in") && world.hasKey("rooms")) for (auto& n : P["balls in"].ArrayRange())
+		for (auto& r : world["rooms"].ArrayRange()) if (r["name"].ToString() == n.ToString()) {
+			std::array<float, 6> b; for (int k = 0; k < 6; k++) b[k] = num(r["box"][k]); boxes.push_back(b);
+		}
+	for (size_t i = 0; i < g_objects.size(); i++) {
+		ZRay_Object& o = g_objects[i];
+		if (o.pType != 2 || o.material.glass > 0 || o.material.geodesic > 0 || o.material.emit > 0 || o.linked_light || is_dynamic_object(&o)) continue;		// not the lamps
+		bool in = false;
+		for (auto& b : boxes) in |= o.s.x > b[0] && o.s.x < b[3] && o.s.y > b[1] && o.s.y < b[4] && o.s.z > b[2] && o.s.z < b[5];
+		if (!in) continue;
+		physics::Body B; B.parts = { static_cast<int>(i) }; B.ball = true; B.r = std::sqrt(o.radius_squared);
+		B.c = { o.s.x, o.s.z }; B.top = o.s.y - B.r; B.bottom = o.s.y + B.r; B.mass = B.r * B.r * B.r;
+		g_phys.bodies.push_back(B); o.movable = true;
+	}
+	if (P.hasKey("blocks")) for (auto& n : P["blocks"].ArrayRange()) {
+		const std::string start = n.ToString();
+		physics::Body B; B.ball = false; B.top = 1e9f; B.bottom = -1e9f; B.mass = 1e5f;
+		int blocks = 0; for (auto& b : g_phys.bodies) blocks += !b.ball;
+		const ZRay_Object* lid = nullptr;
+		for (size_t at = 0; at < g_objects.size() && at < g_object_desc.size(); at++) {
+			ZRay_Object& o = g_objects[at];
+			if (g_object_desc[at].rfind(start, 0) != 0) continue;
+			if (o.pType != 1) continue;
+			B.parts.push_back(static_cast<int>(at)); o.movable = true; o.block = static_cast<int16_t>(blocks);
+			for (const Vec3& c : { o.s, o.s + o.dA, o.s + o.dB, o.s + o.dA + o.dB }) { B.top = std::min(B.top, c.y); B.bottom = std::max(B.bottom, c.y); }
+			if (std::fabs(o.nu.y) > 0.9f) lid = &o;
+		}
+		if (!lid) { for (int i : B.parts) { g_objects[i].movable = false; g_objects[i].block = -1; } printf("physics: %s has no top\n", start.c_str()); continue; }
+		const Vec3 m = lid->s + lid->dA * 0.5f + lid->dB * 0.5f;
+		B.c = { m.x, m.z };
+		B.u = { lid->dAu.x, lid->dAu.z }; B.v = { lid->dBu.x, lid->dBu.z };
+		B.half = { lid->dA_len / 2, lid->dB_len / 2 };
+		g_phys.bodies.push_back(B);
+	}
+	for (const ZRay_Object& q : g_objects) {		// the walls, as keep_out_of_walls() sees them
+		if (q.pType != 1 || q.movable || is_dynamic_object(&q) || std::fabs(q.nu.y) > 0.5f || (!q.casts_shadows && q.material.glass <= 0)) continue;
+		const Vec3& along = std::fabs(q.dA.y) < std::fabs(q.dB.y) ? q.dA : q.dB;
+		physics::Wall w;
+		w.a = { q.s.x, q.s.z }; w.b = { q.s.x + along.x, q.s.z + along.z };
+		w.top = q.s.y + std::min(q.dA.y, 0.0f) + std::min(q.dB.y, 0.0f); w.bottom = q.s.y + std::max(q.dA.y, 0.0f) + std::max(q.dB.y, 0.0f);
+		g_phys.walls.push_back(w);
+	}
+	printf("physics: %zu things to push, %zu walls\n", g_phys.bodies.size(), g_phys.walls.size());
+	place_bodies();
+}
+
+// Move each body's parts to where it is now.
+static void place_bodies()
+{
+	g_mov_blocks.clear();
+	for (const physics::Body& B : g_phys.bodies) if (!B.ball) {
+		const float h = (B.bottom - B.top) / 2;
+		g_mov_blocks.push_back({ { B.c.x, (B.top + B.bottom) / 2, B.c.z }, std::sqrt(B.half.x * B.half.x + B.half.z * B.half.z + h * h) + 1, !B.asleep });
+	}
+	for (physics::Body& B : g_phys.bodies) {
+		ZRay_Object& first = g_objects[B.parts[0]];
+		if (first.moving == B.asleep) {		// it's woken, or gone to sleep: the kept shadows of its room's lamps are out of date
+			for (int i : B.parts) g_objects[i].moving = !B.asleep;
+			for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {
+				if (g_lights[l].room != first.room && first.room >= 0) continue;
+				for (size_t k = 0; k < g_objects.size(); k++) {
+					ShadowMask& M = *g_masks[l * g_objects.size() + k];
+					if (M.state.load() == 0) continue;
+					M.state.store(0); M.lit.clear(); M.lit.shrink_to_fit(); M.edge.clear(); M.edge.shrink_to_fit();
+				}
+			}
+		}
+		if (B.moved.x == 0 && B.moved.z == 0) continue;
+		for (int i : B.parts) { g_objects[i].s.x += B.moved.x; g_objects[i].s.z += B.moved.z; }
+		B.moved = { 0, 0 };
+	}
+}
+
 struct CameraSpot { Vec3 s; float turn = 0, tilt = 0; };
 CameraSpot g_spot_in, g_spot_out;		// where key F1 goes
 
@@ -4005,6 +4114,25 @@ int bench_ray(Vec3 o, Vec3 r, float& dist, Colour<float>& seen)
 	dist = tl_hit;
 	seen.r += glow.r; seen.g += glow.g; seen.b += glow.b;
 	return hit ? obj_id(hit) : -1;
+}
+
+void bench_bodies() { int awake = 0; for (auto& B : g_phys.bodies) { awake += !B.asleep; if (!B.ball) printf("  block at %.0f %.0f\n", B.c.x, B.c.z); } printf("  %d awake\n", awake); }
+// For tests: walk from `from` to `to` at walking speed, pushing things, then wait `after` seconds while they roll on.
+// Says where you got to; `moved` gets how far each thing you can push ended up from where it started.
+Vec3 bench_push_walk(Vec3 from, const Vec3& to, float after, std::vector<float>& moved)
+{
+	std::vector<physics::V2> start; for (auto& B : g_phys.bodies) start.push_back(B.c);
+	Vec3 p = from;
+	const float dx = to.x - from.x, dz = to.z - from.z, len = std::sqrt(dx * dx + dz * dz), dt = 5.0f / 200;
+	for (int n = 0; n < static_cast<int>(len / 5) + 1; n++) {
+		p.x += 5 * dx / len; p.z += 5 * dz / len;
+		if (g_phys.push({ p.x, p.z }, 22, p.y - 10, p.y + 80, { 200 * dx / len, 200 * dz / len })) place_bodies();
+		keep_out_of_walls(p);
+		g_phys.step(dt); place_bodies();
+	}
+	for (float t = 0; t < after; t += 1.0f / 60) { g_phys.step(1.0f / 60); place_bodies(); }
+	moved.clear(); for (size_t i = 0; i < start.size(); i++) moved.push_back((g_phys.bodies[i].c - start[i]).len());
+	return p;
 }
 
 // For tests: walk in a straight line from `from` towards `to`, as the arrow keys would, and say where you got to.
@@ -4082,10 +4210,16 @@ void process_inputs(void)
 			const Vec3 was = g_camera_position;
 			g_camera_position.x += (fwd * sn + side * cs) * step / steps;
 			g_camera_position.z += (fwd * cs - side * sn) * step / steps;
+			if (!g_phys.bodies.empty() && dt > 0) {		// push whatever's in the way
+				const physics::V2 walk = { (fwd * sn + side * cs) * step / dt, (fwd * cs - side * sn) * step / dt };
+				if (g_phys.push({ g_camera_position.x, g_camera_position.z }, 22, g_camera_position.y - 10, g_camera_position.y + 80, walk)) place_bodies();
+			}
 			keep_out_of_walls(g_camera_position);
 			if (g_ground.on) walk_on_ground(was, g_camera_position);
 		}
 	}
+
+	if (!g_phys.bodies.empty() && dt > 0) { g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
@@ -4393,7 +4527,7 @@ void load_world(void)
 	if (world.hasKey("outside")) { json::JSON& c = world["outside"]; g_spot_out.s.fromJSON(c["s"]); g_spot_out.turn = static_cast<float>(c["turn"].ToFloat()); g_spot_out.tilt = static_cast<float>(c["tilt"].ToFloat()); }
 
 	g_objects.clear();
-	g_objects_cnt = 0;
+	g_objects_cnt = 0; g_object_desc.clear();
 	g_tanks.clear();
 	g_lights.clear();
 	g_lights_cnt = 0;
@@ -4553,6 +4687,8 @@ void load_world(void)
 
 		// A box is six planes sharing one material; its front face can have its own.
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
+		if (g_object_desc.size() < g_objects_cnt) g_object_desc.resize(g_objects_cnt);
+		for (z_size_t k = first; k < g_objects_cnt; k++) g_object_desc[k] = j.hasKey("desc") ? j["desc"].ToString() : std::string();
 		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }
 		if (t == 3) for (z_size_t k = first; k < g_objects_cnt; k++) if (g_objects[k].material.glass > 0) g_objects[k].casts_shadows = false;	// clear glass: the light goes through
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
@@ -4656,6 +4792,7 @@ void load_world(void)
 	}
 	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
 	if (g_sky_on) set_sun();
+	load_physics(world);
 	bake_ao();
 	g_bounce = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if

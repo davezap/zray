@@ -498,3 +498,23 @@ see, so it's a new material, "dark glass" ("backed": 1): only its reflection is 
 isn't a hall of mirrors of mirrors. The hall 25 to 26 ms (from 16), looking back at the sphere room from it 36 ms.
 **No trim in the sphere room** (`"trim": false` on a room). **The video's sound** now starts, from nothing, as you
 enter the hall from the Cornell box, and grows to 80% ("volume") at the sphere room's west door.
+
+### 19. Things you can push (21 Dec 2026)
+
+Walk into a ball in the sphere room and it rolls away, bounces off the walls and knocks the others about. Walk into
+one of the Cornell box's blocks and it slides along the floor in front of you, and stops when you stop. See
+physics.h: it's all seen from above (a ball is a circle, a block a rectangle that keeps its angle, a wall a line),
+in four small steps a frame. Two balls that meet share their speed as billiard balls do, losing a little; a ball
+loses about half its speed into a wall. world.json: "physics": { "balls in": [ rooms ], "blocks": [ names ] }.
+
+The renderer keeps the shadows of things that don't move (OPT 10), so a thing that's moving has its shadow traced
+each frame instead. Once it's been still for half a second it goes to sleep: the lamps in its room throw away their
+kept shadows and work them out again with it where it now is. So it's only slower while things are moving:
+
+| view | still | balls rolling | a moment as things go to sleep |
+|---|---|---|---|
+| sphere room | 26 ms | 30 to 33 ms | 48 to 50 ms |
+| Cornell box | 14 ms | 15 to 17 ms | |
+
+Not done: balls don't turn as they roll (they're mostly mirrors, so it hardly shows), blocks don't turn when pushed
+off-centre, and the light bounced off a block stays where it was worked out at the start.

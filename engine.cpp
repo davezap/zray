@@ -3989,7 +3989,10 @@ inline void transform_camera()
 			if (D.rooms[0] < 0 || D.rooms[1] < 0) continue;
 			const int mine = at == D.rooms[1] ? D.rooms[1] : D.rooms[0];
 			for (int b : D.leaves) for (int i : g_phys.bodies[b].parts) g_objects[i].room = static_cast<int8_t>(mine);
-			if (D.open <= 0 && (at == D.rooms[0] || at == D.rooms[1])) g_rooms_seen &= ~(1u << (at == D.rooms[0] ? D.rooms[1] : D.rooms[0]));
+			if (at != D.rooms[0] && at != D.rooms[1]) continue;
+			const int far_ = at == D.rooms[0] ? D.rooms[1] : D.rooms[0];
+			if (D.open <= 0) g_rooms_seen &= ~(1u << far_);
+			else g_rooms_seen |= g_rooms[far_].sees & ~ROOM_ELSEWHERE;		// open: through it, and on through the rooms it looks into
 		}
 	}
 

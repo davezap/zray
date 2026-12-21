@@ -4,6 +4,7 @@
 // with a short soft thump when it shuts.
 #include "sound.h"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,8 @@ struct Synth {
 			Whoosh w; w.opening = door_kind[k].load() == 1; w.vol = door_vol[k].load();
 			if (playing.size() < 6) playing.push_back(w);
 		}
+		// the doors that have finished go (an opening one ends at 0.55 s, a shutting one at 0.6 s)
+		playing.erase(std::remove_if(playing.begin(), playing.end(), [](const Whoosh& d) { return d.t >= (d.opening ? 0.55f : 0.6f); }), playing.end());
 		static const float NOTE[5] = { 41.2f, 41.45f, 82.4f, 123.5f, 164.9f }, LOUD[5] = { 0.30f, 0.26f, 0.16f, 0.07f, 0.035f };
 		for (int i = 0; i < frames; i++) {
 			hum += (want - hum) * ease;
@@ -70,10 +73,6 @@ struct Synth {
 					s += 0.6f * d.vol * std::sin(TAU * 70 * (d.t - 0.42f)) * (1 - k) * (1 - k);
 				}
 				l += s; r += s;
-			}
-			if (!playing.empty() && playing.front().t >= 0.6f) {
-				bool done = true; for (const Whoosh& d : playing) done &= d.t >= 0.6f;
-				if (done) playing.clear();
 			}
 			buf[2 * i] = std::max(-1.0f, std::min(1.0f, l * 0.6f));
 			buf[2 * i + 1] = std::max(-1.0f, std::min(1.0f, r * 0.6f));
@@ -139,6 +138,8 @@ bool sound_test_wav(const char* path)
 	auto run = [&](float seconds) { std::vector<float> b(size_t(seconds * RATE) * 2); S.make(b.data(), int(b.size() / 2)); all.insert(all.end(), b.begin(), b.end()); };
 	auto door = [&](bool opening) { const int n = S.door_n.load(); S.door_kind[n & 7].store(opening ? 1 : 2); S.door_vol[n & 7].store(0.9f); S.door_n.store(n + 1); };
 	run(0.3f); door(true); run(0.4f); S.hum_want.store(0.55f); run(1.3f); door(false); run(1.0f); run(3.0f);
+	S.hum_want.store(0); run(0.5f);
+	for (int k = 0; k < 10; k++) { door(k % 2 == 0); run(0.8f); }		// back and forth past a door: a whoosh every time
 	SDL_IOStream* f = SDL_IOFromFile(path, "wb");
 	if (!f) return false;
 	const uint32_t bytes = static_cast<uint32_t>(all.size() * 4);

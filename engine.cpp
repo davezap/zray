@@ -702,7 +702,7 @@ std::vector<ZRay_Object*> g_view_spheres;
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
 // wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
 // frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
-struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; };	// fog: times the world's while the eye is in it, -1 = as the world
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; float ramp[2][3] = {}; bool ramps = false; };	// ramp: the mist goes from ramp[0][2] at (x,z) ramp[0] to ramp[1][2] at ramp[1]	// fog: times the world's while the eye is in it, -1 = as the world
 std::vector<Room> g_rooms;
 int g_eye_room = -1;				// the room the eye is in this frame
 uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
@@ -1665,21 +1665,24 @@ struct FogLight {
 };
 std::vector<FogLight> g_fog_lights;		// per active light, rebuilt every frame
 float g_fog_sigma = 0;					// density this frame, 0 = off
-bool g_fog_snap = false;				// tests: no easing between rooms' mist
 
 static void build_fog()
 {
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
-	// A room with clear air (or thicker mist). Stepping from one to another, the mist thins or thickens over about a
-	// second rather than all at once, so you don't see it snap at the doorway.
-	const float want = g_eye_room >= 0 && g_rooms[g_eye_room].fog >= 0 ? g_rooms[g_eye_room].fog : 1;
-	static float now = -1; static auto last = std::chrono::steady_clock::now();
-	const auto tick = std::chrono::steady_clock::now();
-	const float dt = std::min(std::chrono::duration<float>(tick - last).count(), 0.25f); last = tick;
-	if (now < 0 || g_fog_snap) now = want;
-	else now = want + (now - want) * std::exp(-dt * 3);		// most of the way in a second
-	if (std::fabs(now - want) < 0.01f) now = want;
-	g_fog_sigma *= now;
+	// A room with clear air (or thicker mist). A room between two can ramp it, by how far along it you are, so
+	// that it's already as the next room has it when you step in, and there's nothing to see change at the doorway.
+	float want = 1;
+	if (g_eye_room >= 0) {
+		const Room& R = g_rooms[g_eye_room];
+		if (R.fog >= 0) want = R.fog;
+		if (R.ramps) {
+			const Vec3& e = g_camera_position;
+			const float a = std::hypot(e.x - R.ramp[0][0], e.z - R.ramp[0][1]), b = std::hypot(e.x - R.ramp[1][0], e.z - R.ramp[1][1]);
+			const float f = a + b > 0 ? std::min(a / (a + b) / 0.85f, 1.0f) : 0;		// done a little before the end: thin mist costs as much as thick
+			want = R.ramp[0][2] + (R.ramp[1][2] - R.ramp[0][2]) * f;
+		}
+	}
+	g_fog_sigma *= want;
 	g_haze_sigma = std::max(g_haze_density * g_fog, 1e-9f);
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
@@ -4884,6 +4887,11 @@ void load_world(void)
 			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
 			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
+			if (j.hasKey("fog ramp")) {		// [ [x, z, fog], [x, z, fog] ]: across the room the mist goes from one to the other
+				auto num = [](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+				for (int e = 0; e < 2; e++) for (int k = 0; k < 3; k++) R.ramp[e][k] = num(j["fog ramp"][e][k]);
+				R.ramps = true;
+			}
 			g_rooms.push_back(R);
 			if (j.hasKey("trim") && !j["trim"].ToBool())		// no glowing strip along this room's walls
 				for (auto& o : g_objects) if (o.trim) {

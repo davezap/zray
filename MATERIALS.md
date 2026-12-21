@@ -530,6 +530,8 @@ stopped (not those of the room it started in) work out their kept shadows again,
 the Cornell box: it comes on (and goes) at the sphere room's doorway instead. The hall 16 ms (from 13), looking from it
 into the sphere room 28 ms (from 19).
 
-**Mist eases between rooms.** Each room's mist still goes by the room your eye is in, but stepping from one room to
-another it now thins or thickens over about a second instead of at once, so it doesn't snap at a doorway either
-way. No cost.
+**Mist ramps along the hall.** (At first it eased over a second after a doorway; you still saw it change.) Now a room
+can have "fog ramp": [ [x, z, fog], [x, z, fog] ]: the mist goes from one to the other by how far along you are. The
+hall from the Cornell box goes from the full mist at its Cornell end to none just before the sphere room door, so
+both rooms are already as they should be when you step in. Hall: Cornell end 18 ms, halfway 20, at the corner looking
+into the sphere room 29, at the door 23.5 (thin mist costs as much as thick, so it's all gone a little before).

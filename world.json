@@ -14,7 +14,7 @@
 			"loud": [ "planetarium", "planet hall" ], "rising": { "room": [ "corridor", "spheres" ], "from": [ -590, -1810 ], "to": [ -1696, -844 ] }, "volume": 0.8 } },
 	"rooms": [
 		{ "name": "cornell", "box": [ -592, -102, -1902, -88, 102, -1398 ], "sees": [ "elsewhere" ] },
-		{ "name": "corridor", "box": [ -1122, -102, -1872, -588, 102, -1418 ], "sees": [ "cornell", "elsewhere" ] },
+		{ "name": "corridor", "box": [ -1122, -102, -1872, -588, 102, -1418 ], "sees": [ "cornell", "elsewhere" ], "fog ramp": [ [ -588, -1810, 1 ], [ -1060, -1482, 0 ] ] },
 		{ "name": "spheres", "box": [ -1698, -302, -1482, -422, 102, -206 ], "sees": [ "corridor" ], "fog": 0, "trim": false },
 		{ "name": "planet hall", "box": [ -1967, -102, -906, -1634, 102, -782 ], "sees": [ "spheres", "planetarium" ], "fog": 0 },
 		{ "name": "planetarium", "box": [ -3452, -660, -1596, -1948, 860, -92 ], "sees": [ "planet hall", "spheres" ], "fog": 0 }

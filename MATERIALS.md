@@ -529,3 +529,7 @@ stopped (not those of the room it started in) work out their kept shadows again,
 **The hall from the Cornell box to the sphere room has the mist again**, so it no longer snaps on as you step back into
 the Cornell box: it comes on (and goes) at the sphere room's doorway instead. The hall 16 ms (from 13), looking from it
 into the sphere room 28 ms (from 19).
+
+**Mist eases between rooms.** Each room's mist still goes by the room your eye is in, but stepping from one room to
+another it now thins or thickens over about a second instead of at once, so it doesn't snap at a doorway either
+way. No cost.

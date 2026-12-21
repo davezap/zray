@@ -375,19 +375,21 @@ corridor to the outside, it settles in about a second instead of jumping.
 
 > **Lesson:** metering the brightest pixel is metering the noise. Meter the picture, and let the highlights roll off.
 
-### 10. A grey room for glowing panels (21 Dec 2026)
+### 10. A Cornell box (21 Dec 2026)
 
-A demo room. Facing the neon sign, a doorway at the right-hand end of that hall leads down a short passage to a plain
-grey room (x -400 to 300, z -1400 to -1900). Its only light is four glowing panels, `"material": "glow panel"`
-(emit 1, cast 1.4, reach 450): red on the left wall, blue on the right, green at the back, warm white on the ceiling.
-In it are white and grey matte shapes, a block, a column and two balls, so you can see the colours fall on them,
-mix where two panels reach, and throw coloured shadows. The neon wall is 120 shorter for the doorway; its stone and
-the sign stay where they were.
+A demo room, after the classic test scene. Facing the neon sign, a doorway at the right-hand end of that hall leads
+down a short passage into it (x -400 to 100, z -1400 to -1900). The left wall is red, the right green, the rest white
+and matte, and its only light is one warm-white glowing panel in the ceiling (`"material": "glow panel"`: emit 1,
+cast 1.8, reach 460). On the floor are a tall block and a short one, each turned a little, built from five flat panels
+each. The light bounced off the coloured walls (change 8) tints the white floor and the sides of the blocks near them.
+The neon wall is 120 shorter for the doorway; its stone and the sign stay where they were.
 
-**Cost:** in the room, 14 to 18 ms. Elsewhere the room's planes and four lamps still cost a little, because nothing
-yet knows that a wall hides them: about 0.5 ms near the sign and 1.7 ms in the first room (22.2 to 23.9 ms).
-To keep that down, the panels reach 450, not 650: at 650 the red one reached into the sign's hall through the wall
-and had its shadows worked out there for nothing, costing 2 ms there.
+It started as a grey room with red, green, blue and white panels and four shapes; the Cornell box replaced it the
+same evening.
+
+**Cost:** in the box, about 13 ms. Elsewhere its planes and its lamp still cost a little, because nothing yet knows
+that a wall hides them: about 1 ms in the first room (22.2 to 23.3 ms) and 0.3 ms at the sign. The light's reach is
+kept short so it doesn't reach the sign's hall through the wall, where its shadows would be worked out for nothing.
 
 **Also:** a lamp with a reach is now skipped before any sums when every point being lit is out of its reach. Before,
 only its distance from the whole wall was checked, so a floor or ceiling that runs the length of the hill never

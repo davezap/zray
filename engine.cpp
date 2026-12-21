@@ -208,6 +208,7 @@ thread_local Camera gtl_camera;
 
 // user options.. ////////////
 // Mouse look. Main.cpp adds up movement while the mouse is captured; process_inputs() uses it once per frame.
+float g_walk_speed = 0;					// how fast you're walking now, eased (see process_inputs)
 float g_mouse_dx = 0, g_mouse_dy = 0;	// pixels since the last frame
 float g_mouse_sensitivity = 0.15f;		// degrees per pixel
 bool g_mouse_captured = false;
@@ -4414,10 +4415,23 @@ void process_inputs(void)
 	if (key_get(SDL_SCANCODE_DOWN) || key_get(SDL_SCANCODE_S)) fwd -= 1;
 	if (key_get(SDL_SCANCODE_RIGHT) || key_get(SDL_SCANCODE_D)) side += 1;
 	if (key_get(SDL_SCANCODE_LEFT) || key_get(SDL_SCANCODE_A)) side -= 1;
+	// Speed eases up to what the keys ask for and back down when they're let go (about a third of a second
+	// either way), so the camera glides rather than jerks: better to film.
+	{
+		static float vf = 0, vs = 0;		// forward and sideways speed now, in units of the walking speed
+		const float n = (fwd != 0 && side != 0) ? 0.7071f : 1.0f;			// no faster diagonally
+		const float tf = fwd * n * g_movement_multiplier, ts = side * n * g_movement_multiplier;
+		const float ease = 1 - std::exp(-dt / 0.12f);
+		vf += (tf - vf) * ease; vs += (ts - vs) * ease;
+		if (tf == 0 && std::fabs(vf) < 0.01f) vf = 0;
+		if (ts == 0 && std::fabs(vs) < 0.01f) vs = 0;
+		const float sp = std::sqrt(vf * vf + vs * vs);
+		fwd = sp > 0 ? vf / sp : 0; side = sp > 0 ? vs / sp : 0;
+		g_walk_speed = sp;
+	}
 	if (fwd != 0 || side != 0)
 	{
-		float step = 200.0f * g_movement_multiplier * dt;	// world units
-		if (fwd != 0 && side != 0) step *= 0.7071f;			// no faster diagonally
+		float step = 200.0f * g_walk_speed * dt;	// world units
 		float sn = static_cast<float>(MySin(g_camera_angle.y)), cs = static_cast<float>(MyCos(g_camera_angle.y));
 		const int steps = static_cast<int>(step / 10) + 1;		// short ones, so you can't step right through a wall
 		for (int k = 0; k < steps; k++) {

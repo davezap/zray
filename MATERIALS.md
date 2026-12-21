@@ -339,8 +339,8 @@ A material can now say `"metal": 1`. What a metal reflects takes on its colour, 
 gold, not white with a yellow tint. There are six: gold, silver, bronze, copper, aluminium and chrome. They differ in
 colour, in how much they reflect (aluminium 0.65 up to chrome 0.95) and in how tight their highlight is.
 
-They're shown in a new room: through the Cornell box's back wall, down a short passage, right along a corridor, into
-a room 1000 across and 400 high with dark walls, a pale satin floor, two tall mirrors and 18 metal balls of many
+They're shown in a new room: through a doorway at the far end of the Cornell box's right (green) wall, along a
+short hall that turns right, into a room 1000 across and 400 high with dark walls, a pale satin floor, two tall mirrors and 18 metal balls of many
 sizes. It's lit only by four glowing balls hanging in the air. These are ordinary lamps that may now be given a
 `"reach"` like a glowing panel's: they fade to nothing there, so nothing beyond costs anything, and they're drawn
 nearly white so they look like the light, not a cream ball.
@@ -362,3 +362,7 @@ air (`"fog": 0` in its entry in "rooms"); the sphere room and the corridor to it
 | across the room | 27 ms | 17.5 ms |
 | looking north | 35 ms | 21 ms |
 | from the doorway | 45 ms | 25 ms |
+
+**Moved, the same evening.** The door is now at the far end of the Cornell box's right wall, and the hall to the
+sphere room turns 90 degrees right into the south-east corner of the room, which moved north-east to meet it. The
+old doorway in the back wall is closed again.

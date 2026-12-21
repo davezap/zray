@@ -2566,6 +2566,20 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 {
 	bool strut = false;		// on a geodesic dome's frame
 	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
+	if (MyFace->material.glass > 0 && MyFace->pType == 1) {		// a thin pane of glass: see straight through it, darkened by its colour, plus a reflection that's faint face on and strong at a glance (Schlick)
+		const float g = MyFace->material.glass, f0 = (g - 1) / (g + 1), e = 1 - std::min(std::max(r.dot(MyFace->nu), 0.0f), 1.0f);
+		const float mirror = f0 * f0 + (1 - f0 * f0) * e * e * e * e * e, clear = 1 - mirror;
+		auto add = [&](const Vec3& p, const Vec3& dir, int left, float share, const Colour<float>& tint) {
+			Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+			trace_reflection(p, dir, nullptr, dist, left, weight * share, seen, shine);
+			Colour<float>& into = seen.a != 0 ? glow : pixel;
+			into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
+			glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
+		};
+		if (weight * clear >= g_reflect_cutoff) add(ii + r * 0.05f, r, depth, clear, MyFace->colour);	// looking through doesn't use up a bounce
+		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r - MyFace->nu * (2 * r.dot(MyFace->nu)), depth - 1, mirror, { 0, 1, 1, 1 });
+		return;
+	}
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;

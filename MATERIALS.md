@@ -438,3 +438,16 @@ straight ahead along the walkway, and you fly through the nebula as you walk. A 
 degree; any other shape is shown as the curved screen. "start" (seconds) begins part way in. Decoding 4K at 60
 frames a second takes about a third of 4 threads (3x faster than it plays, on its own). On the walkway 9 to 11 ms
 a frame with it, 7 to 8 with stars.
+
+### 17. A dark glass walkway (21 Dec 2026)
+
+The planetarium's walkway is now dark tinted glass: you see the video through it, darkened to about a third, with
+reflections of the railings, the door and the sky that grow stronger at a glance, and its two edges glow a faint
+cyan so you can see where it ends.
+
+**How it's done.** Flat glass is new: a plane whose material has "glass" (its refractive index) is a thin pane. A ray
+that hits it goes straight on, tinted by the pane's colour (a thin pane barely bends it, so there's no refraction to
+work out), plus a mirror ray weighted by Schlick's Fresnel, as for glass balls. Looking through doesn't use up a
+bounce. The walkway's underside is gone.
+
+**Cost:** on the walkway 12 to 21 ms, from 9 to 11 (every walkway pixel now traces two rays: through and reflected).

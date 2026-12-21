@@ -235,7 +235,7 @@ extern bool g_use_simd;
 Vec3 box_angle = { 0,0,0 };
 const z_size_t NONE = static_cast<z_size_t>(-1);
 z_size_t g_box_idx = NONE;		// spinning cube!! 
-static void swim();						// the whale (see Swimmers)
+static void flap();						// the whale's flippers (see Flippers)
 float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screens, the view at warp); set between frames
 // The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
 struct Starship {
@@ -364,7 +364,7 @@ void main_loop(ScreenPixel* src_pixels)
 	}
 
 
-	swim();
+	flap();
 	transform_camera();
 
 	// Check the number of requested threads is running and start them if not.
@@ -4104,65 +4104,54 @@ std::vector<std::string> g_object_desc;		// what the world file called each thin
 
 static void place_bodies();
 
-// ---- Swimmers ---------------------------------------------------------------------------------------------------
-// Something that swims by itself, such as the whale: a list of its parts (by the start of their names), where its head
-// is and how long it is. It glides slowly to and fro and up and down, and a wave runs down its body, barely moving the
-// head and swinging the tail most; the parts named in "turn" (the flukes) also tilt with the tail as it beats.
-struct Swimmer {
-	Vec3 head; float length = 600, beat = 6;
-	struct Part { int obj; Vec3 s, dA, dB; bool turn; };
+// ---- Flippers ---------------------------------------------------------------------------------------------------
+// Things that flap gently by themselves, such as the whale's flippers: a list of parts (by the start of their names),
+// along an animal whose body runs east to west through `body`. Each side's parts turn together about a line along
+// the body through their root (the part nearest the body), up and down by `angle` degrees, once every `beat` seconds.
+struct Flapper {
+	Vec3 body; float angle = 6, beat = 5;
+	struct Part { int obj; Vec3 s, dA, dB, pivot; float side; };
 	std::vector<Part> parts;
 };
-std::vector<Swimmer> g_swimmers;
+std::vector<Flapper> g_flappers;
 
-static void load_swimmers(json::JSON& world)
+static void load_flappers(json::JSON& world)
 {
-	g_swimmers.clear();
-	if (!world.hasKey("swimmers")) return;
+	g_flappers.clear();
+	if (!world.hasKey("flappers")) return;
 	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
-	for (auto& j : world["swimmers"].ArrayRange()) {
-		Swimmer W;
-		W.head = { num(j["head"][0]), num(j["head"][1]), num(j["head"][2]) };
-		if (j.hasKey("length")) W.length = num(j["length"]);
-		if (j.hasKey("beat")) W.beat = num(j["beat"]);
-		auto named = [&](const std::string& d, const char* key) {
-			if (!j.hasKey(key)) return false;
-			for (auto& n : j[key].ArrayRange()) if (d.rfind(n.ToString(), 0) == 0) return true;
-			return false;
-		};
-		for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) if (named(g_object_desc[i], "parts")) {
+	for (auto& j : world["flappers"].ArrayRange()) {
+		Flapper F;
+		F.body = { num(j["body"][0]), num(j["body"][1]), num(j["body"][2]) };
+		if (j.hasKey("angle")) F.angle = num(j["angle"]);
+		if (j.hasKey("beat")) F.beat = num(j["beat"]);
+		for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) {
+			bool in = false;
+			for (auto& n : j["parts"].ArrayRange()) in |= g_object_desc[i].rfind(n.ToString(), 0) == 0;
+			if (!in) continue;
 			ZRay_Object& o = g_objects[i];
-			W.parts.push_back({ static_cast<int>(i), o.s, o.dA, o.dB, named(g_object_desc[i], "turn") });
-			o.shades = false;		// moving shadows of 50 parts cost as much again as the room; it's lit from above, and its own shape shades it
+			F.parts.push_back({ static_cast<int>(i), o.s, o.dA, o.dB, o.s, o.s.z < F.body.z ? -1.0f : 1.0f });
+			o.shades = false;		// moving shadows are traced live, and cost; these are thin, and lit from above
 		}
-		if (!W.parts.empty()) g_swimmers.push_back(std::move(W));
+		for (auto& P : F.parts) for (auto& Q : F.parts)		// each side turns about its root
+			if (Q.side == P.side && std::fabs(Q.s.z - F.body.z) < std::fabs(P.pivot.z - F.body.z)) P.pivot = Q.s;
+		if (!F.parts.empty()) g_flappers.push_back(std::move(F));
 	}
 }
 
-// Once a frame, before it's drawn: where each part is now.
-static void swim()
+// Once a frame, before it's drawn.
+static void flap()
 {
-	if (g_swimmers.empty()) return;
-	static const float later = SDL_getenv("ZRAY_SWIM_T") ? static_cast<float>(SDL_atof(SDL_getenv("ZRAY_SWIM_T"))) : 0.0f;		// for tests: as if this many seconds on
+	if (g_flappers.empty()) return;
+	static const float later = SDL_getenv("ZRAY_FLAP_T") ? static_cast<float>(SDL_atof(SDL_getenv("ZRAY_FLAP_T"))) : 0.0f;		// for tests: as if this many seconds on
 	const float t = static_cast<float>(SDL_GetTicks() % 3600000) * 0.001f + later, TAU = 6.2831853f;
-	for (const Swimmer& W : g_swimmers) {
-		const float ph = TAU * t / W.beat;
-		const Vec3 drift = { 45 * std::sin(TAU * t / 41), 8 * std::sin(TAU * t / 13), 18 * std::sin(TAU * t / 59) };
-		auto wave = [&](float x) { const float u = std::min(std::max((W.head.x - x) / W.length, 0.0f), 1.2f); return (3 + 24 * u * u) * std::sin(ph - 2.4f * u); };
-		// the tail's tilt: how steeply the wave climbs there
-		const float tail = W.head.x - W.length, tilt = std::atan2(wave(tail + 20) - wave(tail - 20), 40.0f) * 1.6f, c = std::cos(tilt), s = std::sin(tilt);
-		const Vec3 pivot = { tail, 0, 0 };
-		for (const Swimmer::Part& P : W.parts) {
+	for (const Flapper& F : g_flappers) {
+		const float a = F.angle * 0.0174533f * std::sin(TAU * t / F.beat);
+		for (const Flapper::Part& P : F.parts) {
+			const float c = std::cos(a * P.side), s = std::sin(a * P.side);		// both sides up together
+			auto rot = [&](const Vec3& v) { return Vec3{ v.x, v.y * c - v.z * s, v.y * s + v.z * c }; };
 			ZRay_Object& o = g_objects[P.obj];
-			const float x = o.pType == 1 ? (P.s + P.dA * 0.5f + P.dB * 0.5f).x : P.s.x;
-			Vec3 at = P.s;
-			if (P.turn) {
-				auto rot = [&](const Vec3& v) { return Vec3{ v.x * c - v.y * s, v.x * s + v.y * c, v.z }; };
-				const Vec3 off = rot({ P.s.x - pivot.x, P.s.y - W.head.y, P.s.z });
-				at = { pivot.x + off.x, W.head.y + off.y, off.z };
-				o.dA = rot(P.dA); o.dB = rot(P.dB); o.pre_compute();
-			}
-			o.s = at + drift + Vec3{ 0, wave(x), 0 };
+			o.s = P.pivot + rot(P.s - P.pivot); o.dA = rot(P.dA); o.dB = rot(P.dB); o.pre_compute();
 		}
 	}
 }
@@ -5187,7 +5176,7 @@ void load_world(void)
 	if (world.hasKey("hill")) load_hill(world["hill"], read_material(world["hill"], "material"));
 	if (g_sky_on) set_sun();
 	load_physics(world);
-	load_swimmers(world);
+	load_flappers(world);
 	bake_ao();
 	g_bounce = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if

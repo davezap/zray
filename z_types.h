@@ -455,7 +455,7 @@ struct ZRay_Object
 	z_size_t linked_light = 0;
 	int32_t sign = -1;			// the neon sign on it, if any
 	bool movable = false;		// can be pushed about (see physics.h)
-	bool shades = true;			// blocks light from other things (a swimmer doesn't: see swim())
+	bool shades = true;			// blocks light from other things (flippers don't: see flap())
 	bool moving = false;		// and is on the move: its shadows are traced live, not kept
 	int16_t block = -1;			// and if it's part of a block, which one (g_mov_blocks)
 	bool trim = false;			// a wall standing on the floor: a glowing strip along its foot (see g_trim), indoors

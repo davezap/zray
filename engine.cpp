@@ -2820,6 +2820,7 @@ static void water_work(WaterFrame& W, float seconds, float depth)
 			W.hz[static_cast<size_t>(j) * G + i] += w.height * kz * c;
 		}
 	}
+	if (depth < 0) { W.light.clear(); W.depth = depth; return; }		// no sun gets there
 	// The sun's rays, bent at the surface, landing `depth` below it. Each lands on the light grid, shared between
 	// the four nearest points.
 	W.light.assign(static_cast<size_t>(C) * C, 0.0f); W.depth = depth;
@@ -2845,8 +2846,10 @@ void water_stop() { if (g_water_job.valid()) g_water_job.get(); }
 static void water_tick()
 {
 	extern bool shut_in(const Vec3& eye);
-	if (g_tanks.empty() || shut_in(g_camera.fp)) return;		// none, or none to be seen from deep in the hill
-	const float seconds = SDL_GetTicks() * 0.001f, depth = g_tanks[0].bottom - g_tanks[0].level;
+	// None, or none to be seen: from deep in the hill only one indoors can be, and only from near its room.
+	const bool deep = !g_tanks.empty() && shut_in(g_camera.fp);
+	if (g_tanks.empty() || (deep && !g_simple_tanks)) return;
+	const float seconds = SDL_GetTicks() * 0.001f, depth = deep ? -1 : g_tanks[0].bottom - g_tanks[0].level;
 	if (g_water_job.valid()) { g_water_job.get(); g_water_now ^= 1; }
 	else water_work(g_water[g_water_now], seconds, depth);
 	WaterFrame& next = g_water[g_water_now ^ 1];
@@ -3088,6 +3091,12 @@ static void tank_surface(const Vec3& r, const Vec3& ii, const ZRay_Object* F, fl
 	// that's bounce after bounce between it and the walls for every pixel. Deep water stands in for it, as it does
 	// for faint reflections; it's what that mirror mostly shows anyway.
 	if (depth > 0 && weight * mirror >= TANK_MIRROR_CUTOFF && part != TANK_WATER_UNDER) add(back, depth - 1, mirror, starts_wet, CLEAR);
+	else if (K.simple && part == TANK_WATER_UNDER) {		// indoors: the tank's own walls and depths, by how far off they are the way each ripple faces
+		Colour<float> seen = { 0, K.light.b * 0.25f, K.light.g * 0.2f, K.light.r * 0.1f }, shine = { 0,0,0,0 };
+		const Vec3 m2 = Vec3{ m.x * 2.5f, m.y, m.z * 2.5f }.unitary();		// ripples made steeper than they are, or from the floor of the bay the water looks still
+		through_water(K, water_left(K, ii, r - m2 * (2 * r.dot(m2))), seen, shine);
+		pixel.r += seen.r * mirror; pixel.g += seen.g * mirror; pixel.b += seen.b * mirror;
+	}
 	else guess(back, mirror, starts_wet);
 }
 // The sun on the bottom of a tank, or on anything under its water: bent into bright lines by the waves, and coloured by the water it came through.
@@ -4629,6 +4638,11 @@ struct Flapper {
 	std::vector<Part> parts;
 	struct Blade { int obj; float side; };		// a fin (see fin.h): it turns about its own root, and bends as it goes
 	std::vector<Blade> fins;
+	// Or a tail ("tail": the parts' names): from `from` to `to` along x it bends up and down, `rise` at the end, the end a
+	// little behind the rest. Its balls ride up and down; its fins do too, and tip with the bend.
+	bool tail = false; float from = 0, to = 0, rise = 12;
+	struct Bead { int obj; Vec3 s; };
+	std::vector<Bead> beads;
 };
 std::vector<Flapper> g_flappers;
 
@@ -4642,6 +4656,17 @@ static void load_flappers(json::JSON& world)
 		F.body = { num(j["body"][0]), num(j["body"][1]), num(j["body"][2]) };
 		if (j.hasKey("angle")) F.angle = num(j["angle"]);
 		if (j.hasKey("beat")) F.beat = num(j["beat"]);
+		if (j.hasKey("tail")) {
+			F.tail = true; F.from = num(j["from"]); F.to = num(j["to"]); if (j.hasKey("rise")) F.rise = num(j["rise"]);
+			for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) {
+				bool in = false;
+				for (auto& n : j["tail"].ArrayRange()) in |= g_object_desc[i].rfind(n.ToString(), 0) == 0;
+				ZRay_Object& o = g_objects[i];
+				if (in && o.pType == 2) F.beads.push_back({ static_cast<int>(i), o.fin >= 0 ? g_fins[o.fin].root : o.s });
+			}
+			g_flappers.push_back(std::move(F));
+			continue;
+		}
 		for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) {
 			bool in = false;
 			for (auto& n : j["parts"].ArrayRange()) in |= g_object_desc[i].rfind(n.ToString(), 0) == 0;
@@ -4664,6 +4689,21 @@ static void flap()
 	static const float later = SDL_getenv("ZRAY_FLAP_T") ? static_cast<float>(SDL_atof(SDL_getenv("ZRAY_FLAP_T"))) : 0.0f;		// for tests: as if this many seconds on
 	const float t = static_cast<float>(SDL_GetTicks() % 3600000) * 0.001f + later, TAU = 6.2831853f;
 	for (const Flapper& F : g_flappers) {
+		if (F.tail) {
+			const float w = TAU * t / F.beat, LAG = 0.9f;
+			for (const Flapper::Bead& B : F.beads) {
+				ZRay_Object& o = g_objects[B.obj];
+				const float s = std::max((B.s.x - F.from) / (F.to - F.from), 0.0f), up = F.rise * s * s * std::sin(w - LAG * s);
+				if (o.fin < 0) { o.s.y = B.s.y - up; continue; }
+				Fin& f = g_fins[o.fin];
+				const float slope = F.rise * (2 * s * std::sin(w - LAG * s) - LAG * s * s * std::cos(w - LAG * s)) / std::fabs(F.to - F.from);
+				f.root = { B.s.x, B.s.y - up, B.s.z };
+				f.tip(std::atan(slope) * (F.to < F.from ? -1 : 1));
+				f.flex = 0.6f * F.rise * std::cos(w - LAG * s);		// the tips trail behind
+				f.set_box(); o.s = f.middle(); o.radius_squared = f.radius() * f.radius();
+			}
+			continue;
+		}
 		const float a = F.angle * 0.0174533f * std::sin(TAU * t / F.beat);
 		for (const Flapper::Blade& B : F.fins) {
 			ZRay_Object& o = g_objects[B.obj]; Fin& f = g_fins[o.fin];

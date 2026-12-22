@@ -832,3 +832,27 @@ Milliseconds a frame, desktop, 24 threads. "After" has entry 25's fix in it too:
 | Out of the lift into the dock | | 18.7 |
 | The dock | | 21.5 to 24.4 |
 | In the shuttle | | 27.1 |
+
+### 27. The whale's tail, and water that moves (22 Dec 2026)
+
+**The tail.** The flukes were flat pieces; now they're two fins like the flippers (entry 24): thick, swept back, dark
+above and pale beneath. The last third of the body bends gently up and down, 16 units at the end, once every 7 seconds,
+with the fluke tips trailing. The rest of her stays put. It's the `"tail"` line of world.json's `"flappers"`. The part
+that moves no longer casts a shadow, because the walls' shadows are kept from start-up and would stay where they were.
+
+**The water.** The surface over the whale was dead still: waves were only worked out when the outdoor pool could be seen.
+Now they're worked out in the cargo bay too, so the lamps above ripple. Where the surface acts as a mirror, it shows the
+tank's depths by how far off they are the way each ripple faces, without following a ray. Those ripples are drawn 2.5
+times steeper than they are, or the water looks still from the bay's floor.
+
+Milliseconds a frame, best of four runs each, desktop:
+
+| | Before | After |
+|---|---|---|
+| Coming into the bay | 29.7 | 27.5 |
+| Looking up from the glass | 28.3 | 27.4 |
+| A flipper filling the view | 32.5 | 32.6 |
+| The tail | 29.4 | 26.9 |
+| Up at the water | 34.4 | 35.7 |
+| The starting room | 30.7 | 30.7 |
+| Outdoors | 10.4 | 10.3 |

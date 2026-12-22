@@ -87,6 +87,14 @@ struct Fin {
 		along = rot(along0); front = rot(front0); up = rot(up0);
 	}
 
+	// Tipped by `a` radians about a level line across the body (the world's z): its front edge up, for a tail's fins.
+	void tip(float a)
+	{
+		const float c = std::cos(a), s = std::sin(a);
+		auto rot = [&](const Vec3& v) { return Vec3{ v.x * c + v.y * s, v.y * c - v.x * s, v.z }; };
+		along = rot(along0); front = rot(front0); up = rot(up0);
+	}
+
 	// Where a ray (r is unit) first meets it, if nearer than `most`; 0 = it doesn't.
 	float hit(const Vec3& o, const Vec3& r, float most) const
 	{

@@ -6,6 +6,7 @@
 //   "made:console"  four control screens (each a quarter of the picture): dark glass with lit buttons, graphs, a
 //                   wave, a dial and rows of codes. Its alpha says what blinks: 255 = steady, less = which blinker.
 //   "made:flipper"  a humpback's flipper (see Fin::uv): pale, blotched dark on top.
+//   "made:fluke"    half of its tail (the same way round): dark on top, pale beneath with a dark edge.
 //   "made:krill"    the sign over the whale tank's red button.
 //   "made:lift"     a lift's buttons, and the shuttle's name; "made:dock" the signs round the lift and the shuttle dock;
 //                   "made:dockfloor" the dock's floor.
@@ -227,8 +228,8 @@ inline void draw_dock_floor(Canvas& C)
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
-	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:whale" && name != "made:lift" && name != "made:dock" && name != "made:dockfloor") return false;
-	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
+	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:fluke" && name != "made:whale" && name != "made:lift" && name != "made:dock" && name != "made:dockfloor") return false;
+	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" || name == "made:fluke" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
 	else if (name == "made:lift") {		// left, the buttons; right, what's over them ("you are here") and the shuttle's name
@@ -268,7 +269,7 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 			for (int y = 150; y < 240; y++) for (int x = -100; x <= 100; x++) C.put(int(ax) + x, y, INK[0], INK[1], INK[2], (240 - y) * 0.85f - std::fabs(float(x)));
 		}
 	}
-	else if (name == "made:flipper") {		// across: from the body to the tip. Down: the top from its back edge to its front, then underneath, back again
+	else if (name == "made:flipper" || name == "made:fluke") {		// across: from the body to the tip. Down: the top from its back edge to its front, then underneath, back again
 		auto noise = [](float x, float y, uint32_t s) {		// smooth, 0 to 1
 			const int ix = int(std::floor(x)), iy = int(std::floor(y)); float u = x - ix, v = y - iy; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
 			auto h = [&](int a, int b) { return rnd01(hash(uint32_t(a + 1000), uint32_t(b + 1000)), s); };
@@ -279,7 +280,11 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 			const float edge = std::fabs(v - 0.5f) * 2;		// 0 at the front edge, 1 at the back
 			const float n = 0.55f * noise(u * 14, v * 9, 1) + 0.3f * noise(u * 34, v * 22, 2) + 0.15f * noise(u * 90, v * 60, 3);
 			float dark = top ? 1.15f - 2.1f * u + 0.5f * edge : 0.35f - 2.2f * u;		// dark where it joins the body, further along on top
-			dark = std::min(std::max((dark + (n - 0.5f) * 2.4f) * 1.6f, 0.0f), top ? 0.95f : 0.6f);
+			if (name == "made:fluke") {
+				const float rim = std::max(std::max(edge - 0.7f, 0.0f) / 0.3f, std::max(0.12f - edge, 0.0f) / 0.12f);
+				dark = top ? 2.0f : 0.05f + 0.9f * rim + std::max(u - 0.8f, 0.0f) * 3 + std::max(0.2f - u, 0.0f) * 4;
+			}
+			dark = std::min(std::max((dark + (n - 0.5f) * 2.4f) * 1.6f, 0.0f), top ? 0.95f : name == "made:fluke" ? 0.9f : 0.6f);
 			const float fleck = std::max(noise(u * 120, v * 80, 4) - 0.8f, 0.0f) * 2;
 			const float k = std::min(std::max(dark, fleck), 1.0f), grain = 0.94f + 0.12f * noise(u * 200, v * 40, 5);
 			C.put(x, y, (150 - 118 * k) * grain, (154 - 119 * k) * grain, (156 - 114 * k) * grain, 1);

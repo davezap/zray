@@ -946,3 +946,18 @@ Milliseconds a frame, best of two runs each, desktop. "Boxes" is entry 29, "at f
 | In the cabin | 18.1 | 21.3 | 18.8 |
 
 The starting room is 30.5 before both entries and 30.8 after. Starting up takes about 0.6 seconds longer.
+
+### 31. Two fixes: F1 in the sphere room, and balls taken outdoors (22 Dec 2026)
+
+**F1** put you 14 units behind the sphere room's wall. Now it's inside. handover\bench\places_t lands on every stop and
+walks eight ways from each: you can get about from all of them.
+
+**A ball taken outdoors** lost its shadow once it stopped. To save time, the lawn only looks for shadows near the things
+standing on it, and that area was worked out once, at the start. While a ball moves its shadow is traced separately, so it
+had one until it came to rest. The area is now worked out again whenever something stops or starts: outdoor_things() in
+engine.cpp. The sun's kept shadows on walls near the tunnel mouth are redone then too.
+
+A ball outdoors was also still lit as if it were in the hill, so the sun hardly touched it. Now it counts as outdoors.
+
+handover\bench\sunball_t puts three balls on the lawn and compares the picture before and after they stop: 6,927 pixels
+differed, now 67.

@@ -367,6 +367,7 @@ struct Ground
 
 	// The box round everything outside that casts a shadow. Most of the land isn't behind any of it.
 	float things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };		// low x, y, z, high x, y, z
+	float still_things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };	// the same without what can be pushed about (see outdoor_things() in engine.cpp)
 	bool behind_things(const Vec3& p, const Vec3& d, float spread) const
 	{
 		const float from[3] = { p.x, p.y, p.z }, dir[3] = { d.x, d.y, d.z }, reach = std::fabs(p.x - things[0]) + std::fabs(p.z - things[2]) + 4000, m = reach * spread;

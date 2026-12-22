@@ -4979,9 +4979,25 @@ static void load_physics(json::JSON& world)
 	place_bodies();
 }
 
+// The lawn only looks for shadows near the things standing on it (see Ground::behind_things()). A ball or block that has
+// been taken outside and come to rest is one of them. While it moves its shadow is traced apart from the rest.
+static void outdoor_things()
+{
+	Ground& G = g_ground;
+	if (!G.on) return;
+	std::copy(std::begin(G.still_things), std::end(G.still_things), G.things);
+	for (const physics::Body& B : g_phys.bodies) {
+		if (B.fixed || !B.asleep || g_objects[B.parts[0]].indoors) continue;
+		const float x = B.ball ? (B.bottom - B.top) / 2 : std::sqrt(B.half.x * B.half.x + B.half.z * B.half.z);
+		const float lo[3] = { B.c.x - x, B.top, B.c.z - x }, hi[3] = { B.c.x + x, B.bottom, B.c.z + x };
+		for (int k = 0; k < 3; k++) { G.things[k] = std::min(G.things[k], lo[k]); G.things[k + 3] = std::max(G.things[k + 3], hi[k]); }
+	}
+}
+
 // Move each body's parts to where it is now.
 static void place_bodies()
 {
+	bool settled = false;
 	g_mov_blocks.clear();
 	for (const physics::Body& B : g_phys.bodies) if (!B.ball) {
 		const float h = (B.bottom - B.top) / 2;
@@ -4992,12 +5008,13 @@ static void place_bodies()
 		ZRay_Object& first = g_objects[B.parts[0]];
 		if (first.moving == B.asleep) {		// it's woken, or gone to sleep where it is: the kept shadows of lamps near it are out of date
 			for (int i : B.parts) g_objects[i].moving = !B.asleep;
+			settled = true;
 			bounce_block(body);
 			const Vec3 at = { B.c.x, (B.top + B.bottom) / 2, B.c.z };
 			for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {
 				const Light& L = g_lights[l];
 				const float reach = L.reach > 0 ? L.reach : 2000;
-				if (L.Type == 3 || (L.s - at).length() > reach + 200) continue;
+				if (L.Type == 3 ? g_ground.inside(at) && g_ground.daylight(at.z) <= 0 : (L.s - at).length() > reach + 200) continue;		// the sun doesn't get deep into the hill
 				for (auto& M : g_smooth) M->forget(l);
 				for (size_t k = 0; k < g_objects.size(); k++) {
 					ShadowMask& M = *g_masks[l * g_objects.size() + k];
@@ -5011,8 +5028,10 @@ static void place_bodies()
 		B.moved = { 0, 0 };
 		if (B.fixed) continue;		// a door's leaves: see the rooms
 		const int room = g_rooms.empty() ? -1 : room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// it may have been pushed into another room
-		for (int i : B.parts) g_objects[i].room = static_cast<int8_t>(room);
+		const bool in = g_ground.on && g_ground.inside({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// or taken outside, where the sun is
+		for (int i : B.parts) { g_objects[i].room = static_cast<int8_t>(room); if (g_ground.on) g_objects[i].indoors = in; }
 	}
+	if (settled) outdoor_things();
 }
 
 // The spot of a mesh's face nearest to (x, z), seen from above, counting only what's between heights `top` and `bottom`.
@@ -5837,6 +5856,7 @@ static void load_hill(json::JSON& j, const Material& material)
 			G.things[k + 3] = std::max(G.things[k + 3], s[k] + std::max(u[k], 0.0f) + std::max(v[k], 0.0f) + R);
 		}
 	}
+	std::copy(std::begin(G.things), std::end(G.things), G.still_things);
 
 	// Which lamps inside can't be seen from anywhere in the mouth? Nothing outside needs to ask about those.
 	for (auto& L : g_lights) {

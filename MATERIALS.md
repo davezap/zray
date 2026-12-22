@@ -1157,3 +1157,13 @@ with 48 sides, smoothed: 771,784 triangles.
 - Can you get into one? 860 walks about the dock and 532 rolls of a ball: never.
 - Other rooms' pictures, clock held still: the same pixel for pixel, but for 28 pixels of the starting room, one step of 255
   off, and the planetarium's film seen from the sphere room.
+
+### 39. Smooth meshes seen from close up (22 Dec 2026)
+
+A smooth mesh is held by a ball, and a ray heading away from the ball's middle was taken to miss it. True from outside the
+ball, but a tall or long mesh has a big one, and close up you're in it: a pillar made as a mesh lost everything below eye
+level. Reflections did the same: there was a pink patch on the dock's floor by the shuttle's engine. Both are fixed, but for a few
+pixels along the edge of that patch.
+
+No change in frame times: every room within 0.4 ms of before, some up and some down. With the whole pillar drawn, the meshes in
+38 take 33.7 and 29.3 ms.

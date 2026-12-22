@@ -4366,7 +4366,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		if (each && tob->tube >= 0) { if (const float t = g_tubes[tob->tube].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }		// (its ball is no closer a fit, and you can be inside that)
 		Vec3 Lv = tob->s - o;
 		float b = r.dot(Lv);
-		if (b < 0) continue;
+		if (b < 0 && (tob->smooth < 0 || Lv.dot(Lv) > tob->radius_squared)) continue;		// behind you. But you can be inside the ball that holds a mesh
 		float disc = b * b - (Lv.dot(Lv) - tob->radius_squared);
 		if (disc < 0) continue;
 		if (tob->smooth >= 0) { float tri = 0; if (const float t = g_smooth[tob->smooth]->hit(o, r, R, tri); t > 0) { R = t; bestU = tri; MyFace = tob; } continue; }
@@ -4432,7 +4432,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		if (tob->tube >= 0) { if (const float t = g_tubes[tob->tube].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }		// (its ball is no closer a fit, and you can be inside that)
 		Vec3 Lv = tob->s - o;
 		float b = r.dot(Lv);
-		if (b < 0) continue;
+		if (b < 0 && (tob->smooth < 0 || Lv.dot(Lv) > tob->radius_squared)) continue;		// behind you. But you can be inside the ball that holds a mesh
 		float c = Lv.dot(Lv) - tob->radius_squared;
 		float disc = b * b - c;
 		if (disc < 0) continue;

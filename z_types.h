@@ -457,6 +457,7 @@ struct ZRay_Object
 	float cut = 0;				// how much of the far end of dA is missing at the far end of dB: 0 = nothing (a parallelogram), 1 = all (a triangle), between = a trapezium
 	bool mesh = false;			// one face of a mesh (see add_mesh() in engine.cpp)
 	bool skew = false;			// its corners aren't square
+	int16_t smooth = -1;		// a ball that only marks out a smooth mesh: which one (g_smooth, see mesh.h)
 	Colour<float> colour;
 	Vec3 n;
 	Vec3 nu;

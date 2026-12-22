@@ -913,3 +913,36 @@ Milliseconds a frame, best of two runs each, desktop:
 | The starting room | 30.2 | 30.4 |
 | The corridor | 33.2 | 33.9 |
 | Outdoors | 26.3 | 26.4 |
+
+### 30. Smooth meshes, and rounded engines for the shuttle (22 Dec 2026)
+
+The meshes above are flat-sided. Add `"smooth": 40` to a part and it's drawn as a curved surface: where two faces meet at
+less than 40 degrees, the edge between them disappears. `"biggest": 24.0` is the longest a triangle's side may be; longer
+ones are halved, as some of the light is worked out at the corners.
+
+Each smooth part is one object, whatever it's made of. Its triangles go in a tree of boxes, the one the hill uses, so a ray
+only tries a few of them. It throws and catches soft shadows, darkens corners, is lit by bounced light, shows in the
+floor, and you can't walk through it. It can't be glass or have a picture on it yet, and doesn't get in the way of bounced
+light. See mesh.h.
+
+The shuttle's engines were boxes with half a ball on the front. Now they're rounded, with a domed red cap and a glowing
+vent: 8,688 triangles in all.
+
+Three things made that affordable:
+
+- How much of each lamp gets to each corner is worked out once and kept, then blended across the triangle.
+- The shadow a mesh throws on a wall or floor takes 24 rays a spot, so it's kept with the wall's other shadows.
+- Once a frame, each mesh notes which lamps can't reach it, and which have nothing moving in between.
+
+Milliseconds a frame, best of two runs each, desktop. "Boxes" is entry 29, "at first" is before those three:
+
+| | Boxes | At first | Now |
+|---|---|---|---|
+| Outside, the right side | 25.1 | 31.1 | 27.0 |
+| Outside, the nose | 25.7 | 30.0 | 27.2 |
+| Close to an engine's front | 19.8 | 40.7 | 23.4 |
+| Close to an engine's side | 15.2 | 34.8 | 22.3 |
+| Behind her | 19.2 | 30.7 | 22.2 |
+| In the cabin | 18.1 | 21.3 | 18.8 |
+
+The starting room is 30.5 before both entries and 30.8 after. Starting up takes about 0.6 seconds longer.

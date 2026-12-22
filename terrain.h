@@ -64,10 +64,11 @@ struct TriangleTree
 {
 	std::vector<TreeNode> nodes; std::vector<TriBlock> blocks;
 	std::vector<WideNode> wide;
+	std::vector<int> ids;		// which triangle is in each lane of each block; -1 = none
 
 	void build(const std::vector<Tri>& tris)
 	{
-		nodes.clear(); blocks.clear();
+		nodes.clear(); blocks.clear(); ids.clear();
 		struct Box {
 			float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
 			void add(const float* a, const float* b) { for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], a[k]); hi[k] = std::max(hi[k], b[k]); } }
@@ -92,6 +93,7 @@ struct TriangleTree
 					B.px[l] = t.a.x; B.py[l] = t.a.y; B.pz[l] = t.a.z; B.ax[l] = e.x; B.ay[l] = e.y; B.az[l] = e.z; B.bx[l] = f.x; B.by[l] = f.y; B.bz[l] = f.z;
 				}
 				blocks.push_back(B);
+				for (int l = 0; l < TRI_LANES; l++) ids.push_back(from + l < to ? items[from + l].tri : -1);
 				return { ~static_cast<int>(blocks.size() - 1), all };
 			}
 			const int BINS = 16;
@@ -182,7 +184,8 @@ struct TriangleTree
 #endif
 
 	// Distance to the nearest triangle between tmin and R, or R if there's none. ANY: any of them will do.
-	template<bool ANY> float walk(const Vec3& o, const Vec3& r, float tmin, float R) const
+	// WHICH: also which block it's in (which() tells you the triangle).
+	template<bool ANY, bool WHICH = false> float walk(const Vec3& o, const Vec3& r, float tmin, float R, int* block = nullptr) const
 	{
 		if (wide.empty()) return R;
 		auto flip = [](float x) { return 1 / (std::fabs(x) < 1e-20f ? 1e-20f : x); };
@@ -196,6 +199,7 @@ struct TriangleTree
 				const float t = block_nearest(blocks[~at], o, r, tmin, R);
 #endif
 				if (ANY && t < R) return t;
+				if constexpr (WHICH) if (t < R) *block = ~at;
 				R = t;
 			}
 			else {
@@ -218,6 +222,21 @@ struct TriangleTree
 			do { if (!depth) return R; depth--; } while (stack[depth].in >= R);
 			at = stack[depth].node;
 		}
+	}
+
+	// The triangle in this block that the ray meets nearest to t along it.
+	int which(int block, const Vec3& o, const Vec3& r, float t) const
+	{
+		const TriBlock& B = blocks[block]; int best = -1; float off = 1e30f;
+		for (int k = 0; k < TRI_LANES; k++) {
+			const int id = ids[static_cast<size_t>(block) * TRI_LANES + k];
+			if (id < 0) continue;
+			TriBlock one = {};
+			one.px[0] = B.px[k]; one.py[0] = B.py[k]; one.pz[0] = B.pz[k]; one.ax[0] = B.ax[k]; one.ay[0] = B.ay[k]; one.az[0] = B.az[k]; one.bx[0] = B.bx[k]; one.by[0] = B.by[k]; one.bz[0] = B.bz[k];
+			const float s = block_nearest(one, o, r, 0, 1e30f);
+			if (std::fabs(s - t) < off || best < 0) { off = std::fabs(s - t); best = id; }
+		}
+		return best;
 	}
 };
 

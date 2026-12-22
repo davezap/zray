@@ -786,3 +786,13 @@ Milliseconds a frame, best of five runs each, desktop. The PC was busy on and of
 | From the far end | 28.5 | 30.5 |
 | A flipper filling the view ("under") | 30.3 | 35.3 |
 | The starting room | 32.5 | 32.7 |
+
+### 25. Physics no longer slows down as the world grows (22 Dec 2026)
+
+**Before:** every frame, four times over, each ball and block was tested in full against every wall in the world, near
+or far, and each test allocated memory. That was 3.9 ms a frame with the shuttle dock in, and it grew with every wall
+added anywhere: the cause of the corridor's 3 ms slowdown when the cargo bay went in. **After:** a wall that's
+nowhere near is passed over with four comparisons: 0.14 ms. (World::off_walls in physics.h.)
+
+**Checked:** pushing balls and blocks about in the rooms leaves all 28 bodies in exactly the same places
+(handover\bench\push_t).

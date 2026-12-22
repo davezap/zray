@@ -117,11 +117,14 @@ struct World {
 	// Push B out of the walls, and stop it going into them.
 	void off_walls(Body& B)
 	{
+		if (B.fixed) return;
+		const float far_ = (B.ball ? B.r : B.half.len()) + 1;		// all of it is within this of its middle
 		for (int pass = 0; pass < 3; pass++) {
 			bool any = false;
-			if (B.fixed) return;
 			for (const Wall& w : walls) {
 				if (!level(B, w.top, w.bottom)) continue;
+				// Nowhere near it: most walls, for every ball, four times a frame, so this has to be quick
+				if (std::min(w.a.x, w.b.x) > B.c.x + far_ || std::max(w.a.x, w.b.x) < B.c.x - far_ || std::min(w.a.z, w.b.z) > B.c.z + far_ || std::max(w.a.z, w.b.z) < B.c.z - far_) continue;
 				Shape line; line.corners = { w.a, w.b }; line.c = (w.a + w.b) * 0.5f;
 				V2 m; if (!separate(B.shape(), line, m)) continue;
 				B.nudge(m); any = true;

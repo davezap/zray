@@ -1088,7 +1088,7 @@ The screen is cut into 576 tiles, and each thread takes the next one when it's f
 bottom right, so a slow one could start last, with every other thread waiting for it. Dave's idea: time every tile, and hand
 them out slowest first on the next frame. What's left at the end is quick ones. See `order_tiles()`.
 
-A typical tile takes about 1 ms indoors and 0.4 to 0.7 outdoors. The slowest one takes 2 to 15 ms, up to 44% of a frame, but
+A typical tile takes about 1 ms indoors and 0.4 to 0.7 outdoors. The slowest one takes 2 to 15 ms, up to 46% of a frame, but
 it starts early now, so it fits and there's no need to split it. With a lot of sky, one of the slowest tiles was the last
 to finish in every frame, as the ground is at the bottom.
 
@@ -1108,3 +1108,52 @@ thread sits idle at the end of a frame, on average:
 | Cargo bay 2 (half of frames quicker) | 27.6 | 26.8 | 1.31 | 0.22 |
 
 The picture is the same, pixel for pixel, with the clock held still.
+
+### 38. Exact cylinders and capsules (22 Dec 2026)
+
+Pipes, rails and pillars as mathematical shapes, not meshes: round however close you get. A new kind of object in world.json:
+
+    { "type": 7, "desc": "a pillar", "a": [0,-400,0], "b": [0,100,0], "r": 24, "material": "matte", "colour": [0.5,0.5,0.5,0] }
+    { "type": 7, "desc": "a rail", "a": [0,30,0], "b": [0,30,200], "r": 4, "round": true, "material": "door metal", "colour": [0.7,0.5,0.2,0] }
+
+"a" and "b" are the middles of its two ends, at any angle, and "r" is how thick it is from the middle out. Without "round"
+the ends are flat; with it they're round, and reach r past a and b. It can have "texture" and "uvm" too. See tube.h.
+
+They're lit, shaded, bumped and mirrored like anything else, shade other things softly, get dark corners and bounced light,
+and stop you and anything you roll at them.
+
+**What they don't do:** be glass; throw shadows in the mist; get in the way of bounced light; or be pushed. One thinner than
+5 doesn't darken the corner where it meets a wall.
+
+**In the shuttle dock:** four pillars with collars under two of the beams, three pipes along the west wall, and a yellow
+handrail either side of the way to the shuttle. 27 shapes, made by dock.py. The F1 stop "the shuttle dock" shows them all.
+
+**Shadows.** The first version doubled the dock's frame, to 54 ms. A spot half in shadow is tested against everything that
+might be in the way, and thin things make a lot of half-shadow. Now the kept shadows also note which cylinders shade each
+patch, and where nothing else does, so those spots test one or two cylinders and no walls. Rays off mirrors test 8 cylinders
+at a time.
+
+Milliseconds a frame, desktop, best of several runs each (a tenth of frames were quicker). The meshes are the same 27 shapes
+with 48 sides, smoothed: 771,784 triangles.
+
+| | Without | Cylinders | As smooth meshes |
+|---|---|---|---|
+| Dock, from the F1 stop | 26.5 | 30.4 | 33.6 |
+| Dock, up against a pillar | 18.7 | 25.0 | 30.1 |
+| Bounced light, at the start | 5,800 | 7,400 | 19,100 |
+
+| Other rooms | Before | Now |
+|---|---|---|
+| Starting room | 35.7 | 35.5 |
+| Cornell room | 16.2 | 16.2 |
+| Sphere room | 33.0 | 33.1 |
+| Outdoors | 22.9 | 23.0 |
+| Cargo bay 2 | 27.2 | 27.1 |
+| Corridor | 32.0 | 31.5 |
+
+- Is the shape right? 39,994 rays at random cylinders and capsules against feeling the way along each ray in small steps:
+  24,272 hits, none missed, none false, none in the wrong place.
+- Are the shadows right? 4,944 spots against 1,000 rays a lamp: 0.013 of a lamp off on average, 38 off by more than 0.15.
+- Can you get into one? 860 walks about the dock and 532 rolls of a ball: never.
+- Other rooms' pictures, clock held still: the same pixel for pixel, but for 28 pixels of the starting room, one step of 255
+  off, and the planetarium's film seen from the sphere room.

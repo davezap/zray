@@ -33,6 +33,7 @@
 #include "physics.h"
 #include "krill.h"
 #include "fin.h"
+#include "tube.h"
 #include "video.h"
 #include "sound.h"
 #include "config.h"
@@ -197,6 +198,7 @@ static void frame_collect()
 // Scene definitions. ////////////////
 
 std::vector<ZRay_Object> g_objects;	// All objects
+std::vector<Tube> g_tubes;				// cylinders and capsules. Each belongs to a ball that holds it (ZRay_Object::tube)
 std::vector<Fin> g_fins;				// each belongs to a ball that holds it (ZRay_Object::fin)
 z_size_t g_objects_cnt;			// ...and number off
 
@@ -753,6 +755,9 @@ Vec3 lv = { 0,0,0 };
 // ---- OPT: per-frame lists built in transform_camera() ----
 std::vector<ZRay_Object*> g_view_planes;     // planes whose front face can be seen from the camera
 std::vector<ZRay_Object*> g_view_spheres;
+// The cylinders among them, laid out so a ray can be tested against several at once: most miss, and a miss is found quickly.
+struct ViewTubes { int n = 0, padded = 0; std::vector<float> ax, ay, az, dx, dy, dz, rr, mx, my, mz, RR; std::vector<ZRay_Object*> obj; };
+ViewTubes g_view_tubes; std::vector<ZRay_Object*> g_view_balls;		// and the rest of them
 
 // ---- Rooms ------------------------------------------------------------------------------------------
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
@@ -1049,9 +1054,15 @@ ZRAY_FN static inline int soa_first_hit(const ShadowPlanesSoA& S, const Vec3& r,
 #endif
 
 // Sphere shadow test (half-b quadratic). o = light, r = light-to-point, r_len = |r|.
+// (The same for the balls that only hold a smooth mesh or a cylinder. Apart, so the loops over plain balls stay short.)
+TUBE_APART static bool held_hit(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len)
+{
+	if (ball->smooth >= 0) return g_smooth[ball->smooth]->blocks(o, r);
+	return g_tubes[ball->tube].hit(o + r, r * (-1.0f / r_len), r_len) > 0;		// from the point to the lamp: the sun is too far off to start from
+}
 static inline bool shadow_sphere_hit(const ZRay_Object* MyObb, const Vec3& o, const Vec3& r, float r_len)
 {
-	if (MyObb->smooth >= 0) return g_smooth[MyObb->smooth]->blocks(o, r);
+	if ((MyObb->smooth & MyObb->tube) >= 0) return held_hit(MyObb, o, r, r_len);		// either: -1 is all ones
 	Vec3 dir = r * (1.0f / r_len);
 	Vec3 Lv = MyObb->s - o;
 	float b = dir.dot(Lv);			// half-b form
@@ -1141,7 +1152,15 @@ struct ShadowMask {
 	std::vector<uint64_t> lit;		// 1 bit per cell: 1 = lit (no static caster in the way), 0 = shadowed
 	std::vector<uint64_t> edge;		// 1 bit per cell: some neighbouring cell disagrees, so trace exactly here
 	std::vector<BYTE> curved;		// 255 * how much of the lamp the smooth meshes hide from each cell. Empty = none of it. That takes many rays to find out, so it's kept, not traced
-	void clear() { state.store(0); lit.clear(); lit.shrink_to_fit(); edge.clear(); edge.shrink_to_fit(); curved.clear(); curved.shrink_to_fit(); }
+	// Cylinders are thin and there may be many, so most of what they shade is half-shadow, and in half-shadow everything that
+	// might be in the way gets tested. So it's noted which of them shade each 8 x 8 cells, and where nothing else does.
+	std::vector<const Tube*> tubes;		// the ones that shade any of this. Empty = none, or more than 64: then they're tested like the rest
+	std::vector<uint64_t> tubes_at;		// per 8 x 8 cells: a bit for each of `tubes`
+	std::vector<uint64_t> tubes_only;	// 1 bit per cell: nothing but cylinders (and smooth meshes) hides any of the lamp from here
+	void clear() {
+		state.store(0); lit.clear(); lit.shrink_to_fit(); edge.clear(); edge.shrink_to_fit(); curved.clear(); curved.shrink_to_fit();
+		tubes.clear(); tubes.shrink_to_fit(); tubes_at.clear(); tubes_at.shrink_to_fit(); tubes_only.clear(); tubes_only.shrink_to_fit();
+	}
 	float curved_at(float u, float v) const {		// blended between the four nearest cells
 		if (curved.empty()) return 0;
 		const float x = std::min(std::max(u * resU - 0.5f, 0.0f), static_cast<float>(resU - 1)), y = std::min(std::max(v * resV - 0.5f, 0.0f), static_cast<float>(resV - 1));
@@ -1219,9 +1238,14 @@ static inline float plane_cover(const ShadowPlane& P, const Vec3& r, float lamp)
 	return std::max(0.0f, disc_inside(uD, hu) + disc_inside(lu - uD, hu) - 1) * std::max(0.0f, disc_inside(vD, hv) + disc_inside(lv - vD, hv) - 1);
 }
 
-static inline float sphere_cover(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
+TUBE_APART static float held_cover(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
 {
 	if (ball->smooth >= 0) return g_smooth[ball->smooth]->cover(o, r, r_len, lamp);
+	return g_tubes[ball->tube].cover(o + r, r * (-1.0f / r_len), r_len, lamp, disc_inside);
+}
+static inline float sphere_cover(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
+{
+	if ((ball->smooth & ball->tube) >= 0) return held_cover(ball, o, r, r_len, lamp);
 	Vec3 oc = ball->s - o;
 	float t = oc.dot(r) / (r_len * r_len);
 	if (t <= 0 || t >= 1) return 0;
@@ -1270,8 +1294,8 @@ ZRAY_FN static float static_planes_cover_simd(const LightLists& L, z_size_t li, 
 
 // Share of the lamp hidden by things that never move. Their shares are added: the sides of one thing, or
 // two walls that meet, sit next to each other in front of the lamp and don't overlap.
-// `curved`: count the smooth meshes too.
-static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self, bool curved = true)
+// `curved`: count the smooth meshes too. TUBES: and the cylinders.
+template<bool TUBES = true> static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self, bool curved = true)
 {
 	const LightLists& L = g_light_shadowers[li];
 	if (L.hill) {
@@ -1295,7 +1319,7 @@ static inline float static_cover(z_size_t li, const Vec3& o, const Vec3& r, floa
 		sum += c;
 	}
 	if (sum >= 1) return 1;
-	for (auto* sp : L.st_spheres_for(self)) if (sp->smooth < 0 ? sp != self : curved) sum += sphere_cover(sp, o, r, r_len, L.lamp);
+	for (auto* sp : L.st_spheres_for(self)) if (sp->smooth < 0 ? sp != self && (TUBES || sp->tube < 0) : curved) sum += sphere_cover(sp, o, r, r_len, L.lamp);
 	if (L.hill && sum < 1 && self->pType != 3 && !self->indoors && sun_behind_hill(o + r)) return 1;
 	return std::min(sum, 1.0f);
 }
@@ -1359,17 +1383,34 @@ static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const
 	M.resV = std::max(1, static_cast<int>(std::ceil(face->dB_len / g_shadow_texel)));
 	std::vector<BYTE> state(static_cast<size_t>(M.resU) * M.resV);	// 0 = lit, 1 = dark, 2 = partly
 	M.lit.assign((static_cast<size_t>(M.resU) * M.resV + 63) / 64, ~0ull);
+	const float lamp = g_light_shadowers[li].lamp;
+	if (lamp > 0 && !g_tubes.empty()) {
+		for (auto* sp : g_light_shadowers[li].st_spheres) if (sp->tube >= 0 && sp != face) M.tubes.push_back(&g_tubes[sp->tube]);
+		if (M.tubes.size() > 64) M.tubes.clear();
+	}
+	const int blocks = (M.resU + 7) / 8; uint64_t used = 0;
+	std::vector<BYTE> other;		// 1 = something besides a cylinder hides some of the lamp
+	if (!M.tubes.empty()) { other.assign(state.size(), 0); M.tubes_at.assign(static_cast<size_t>(blocks) * ((M.resV + 7) / 8), 0); }
 	for (int j = 0; j < M.resV; j++) {
 		float v = (j + 0.5f) / M.resV;
 		for (int i = 0; i < M.resU; i++) {
 			float u = (i + 0.5f) / M.resU;
-			Vec3 p = face->s + face->dA * u + face->dB * v;
+			Vec3 p = face->tube >= 0 ? g_tubes[face->tube].point(u, v) : face->s + face->dA * u + face->dB * v;
 			Vec3 r = p - lpos;
 			float bent = 0;
 			if (g_light_shadowers[li].lamp > 0 && !g_smooth.empty()) for (auto* sp : g_light_shadowers[li].st_spheres) if (sp->smooth >= 0) bent += sphere_cover(sp, lpos, r, r.length(), g_light_shadowers[li].lamp);
 			if (bent > 0) { if (M.curved.empty()) M.curved.assign(state.size(), 0); M.curved[static_cast<size_t>(j) * M.resU + i] = static_cast<BYTE>(std::lround(255 * std::min(bent, 1.0f))); }
-			float hidden = g_light_shadowers[li].lamp > 0 ? static_cover(li, lpos, r, r.length(), face, false) + bent : static_blocked(li, lpos, r, r.length(), face);
+			float hidden = lamp > 0 ? (M.tubes.empty() ? static_cover(li, lpos, r, r.length(), face, false) : static_cover<false>(li, lpos, r, r.length(), face, false)) + bent : static_blocked(li, lpos, r, r.length(), face);
 			size_t bit = static_cast<size_t>(j) * M.resU + i;
+			if (!M.tubes.empty()) {
+				other[bit] = hidden - bent > 0;
+				const float len = r.length(); const Vec3 to = r * (-1.0f / len); uint64_t by = 0;
+				for (size_t k = 0; k < M.tubes.size(); k++) if (const float c = M.tubes[k]->cover(p, to, len, lamp, disc_inside); c > 0) { hidden += c; by |= 1ull << k; }
+				if (by) {		// it may reach into the cells next to this one
+					used |= by;
+					for (int y = std::max(j - 1, 0) / 8; y <= std::min(j + 1, M.resV - 1) / 8; y++) for (int x = std::max(i - 1, 0) / 8; x <= std::min(i + 1, M.resU - 1) / 8; x++) M.tubes_at[static_cast<size_t>(y) * blocks + x] |= by;
+				}
+			}
 			state[bit] = hidden <= 0 ? 0 : hidden >= 1 ? 1 : 2;
 			if (hidden >= 1) {
 				M.lit[bit >> 6] &= ~(1ull << (bit & 63));
@@ -1389,6 +1430,17 @@ static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const
 				for (int di = -1; di <= 1; di++) if (state_at(i + di, j + dj) != c) { e = true; break; }
 			if (e) { size_t b = static_cast<size_t>(j) * M.resU + i; M.edge[b >> 6] |= 1ull << (b & 63); }
 		}
+	if (!M.tubes.empty()) {
+		if (!used) {		// none of them comes near: as if there were none, but don't test them again
+			M.tubes_at.clear(); M.tubes_at.shrink_to_fit();
+		}
+		M.tubes_only.assign(M.lit.size(), 0);
+		for (int j = 0; j < M.resV; j++) for (int i = 0; i < M.resU; i++) {
+			bool any = false;
+			for (int y = std::max(j - 1, 0); y <= std::min(j + 1, M.resV - 1); y++) for (int x = std::max(i - 1, 0); x <= std::min(i + 1, M.resU - 1); x++) any |= other[static_cast<size_t>(y) * M.resU + x] != 0;
+			if (!any) { const size_t b = static_cast<size_t>(j) * M.resU + i; M.tubes_only[b >> 6] |= 1ull << (b & 63); }
+		}
+	}
 	gatm_bake_cells += static_cast<long long>(M.resU) * M.resV;
 	gatm_bake_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -1401,6 +1453,20 @@ static inline int mask_lookup(const ShadowMask& M, float u, float v)
 	uint64_t bit = 1ull << (b & 63);
 	if (M.edge[b >> 6] & bit) return -1;
 	return (M.lit[b >> 6] & bit) ? 1 : 0;
+}
+
+// In half-shadow, on something with a mask that knows its cylinders: how much of the lamp the still things hide.
+TUBE_APART static float masked_cover(const ShadowMask& M, z_size_t li, const Vec3& o, const Vec3& r, float len, const ZRay_Object* face, float u, float v)
+{
+	const int i = std::min(static_cast<int>(u * M.resU), M.resU - 1), j = std::min(static_cast<int>(v * M.resV), M.resV - 1);
+	const size_t b = static_cast<size_t>(j) * M.resU + i;
+	float sum = M.tubes_only[b >> 6] >> (b & 63) & 1 ? 0.0f : static_cover<false>(li, o, r, len, face, false);
+	if (sum < 1 && !M.tubes_at.empty()) {
+		uint64_t near_ = M.tubes_at[static_cast<size_t>(j / 8) * ((M.resU + 7) / 8) + i / 8];
+		const Vec3 p = o + r, to = r * (-1.0f / len);
+		for (; near_ && sum < 1; near_ &= near_ - 1) sum += M.tubes[std::countr_zero(near_)]->cover(p, to, len, g_light_shadowers[li].lamp, disc_inside);
+	}
+	return std::min(sum, 1.0f);
 }
 
 #ifdef ZRAY_SOFT_REFERENCE
@@ -1516,7 +1582,7 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 #ifdef ZRAY_SOFT_REFERENCE
 	if (soft && g_soft_samples) return reference_visible(MyLS, g_light_shadowers[li].lamp, r, len, MyFace);
 #endif
-	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && MyFace->pType == 1 && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace) && !MyFace->moving) {
+	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && (MyFace->pType == 1 || MyFace->tube >= 0) && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace) && !MyFace->moving) {
 		ShadowMask& M = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(MyFace)];
 		int st = M.state.load(std::memory_order_acquire);
 		if (st == 0) {
@@ -1530,7 +1596,7 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 		if (st == 2) {
 			int m = mask_lookup(M, u, v);
 			if (soft) {
-				float vis = m < 0 ? 1 - static_cover(li, MyLS->s, r, len, MyFace, false) - M.curved_at(u, v) : static_cast<float>(m);
+				float vis = m < 0 ? 1 - (M.tubes.empty() ? static_cover(li, MyLS->s, r, len, MyFace, false) : masked_cover(M, li, MyLS->s, r, len, MyFace, u, v)) - M.curved_at(u, v) : static_cast<float>(m);
 				return vis > 0 ? vis * dynamic_visible(li, MyLS->s, r, len, MyFace) : 0;
 			}
 			bool stat = m == 0 || (m < 0 && static_blocked(li, MyLS->s, r, len, MyFace));
@@ -1642,6 +1708,18 @@ static void bake_ao()
 		for (auto* m : among) if (m->near_line(p, d * AO_REACH, 0)) t = m->tree.walk<false>(p, d, 0.05f, t);
 		return t;
 	};
+	// And the cylinders. Thin ones are left out: too few rays would find them, and that shows as blotches.
+	std::vector<const Tube*> tubes;
+	for (auto& o : g_objects) if (o.tube >= 0 && o.casts_shadows && o.shades && g_tubes[o.tube].r >= 5) tubes.push_back(&g_tubes[o.tube]);
+	auto tubes_near = [&](const Vec3& lo, const Vec3& hi, std::vector<const Tube*>& found) {
+		found.clear();
+		const float R = AO_REACH + 1;
+		for (auto* t : tubes) { Vec3 a, b; t->box(a, b); if (a.x < hi.x + R && b.x > lo.x - R && a.y < hi.y + R && b.y > lo.y - R && a.z < hi.z + R && b.z > lo.z - R) found.push_back(t); }
+	};
+	auto nearest_tube = [](const std::vector<const Tube*>& among, const Vec3& p, const Vec3& d, float t) {
+		for (auto* q : among) if (const float h = q->hit(p, d, t); h > 0) t = h;
+		return t;
+	};
 	auto meshes_near = [](const Vec3& lo, const Vec3& hi, std::vector<const SmoothMesh*>& found) {
 		found.clear();
 		const float R = AO_REACH + 1;
@@ -1664,7 +1742,7 @@ static void bake_ao()
 	std::atomic<size_t> next(0);
 	auto work = [&]() {
 		std::vector<const ZRay_Object*> close;		// only what's near enough to shade this row
-		std::vector<const SmoothMesh*> curved;
+		std::vector<const SmoothMesh*> curved; std::vector<const Tube*> pipes;
 		for (size_t n; (n = next.fetch_add(1)) < jobs.size();) {
 			const ZRay_Object* w = jobs[n].w; const int j = jobs[n].row;
 			const Vec3 from = w->s + w->dB * ((j + 0.5f) / G_rows(w));
@@ -1672,6 +1750,7 @@ static void bake_ao()
 			for (auto* q : walls) if (gap(from, w->dA, q->s, q->dA, q->dB) <= AO_REACH + 1) close.push_back(q);
 			const Vec3 to = from + w->dA;
 			meshes_near({ std::min(from.x, to.x), std::min(from.y, to.y), std::min(from.z, to.z) }, { std::max(from.x, to.x), std::max(from.y, to.y), std::max(from.z, to.z) }, curved);
+			tubes_near({ std::min(from.x, to.x), std::min(from.y, to.y), std::min(from.z, to.z) }, { std::max(from.x, to.x), std::max(from.y, to.y), std::max(from.z, to.z) }, pipes);
 			AoGrid& G = g_ao[obj_id(w)];
 			const Vec3 out = -w->nu, across = w->square_to_dA();
 			for (int i = 0; i < G.W; i++) {
@@ -1686,6 +1765,7 @@ static void bake_ao()
 					const Vec3 dir = w->dAu * d.a + across * d.b + out * d.n;
 					float t = nearest(close, p, dir, w, true, back);
 					if (!curved.empty()) t = nearest_mesh(curved, p, dir, t);
+					if (!pipes.empty()) t = nearest_tube(pipes, p, dir, t);
 					if (t < AO_REACH) { float f = 1 - t / AO_REACH; blocked += f * f; }
 				}
 				G.open[c] = static_cast<BYTE>(std::lround(255 * (1 - blocked / RAYS)));
@@ -1720,6 +1800,25 @@ static void bake_ao()
 			}
 		});
 		for (auto& th : pool) th.join();
+	}
+
+	for (Tube& T : g_tubes) {		// the cylinders' own spots
+		Vec3 lo, hi; T.box(lo, hi); const Vec3 size = hi - lo;
+		std::vector<const ZRay_Object*> close; std::vector<const SmoothMesh*> curved; std::vector<const Tube*> pipes;
+		for (auto* q : walls) if (gap(lo, { size.x, 0, 0 }, q->s, q->dA, q->dB) <= AO_REACH + 1 + size.y + size.z) close.push_back(q);
+		meshes_near(lo, hi, curved); tubes_near(lo, hi, pipes);
+		std::erase(pipes, &T);
+		for (size_t n = 0; n < T.spots(); n++) {
+			Vec3 p, out; T.spot(n, p, out);
+			const Vec3 from = p + out * 0.1f, a = (std::fabs(out.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(out).unitary(), b = out.cross_product(a);
+			float blocked = 0; bool back = false;
+			for (const Dir& d : dirs) {
+				const Vec3 dir = a * d.a + b * d.b + out * d.n;
+				const float t = nearest_tube(pipes, from, dir, nearest_mesh(curved, from, dir, nearest(close, from, dir, nullptr, true, back)));
+				if (t < AO_REACH) { const float f = 1 - t / AO_REACH; blocked += f * f; }
+			}
+			T.open[n] = 1 - blocked / RAYS;
+		}
 	}
 
 	// A grid point hidden under something (a poster on the wall) has no real answer, but blending would let it
@@ -1791,6 +1890,7 @@ static inline float openness(const ZRay_Object* face, const Vec3& p, const Vec3&
 {
 	if (face->pType == 3) return 1;
 	if (face->smooth >= 0) return g_smooth[face->smooth]->openness(u, v) * ((1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out)));
+	if (face->tube >= 0) return g_tubes[face->tube].openness(u, v) * ((1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out)));
 	const AoGrid& G = g_ao[obj_id(face)];
 	if (G.W) return G.at(u, v) * ((1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out)));
 	if (!is_dynamic_object(face)) return (1 - ball_blocks(g_ao_ball, p, out)) * (1 - ball_blocks(g_ao_box, p, out));	// no grid: a huge plane, or a ball
@@ -1890,7 +1990,7 @@ static void build_fog()
 			for (int e = 0; e < 5; e++) { F.x[e][k] = side[e].x; F.y[e][k] = side[e].y; F.z[e][k] = side[e].z; F.eye[e][k] = side[e].dot(eye) - (e ? 0 : p.D1); }
 		}
 		F.balls.clear();
-		if (g_option_shadows) for (auto* b : g_light_shadowers[i].spheres) { if ((g_ground.on && b->indoors == sun) || b->smooth >= 0) continue; Vec3 c = b->s - L.s; if (c.dot(c) > b->radius_squared) F.balls.push_back({ c, b->radius_squared, c.dot(c) }); }
+		if (g_option_shadows) for (auto* b : g_light_shadowers[i].spheres) { if ((g_ground.on && b->indoors == sun) || b->smooth >= 0 || b->tube >= 0) continue; Vec3 c = b->s - L.s; if (c.dot(c) > b->radius_squared) F.balls.push_back({ c, b->radius_squared, c.dot(c) }); }
 		F.cones = 0;
 		if (L.Type == 2) {
 			F.cones = 4; F.axis = (Vec3(L.direction) - L.s).unitary();
@@ -2610,6 +2710,7 @@ static void bake_bounce()
 	const size_t on_walls = cells;
 	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
 	for (auto& m : g_smooth) { m->bounce = cells; m->bounced = true; cells += m->bounce_cells(); }		// lit by it, but not in its way
+	for (Tube& t : g_tubes) { t.bounce = cells; t.bounced = true; cells += t.spots(); }					// and so are these
 
 	std::vector<BounceLamp>& lamps = g_bounce_from;
 	lamps.clear();
@@ -2651,6 +2752,12 @@ static void bake_bounce()
 				bounce_look(walls, &sees[(m->bounce + n) * BOUNCE_RAYS], m->corners[n].at + out * 0.3f, a, out.cross_product(a), out, -1);
 			}
 		});
+	}
+
+	for (Tube& t : g_tubes) for (size_t n = 0; n < t.spots(); n++) {
+		Vec3 p, out; t.spot(n, p, out);
+		const Vec3 a = (std::fabs(out.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(out).unitary();
+		bounce_look(walls, &sees[(t.bounce + n) * BOUNCE_RAYS], p + out * 0.1f, a, out.cross_product(a), out, -1);
 	}
 
 	// Then pass the light round the room a few times. Each round adds what one more bounce brings.
@@ -2893,7 +3000,7 @@ static void add_up_bounce()
 	if (left == 0) g_bounce_refresh.reset();		// all new
 }
 
-static inline bool bounced_on(const ZRay_Object* face) { const int id = obj_id(face); return (face->smooth >= 0 && g_smooth[face->smooth]->bounced) || g_bounce_grid[id].W || (static_cast<size_t>(id) < g_bounce_ball.size() && g_bounce_ball[id] >= 0) || is_dynamic_object(face); }
+static inline bool bounced_on(const ZRay_Object* face) { const int id = obj_id(face); return (face->smooth >= 0 && g_smooth[face->smooth]->bounced) || (face->tube >= 0 && g_tubes[face->tube].bounced) || g_bounce_grid[id].W || (static_cast<size_t>(id) < g_bounce_ball.size() && g_bounce_ball[id] >= 0) || is_dynamic_object(face); }
 
 // The bounced light at u, v on a face, whose normal there (into the surface) is n. False = none worked out for it.
 static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3& n, Rgb4& out)
@@ -2917,6 +3024,14 @@ static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3
 			return true;
 		}
 		for (int k = 0; k < 3; k++) for (int c = 0; c < 4; c++) out.c[c] += g_bounce_sum[M.bounce + s.at[k]].c[c] * s.w[k];
+		return true;
+	}
+	if (face->tube >= 0) {
+		const Tube& T = g_tubes[face->tube];
+		if (!T.bounced) return false;
+		const Tube::Blend s = T.blend(u, v);
+		out = Rgb4();
+		for (int k = 0; k < 4; k++) for (int c = 0; c < 4; c++) out.c[c] += g_bounce_sum[T.bounce + s.at[k]].c[c] * s.w[k];
 		return true;
 	}
 	const BounceGrid& G = g_bounce_grid[obj_id(face)];
@@ -3219,7 +3334,7 @@ static void load_krill(json::JSON& world)
 	if (j.hasKey("sink")) g_krill.sink = num(j["sink"]);
 	if (j.hasKey("rest")) g_krill.rest = num(j["rest"]);
 	g_krill.lo = { K.x0 + 4, K.level + 2, K.z0 + 4 }; g_krill.hi = { K.x1 - 4, K.bottom - 1.5f, K.z1 - 4 };
-	for (const ZRay_Object& o : g_objects) if (o.pType == 2 && o.fin < 0 && o.smooth < 0 && o.s.x > K.x0 && o.s.x < K.x1 && o.s.y > K.level && o.s.y < K.bottom && o.s.z > K.z0 && o.s.z < K.z1)
+	for (const ZRay_Object& o : g_objects) if (o.pType == 2 && o.fin < 0 && o.smooth < 0 && o.tube < 0 && o.s.x > K.x0 && o.s.x < K.x1 && o.s.y > K.level && o.s.y < K.bottom && o.s.z > K.z0 && o.s.z < K.z1)
 		g_krill.solid.push_back({ { o.s.x, o.s.y, o.s.z }, std::sqrt(o.radius_squared) });
 	g_krill.box_solid();
 }
@@ -3305,6 +3420,7 @@ static inline Vec3 ball_normal(const ZRay_Object* o, const Vec3& ii, float u, fl
 {
 	if (o->smooth >= 0) return g_smooth[o->smooth]->inwards(u, v);
 	if (o->fin >= 0) return g_fins[o->fin].inwards(ii);
+	if (o->tube >= 0) return g_tubes[o->tube].inwards(ii);
 	const Vec3 n = (o->s - ii).unitary();
 	if (o->material.geodesic <= 0 || g_geodesic.tris.empty()) return n;
 	float in;
@@ -3437,7 +3553,14 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		// and everything to do with the real shape keep the true normal.
 		Vec3 nrm = face_n;
 		const bool bumpy = g_option_bump && mat.bump != 0 && MyFace->pType <= 2 && MyFace->SurfaceTexture != -1 && !g_textures[MyFace->SurfaceTexture]->normal_mips.empty();
-		if (bumpy && MyFace->pType == 2) {		// a ball: the texture's across is round it, its down is pole to pole (see sphere_uv)
+		if (bumpy && MyFace->tube >= 0) {		// a cylinder: across the texture is along it, down is round it
+			Texture& T = *g_textures[MyFace->SurfaceTexture];
+			const Vec3 tu = g_tubes[MyFace->tube].along_at(face_n), tv = (face_n * -1).cross_product(tu) * -1;
+			const float slant = std::max(std::fabs(r.dot(face_n)), 0.02f);
+			const Vec3 t = T.get_normal(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
+			nrm = (face_n * t.z - tu * (mat.bump * t.x) - tv * (mat.bump * t.y)).unitary();
+		}
+		else if (bumpy && MyFace->pType == 2) {		// a ball: the texture's across is round it, its down is pole to pole (see sphere_uv)
 			Texture& T = *g_textures[MyFace->SurfaceTexture];
 			const Vec3 q = sphere_n * -1;		// outwards
 			const float ring = std::max(std::sqrt(q.x * q.x + q.z * q.z), 1e-4f);
@@ -3608,13 +3731,13 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
 		}
 		else if (Texture& T = *g_textures[MyFace->SurfaceTexture]; mat.blend && !T.colour_mips.empty()) {
-			const Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
+			const Vec3 n = MyFace->tube >= 0 ? g_tubes[MyFace->tube].inwards(ii) : MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 			const float slant = std::max(std::fabs(r.dot(n)), 0.0005f);
 			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
 		}
 		else {
 			const float U = bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, V = bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH;
-			const bool sized = MyFace->pType == 1 && !T.colour_mips.empty();
+			const bool sized = (MyFace->pType == 1 || MyFace->tube >= 0) && !T.colour_mips.empty();
 			const Colour<BYTE> c = lit && lit->texel ? *lit->texel : sized ? T.get_sized(U, V, dist / std::fabs(static_cast<float>(gro_eye)) * std::min(T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len, T.bmHeight * std::fabs(MyFace->SurfaceMultH) / MyFace->dB_len))
 				: T.get_pixel(long((bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW) * T.bmWidth), long((bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH) * T.bmHeight));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
@@ -4048,7 +4171,7 @@ static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::
 		x.dist = e.dist + through_glass(e.r, out, std::sqrt(ball->radius_squared), mat.glass, ball, e.p, x.p, x.r);
 		on.push_back(k);
 	}
-	see_in([&](int k) { const Vec3 n = (ball->s - hits[k].p).unitary(); return hits[k].r - n * (2 * hits[k].r.dot(n)); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, glass ? 0.2f : mat.reflect);
+	see_in([&](int k) { const Vec3 n = ball->tube >= 0 ? g_tubes[ball->tube].inwards(hits[k].p) : (ball->s - hits[k].p).unitary(); return hits[k].r - n * (2 * hits[k].r.dot(n)); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, glass ? 0.2f : mat.reflect);
 	if (glass) see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f);
 }
 #endif
@@ -4082,6 +4205,7 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 static inline void sphere_uv(const ZRay_Object* ball, const Vec3& ii, float& u, float& v)
 {
 	if (ball->fin >= 0) { g_fins[ball->fin].uv(ii, u, v); return; }
+	if (ball->tube >= 0) { g_tubes[ball->tube].uv(ii, u, v); return; }
 	if (ball->smooth >= 0) { v = g_smooth[ball->smooth]->pack(static_cast<int>(u), ii); return; }		// u is the triangle already
 	Vec3 q = (ii - ball->s).unitary();
 	float qx, qy, qz;
@@ -4144,6 +4268,28 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 
 #ifdef ZRAY_SIMD
 // Nearest of every plane, for a ray that starts at o.
+// The nearest cylinder a ray meets, if nearer than R. A ray can only meet one if it comes within r of the endless line along
+// its middle, and meets the ball that holds it.
+ZRAY_FN static void any_tube_simd(const Vec3& o, const Vec3& r, float& R, ZRay_Object*& MyFace)
+{
+	const ViewTubes& S = g_view_tubes;
+	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), slack = vset(1.001f), bit = vset(1e-4f);
+	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
+		const vf dx = vld(S.dx.data() + k), dy = vld(S.dy.data() + k), dz = vld(S.dz.data() + k);
+		const vf nx = vsub(vmul(ry, dz), vmul(rz, dy)), ny = vsub(vmul(rz, dx), vmul(rx, dz)), nz = vsub(vmul(rx, dy), vmul(ry, dx));
+		const vf gap = vadd(vadd(vmul(vsub(ox, vld(S.ax.data() + k)), nx), vmul(vsub(oy, vld(S.ay.data() + k)), ny)), vmul(vsub(oz, vld(S.az.data() + k)), nz));
+		vm m = vle(vmul(gap, gap), vadd(vmul(vmul(vld(S.rr.data() + k), slack), vadd(vadd(vmul(nx, nx), vmul(ny, ny)), vmul(nz, nz))), bit));
+		if (!vbits(m)) continue;
+		const vf mx = vsub(vld(S.mx.data() + k), ox), my = vsub(vld(S.my.data() + k), oy), mz = vsub(vld(S.mz.data() + k), oz), RR = vmul(vld(S.RR.data() + k), slack);
+		const vf b = vadd(vadd(vmul(rx, mx), vmul(ry, my)), vmul(rz, mz)), c = vsub(vadd(vadd(vmul(mx, mx), vmul(my, my)), vmul(mz, mz)), RR);
+		m = vand(m, vle(c, vmax(vmul(b, vmul(b, slack)), bit)));
+		for (unsigned bits = vbits(m); bits; bits &= bits - 1) {
+			const int i = k + std::countr_zero(bits);
+			if (i >= S.n) break;
+			if (const float t = g_tubes[S.obj[i]->tube].hit(o, r, R); t > 0) { R = t; MyFace = S.obj[i]; }
+		}
+	}
+}
 ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
 {
 	const AnyPlanesSoA& S = g_asoa;
@@ -4211,8 +4357,13 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		float invD = 1.0f / D;
 		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P;
 	}
-	for (auto* tob : g_view_spheres)
+	bool each = true;
+#ifdef ZRAY_SIMD
+	if (g_use_simd) { each = false; if (g_view_tubes.n) any_tube_simd(o, r, R, MyFace); }
+#endif
+	for (auto* tob : each ? g_view_spheres : g_view_balls)
 	{
+		if (each && tob->tube >= 0) { if (const float t = g_tubes[tob->tube].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }		// (its ball is no closer a fit, and you can be inside that)
 		Vec3 Lv = tob->s - o;
 		float b = r.dot(Lv);
 		if (b < 0) continue;
@@ -4278,6 +4429,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	nearest_plane<false>(gtl_in_tile.view, r, 0, R, bestU, bestV, MyFace);
 	for (auto* tob : gtl_in_tile.spheres)
 	{
+		if (tob->tube >= 0) { if (const float t = g_tubes[tob->tube].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }		// (its ball is no closer a fit, and you can be inside that)
 		Vec3 Lv = tob->s - o;
 		float b = r.dot(Lv);
 		if (b < 0) continue;
@@ -4406,6 +4558,7 @@ static void start_tile(int x0, int y0, int size)
 				const SmoothMesh& M = *g_smooth[b->smooth];
 				in = (Vec3{ n.x > 0 ? M.hi.x : M.lo.x, n.y > 0 ? M.hi.y : M.lo.y, n.z > 0 ? M.hi.z : M.lo.z } - C.fp).dot(n) > 0;
 			}
+			else if (b->tube >= 0) { const Tube& T = g_tubes[b->tube]; in = std::max((T.a - C.fp).dot(n), (T.b - C.fp).dot(n)) > -T.r; }
 			else in = q.dot(n) > -R;
 		}
 		if (in) t.spheres.push_back(b);
@@ -4458,11 +4611,22 @@ void build_opt_lists()
 
 	g_eye_in = g_ground.inside(g_camera.fp);
 	g_sunny = has_sun();
-	g_view_planes.clear(); g_view_spheres.clear();
+	g_view_planes.clear(); g_view_spheres.clear(); g_view_balls.clear(); g_view_tubes.obj.clear();
 	for (auto* o : g_objects_in_view) {
 		if (o->pType == 1) { if ((o->s - g_camera.fp).dot(o->n) > 0) g_view_planes.push_back(o); }
-		else if (o->pType == 2) g_view_spheres.push_back(o);
+		else if (o->pType == 2) { g_view_spheres.push_back(o); (o->tube >= 0 ? g_view_tubes.obj : g_view_balls).push_back(o); }
 	}
+#ifdef ZRAY_SIMD
+	{
+		ViewTubes& S = g_view_tubes; S.n = static_cast<int>(S.obj.size()); S.padded = pad_to_simd(S.n);
+		for (auto* v : { &S.ax, &S.ay, &S.az, &S.dx, &S.dy, &S.dz, &S.rr, &S.mx, &S.my, &S.mz, &S.RR }) v->assign(S.padded, 0.0f);
+		for (int k = 0; k < S.n; k++) {
+			const Tube& T = g_tubes[S.obj[k]->tube]; const Vec3 m = S.obj[k]->s;
+			S.ax[k] = T.a.x; S.ay[k] = T.a.y; S.az[k] = T.a.z; S.dx[k] = T.axis.x; S.dy[k] = T.axis.y; S.dz[k] = T.axis.z; S.rr[k] = T.r * T.r;
+			S.mx[k] = m.x; S.my[k] = m.y; S.mz[k] = m.z; S.RR[k] = S.obj[k]->radius_squared;
+		}
+	}
+#endif
 	build_plane_view(g_eye_view, g_camera.fp, g_view_planes);
 
 	// One mirrored eye per reflective plane the camera can see.
@@ -4973,7 +5137,7 @@ static void load_physics(json::JSON& world)
 		ZRay_Object& o = g_objects[i];
 		bool named = false;
 		if (P.hasKey("balls") && o.pType == 2 && i < g_object_desc.size()) for (auto& n : P["balls"].ArrayRange()) named |= g_object_desc[i] == n.ToString();
-		if (o.pType != 2 || o.smooth >= 0 || o.fin >= 0 || (o.material.glass > 0 && !named) || o.material.geodesic > 0 || o.material.emit > 0 || o.linked_light || is_dynamic_object(&o)) continue;		// not the lamps
+		if (o.pType != 2 || o.smooth >= 0 || o.fin >= 0 || o.tube >= 0 || (o.material.glass > 0 && !named) || o.material.geodesic > 0 || o.material.emit > 0 || o.linked_light || is_dynamic_object(&o)) continue;		// not the lamps
 		bool in = named;
 		for (auto& b : boxes) in |= o.s.x > b[0] && o.s.x < b[3] && o.s.y > b[1] && o.s.y < b[4] && o.s.z > b[2] && o.s.z < b[5];
 		if (!in) continue;
@@ -5038,8 +5202,12 @@ static void load_physics(json::JSON& world)
 		g_phys.walls.push_back(w);
 	}
 	for (const ZRay_Object& q : g_objects) {		// and the balls that stay put
-		if (q.pType != 2 || q.movable || q.smooth >= 0 || q.fin >= 0 || is_dynamic_object(&q) || !q.casts_shadows || !q.shades) continue;
+		if (q.pType != 2 || q.movable || q.smooth >= 0 || q.fin >= 0 || q.tube >= 0 || is_dynamic_object(&q) || !q.casts_shadows || !q.shades) continue;
 		g_phys.posts.push_back({ { q.s.x, q.s.z }, std::sqrt(q.radius_squared), q.s.y, !g_ground.on || q.indoors });
+	}
+	for (const ZRay_Object& q : g_objects) if (q.tube >= 0) {		// cylinders and capsules
+		const Tube& T = g_tubes[q.tube]; Vec3 lo, hi; T.box(lo, hi);
+		g_phys.rails.push_back({ { T.a.x, T.a.z }, { T.b.x, T.b.z }, T.r, lo.y, hi.y, T.a.y, T.b.y, !g_ground.on || q.indoors });
 	}
 	if (g_ground.on) {
 		const Ground& G = g_ground; physics::Land& L = g_phys.land;
@@ -5166,6 +5334,11 @@ static void keep_out_of_walls(Vec3& now)
 					if (d2 < best) { best = d2; x = nx; z = nz; }
 				});
 				if (best > 1e29f) continue;
+			}
+			else if (q.tube >= 0) {
+				const Tube& T = g_tubes[q.tube];
+				x = now.x; z = now.z; keep += T.r;
+				if (!T.near_spot(x, z, head, knees)) continue;
 			}
 			else if (q.pType == 2) {
 				const float R = std::sqrt(q.radius_squared);
@@ -6225,7 +6398,7 @@ void load_world(void)
 		g_places.push_back({ j["name"].ToString(), { num(j["s"][0]), num(j["s"][1]), num(j["s"][2]) }, num(j["turn"]), num(j["tilt"]) });
 	}
 
-	g_objects.clear(); g_fins.clear(); g_fin_light.clear(); g_smooth.clear();
+	g_objects.clear(); g_fins.clear(); g_tubes.clear(); g_fin_light.clear(); g_smooth.clear();
 	g_objects_cnt = 0; g_object_desc.clear();
 	g_tanks.clear(); g_simple_tanks = g_simple_tanks_any = false;
 	g_lights.clear();
@@ -6425,6 +6598,19 @@ void load_world(void)
 			g_fin_light.push_back(std::move(G));
 		}
 
+		else if (t == 7) {		// a cylinder (see tube.h): from "a" to "b", "r" thick from its middle. "round": true gives it round ends
+			auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+			auto spot = [&](const char* key) { return Vec3{ num(j[key][0]), num(j[key][1]), num(j[key][2]) }; };
+			Tube T; Colour<float> c; UV tx_uv = { 1, 1 };
+			T.a = spot("a"); T.b = spot("b"); T.r = std::max(num(j["r"]), 0.05f); T.round = j.hasKey("round") && j["round"].ToBool();
+			c.fromJSON(j["colour"]); if (j.hasKey("uvm")) tx_uv.fromJSON(j["uvm"]);
+			T.set_up();
+			const z_size_t a = create_sphere(T.middle(), T.radius(), c, j.hasKey("texture") ? static_cast<int32_t>(j["texture"].ToInt()) : -1, tx_uv);
+			g_objects[a].tube = static_cast<int16_t>(g_tubes.size());
+			g_objects[a].dA_len = T.all; g_objects[a].dB_len = 6.2831853f * T.r;		// for its shadows and its picture, which go by u and v
+			g_tubes.push_back(std::move(T));
+		}
+
 		else if (t == 6) {		// a mesh: "points", and "parts", each with its own finish and its "faces", which are 3 or 4 numbers of points
 			std::vector<Vec3> points;
 			for (auto& q : j["points"].ArrayRange()) { float v[3]; for (int k = 0; k < 3; k++) v[k] = static_cast<float>(q[k].JSONType() == json::JSON::Class::Integral ? q[k].ToInt() : q[k].ToFloat()); points.push_back({ v[0], v[1], v[2] }); }
@@ -6461,6 +6647,7 @@ void load_world(void)
 
 		// A box is six planes sharing one material; its front face can have its own.
 		if (t != 6) for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
+		if (t == 7) { Material& m = g_objects[first].material; if (m.glass > 0) SDL_Log("world.json: cylinders can't be glass: \"%s\" is solid", j["desc"].ToString().c_str()); m.glass = m.geodesic = 0; }
 		if (g_object_desc.size() < g_objects_cnt) g_object_desc.resize(g_objects_cnt);
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_object_desc[k] = j.hasKey("desc") ? j["desc"].ToString() : std::string();
 		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }
@@ -6610,6 +6797,7 @@ void load_world(void)
 			if (o.pType == 3) continue;
 			Vec3 lo, hi;
 			if (o.smooth >= 0) { lo = g_smooth[o.smooth]->lo; hi = g_smooth[o.smooth]->hi; }
+			else if (o.tube >= 0) g_tubes[o.tube].box(lo, hi);
 			else if (o.pType == 2) { const float r = std::sqrt(o.radius_squared); lo = o.s - Vec3{ r, r, r }; hi = o.s + Vec3{ r, r, r }; }
 			else {
 				lo = hi = o.s;

@@ -458,6 +458,7 @@ struct ZRay_Object
 	bool mesh = false;			// one face of a mesh (see add_mesh() in engine.cpp)
 	bool skew = false;			// its corners aren't square
 	int16_t smooth = -1;		// a ball that only marks out a smooth mesh: which one (g_smooth, see mesh.h)
+	int16_t tube = -1;			// a ball that only marks out a cylinder or a capsule: which one (g_tubes, see tube.h). Next to `smooth`, as the shadow loops read both for every ball
 	Colour<float> colour;
 	Vec3 n;
 	Vec3 nu;

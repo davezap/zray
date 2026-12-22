@@ -123,6 +123,9 @@ struct Wall { V2 a, b; float top, bottom; bool indoors = false; };		// something
 // A ball that never moves: something to bump into, from its own side of the hill.
 struct Post { V2 c; float r, y; bool indoors; };
 
+// A cylinder or a capsule, seen from above: everything within r of the line from a to b. Its ends are at heights ya and yb.
+struct Rail { V2 a, b; float r, top, bottom, ya, yb; bool indoors; };
+
 // The land outside. y points down, so uphill is a smaller y. The way in is a gap in the line z = mouth_z, between
 // mouth_x0 and mouth_x1; everything past that line, unless it came through the gap, is up on the hill.
 struct Land {
@@ -159,6 +162,7 @@ struct World {
 	std::vector<Body> bodies;
 	std::vector<Wall> walls;
 	std::vector<Post> posts;
+	std::vector<Rail> rails;
 	Land land;
 	struct { V2 c; float r = 22, feet = 0; bool outside = false; } you;		// where you're standing: a ball that rolls down onto you stops
 	float ball_drag = 0.8f, block_drag = 7, bounce = 0.55f;
@@ -221,6 +225,23 @@ struct World {
 		return s.r > 0;
 	}
 
+	// The same for a cylinder: the part of it as high as B, and of that the spot nearest to B.
+	static bool rail_near(const Body& B, const Rail& R, Shape& s)
+	{
+		if (R.indoors == B.outside || !level(B, R.top, R.bottom)) return false;
+		const V2 d = R.b - R.a; const float dy = R.yb - R.ya, len = std::sqrt(d.dot(d) + dy * dy), w = R.r * d.len() / std::max(len, 1e-6f);
+		float k0 = 0, k1 = 1;
+		if (std::fabs(dy) > 1e-3f) { float p = (B.top - w - R.ya) / dy, q = (B.bottom + w - R.ya) / dy; if (p > q) std::swap(p, q); k0 = std::max(k0, std::min(p, 1.0f)); k1 = std::max(std::min(k1, q), k0); }
+		if (!B.ball && d.len() * (k1 - k0) > 1) {		// a block against a rail: all of that part, as wide as it is
+			const V2 n = V2{ -d.z, d.x } * (R.r / d.len()), a = R.a + d * k0, b = R.a + d * k1;
+			s.c = (a + b) * 0.5f; s.r = 0; s.corners = { a - n, b - n, b + n, a + n };
+			return true;
+		}
+		const float k = std::min(std::max((B.c - R.a).dot(d) / std::max(d.dot(d), 1e-9f), k0), k1);
+		s.c = R.a + d * k; s.r = R.r;
+		return true;
+	}
+
 	// A step of B's got it into something, `m` is the way out: take it, and lose the speed that went in.
 	void bounce_off(Body& B, V2 m)
 	{
@@ -247,6 +268,12 @@ struct World {
 			for (const Post& P : posts) {
 				if (std::fabs(P.c.x - B.c.x) > far_ + P.r || std::fabs(P.c.z - B.c.z) > far_ + P.r) continue;
 				Shape s; V2 m; if (!post_near(B, P, s) || !separate(B.shape(), s, m)) continue;
+				bounce_off(B, m); any = true;
+			}
+			for (const Rail& R : rails) {
+				const float w = far_ + R.r;
+				if (std::min(R.a.x, R.b.x) > B.c.x + w || std::max(R.a.x, R.b.x) < B.c.x - w || std::min(R.a.z, R.b.z) > B.c.z + w || std::max(R.a.z, R.b.z) < B.c.z - w) continue;
+				Shape s; V2 m; if (!rail_near(B, R, s) || !separate(B.shape(), s, m)) continue;
 				bounce_off(B, m); any = true;
 			}
 			if (!any) break;
@@ -286,7 +313,7 @@ struct World {
 	// It's stopping: does something that never moves hold it?
 	bool against_wall(const Body& B, V2 pull) const
 	{
-		World probe; probe.walls = walls; probe.posts = posts; Body C = B;
+		World probe; probe.walls = walls; probe.posts = posts; probe.rails = rails; Body C = B;
 		C.c = C.c + pull * (2 / std::max(pull.len(), 1e-6f)); C.moved = { 0, 0 };
 		probe.off_walls(C);
 		return C.moved.len() > 0;

@@ -627,6 +627,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 extern float g_fog_sigma;
 extern bool g_simple_tanks;
 static void krill_tile(int tile, int x0, int y0, int size, std::vector<FogPixel>& px);
+extern bool gro_rough; static void rough_start(); static void rough_finish(int t, float exposure, const std::vector<FogPixel>& px);
 thread_local int tl_tile = 0; thread_local float tl_x = 0, tl_y = 0;	// the pixel trace() is doing, for krill_at()
 static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<float>& seen, Colour<float>& shine);
 
@@ -804,11 +805,13 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		}
 		if (tiled) {
+			rough_start();
 			if (g_use_simd) light_tile(hits, fog_px, TILE, grid.get());
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
 			krill_tile(t, Xmin, Ymin, TILE, fog_px);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			far_leaves(fog_px, TILE);
+			if (gro_rough) rough_finish(t, exposure, fog_px);
 			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(x, y, p.pixel, p.glow, p.T); }
 			else for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
@@ -1028,6 +1031,14 @@ ZRAY_FN static inline vf vpick(vm m, vf a, vf b) { return _mm256_blendv_ps(b, a,
 #endif
 
 #include "bloom.h"
+#include "rough.h"
+static bool rough_has(int t) { return rg_tile[t] != 0; }
+static bool rough_seen()
+{
+	if (!g_option_rough || !g_use_simd || g_option_antialias || g_reflect_depth == 0 || !g_option_lighting || gro_screen_divisor != 1) return false;		// (those draw the sharp one)
+	for (auto* o : g_objects_in_view) if (o->material.rough > 0 && o->material.reflect > 0 && o->material.glass <= 0) return true;
+	return false;
+}
 
 #ifdef ZRAY_SIMD
 // dot(r, (x,y,z)) for W planes, in the same order as Vec3::dot: (x*X + y*Y) + z*Z
@@ -2595,6 +2606,18 @@ template<class Way> static void apply_fog(std::vector<FogPixel>& px, const Way& 
 	}
 }
 
+// The rough reflections of a tile that's otherwise done: the mist in front of them dims them as it does the rest.
+static void rough_finish(int t, float exposure, const std::vector<FogPixel>& px)
+{
+	if (!gtl_rough->any) return;
+	rg_tile[t] = 1;
+	rough_keep(t, exposure, [&](int k) {
+		if (g_fog_sigma <= 0) return 1.0f;
+		const FogPixel& p = px[k]; const FogWay w = fog_way(gtl_camera.fp, p.r, p.T, g_eye_in, p.hit);
+		const float out = std::max(std::min(w.out.b, FOG_FAR) - w.out.a, 0.0f), in = std::max(std::min(w.in.b, FOG_FAR) - w.in.a, 0.0f);
+		return std::exp(-(g_haze_sigma * out + g_fog_sigma * in));
+	});
+}
 static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 {
 	float far_ = 0;
@@ -2662,6 +2685,46 @@ float g_reflect_cutoff = 0.05f;	// a reflection making up less than this share o
 
 // The light falling on a point: what shade() works out first.
 // kept: what the neon tubes keep off the wall with their shadows. They're lit by it themselves.
+uint32_t g_fin_frame = 0;		// goes up by one a frame
+// Something rough seen in a mirror can't be blurred on the screen. There it shows a small picture of what's all round it instead:
+// 16 x 16 directions, looked at from its middle, made afresh in every frame in which a mirror shows it.
+struct RoughRound { std::atomic<uint32_t> made{ 0 }; float c[256][3]; };		// made: twice the frame it was made in; one less while somebody's at it
+std::vector<std::unique_ptr<RoughRound>> g_rough_round;		// per object; only the rough ones have one
+static Vec3 round_way(int k)		// all the directions there are, folded into a square
+{
+	float x = (k % 16 + 0.5f) / 8 - 1, y = (k / 16 + 0.5f) / 8 - 1; const float z = 1 - std::fabs(x) - std::fabs(y);
+	if (z < 0) { const float a = (1 - std::fabs(y)) * (x < 0 ? -1.0f : 1.0f), b = (1 - std::fabs(x)) * (y < 0 ? -1.0f : 1.0f); x = a; y = b; }
+	return Vec3{ x, y, z }.unitary();
+}
+static Colour<float> rough_round(const ZRay_Object* o, const Vec3& way)
+{
+	RoughRound& E = *g_rough_round[obj_id(o)]; const uint32_t ready = 2 * static_cast<uint32_t>(g_fin_frame); uint32_t was = E.made.load(std::memory_order_acquire);
+	if (was != ready) {
+		if (was != ready - 1 && E.made.compare_exchange_strong(was, ready - 1)) {
+			float raw[256][3];
+			for (int k = 0; k < 256; k++) {
+				Vec3 d = round_way(k), from = o->s;
+				if (o->pType == 1) { const float in = d.dot(o->nu); if (in > 0) d = d - o->nu * (2 * in); from = o->s + o->dA * 0.5f + o->dB * 0.5f - o->nu * 0.05f; }		// a flat thing only shows what's in front of it
+				else from = o->s + d * (std::sqrt(o->radius_squared) + 0.05f);
+				Colour<float> a = { 0,0,0,0 }, b = { 0,0,0,0 }; trace_reflection(from, d, nullptr, 0, 0, 1, a, b);
+				raw[k][0] = a.r + b.r; raw[k][1] = a.g + b.g; raw[k][2] = a.b + b.b;
+			}
+			for (int k = 0; k < 256; k++) for (int c = 0; c < 3; c++) {
+				float sum = 0, all = 0;
+				for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { const int u = k % 16 + x, v = k / 16 + y; if (u < 0 || v < 0 || u > 15 || v > 15) continue; const float w = (x ? 1.0f : 2.0f) * (y ? 1.0f : 2.0f); sum += raw[v * 16 + u][c] * w; all += w; }
+				E.c[k][c] = sum / all;
+			}
+			E.made.store(ready, std::memory_order_release);
+		}
+		else while (E.made.load(std::memory_order_acquire) != ready) std::this_thread::yield();
+	}
+	const float one = 1 / (std::fabs(way.x) + std::fabs(way.y) + std::fabs(way.z)); float x = way.x * one, y = way.y * one;
+	if (way.z < 0) { const float a = (1 - std::fabs(y)) * (x < 0 ? -1.0f : 1.0f), b = (1 - std::fabs(x)) * (y < 0 ? -1.0f : 1.0f); x = a; y = b; }
+	x = std::min(std::max((x + 1) * 8 - 0.5f, 0.0f), 14.999f); y = std::min(std::max((y + 1) * 8 - 0.5f, 0.0f), 14.999f);
+	const int i = static_cast<int>(x), j = static_cast<int>(y); const float fx = x - i, fy = y - j; float r[3];
+	for (int c = 0; c < 3; c++) r[c] = (E.c[j * 16 + i][c] * (1 - fx) + E.c[j * 16 + i + 1][c] * fx) * (1 - fy) + (E.c[j * 16 + i + 16][c] * (1 - fx) + E.c[j * 16 + i + 17][c] * fx) * fy;
+	return { 0, r[2], r[1], r[0] };
+}
 struct Lit { Colour<float> light = { 0,0,0,0 }, glow = { 0,0,0,0 }, focused = { 0,0,0,0 }, kept = { 0,0,0,0 }; const Colour<BYTE>* texel = nullptr; const FogPixel* mirrored = nullptr, * through = nullptr; bool done = false; };	// done: the light has been worked out
 
 // `dist` is how far the light has travelled from here to the eye, `depth` how many more bounces are
@@ -3678,7 +3741,6 @@ struct FinLight {
 	std::unique_ptr<Point[]> at;
 };
 std::vector<FinLight> g_fin_light;		// one for each of g_fins
-uint32_t g_fin_frame = 0;
 
 static void fin_light_point(ZRay_Object* o, int i, int j, float dist, Colour<float>& light, Colour<float>& glow);
 
@@ -3927,6 +3989,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		const int v = px ? g_mirror_view_of[obj_id(MyFace)] : -1;
 		const bool faint = v >= 0 && px->grid && mat.reflect < 0.5f && !g_option_reflect_full;
 		if (lit && lit->mirrored) { seen = lit->mirrored->pixel; shine = lit->mirrored->glow; }		// done already (see mirror_layer)
+		else if (!px && mat.rough > 0 && g_option_rough && g_use_simd) seen = rough_round(MyFace, (r - n * (2 * r.dot(n))).unitary());
 		else if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
 			trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
 		if (mat.metal) {		// gold reflects gold
@@ -4294,13 +4357,14 @@ template<class Way> static void see_in(const Way& way, const std::vector<int>& w
 		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.done = true;
 		const ZRay_Object* hit = trace_reflection(e.p, way(k), view, e.dist, depth, weight, p.pixel, p.glow, 0, &far_[k]);
 		if (what) (*what)[k] = hit;
+		p.T = tl_hit;
 		if (far_[k].face) { p.hit = far_[k].face; p.r = far_[k].r; p.T = far_[k].R; }
 	}
 	sort_by_wall(far_, walls);
 	static thread_local std::vector<FogPixel> again;
 	for (const TileWall& q : walls) {
 		const Material& m = q.face->material;
-		const bool faint = m.reflect > 0 && m.reflect < 0.5f && !g_option_reflect_full && depth > 0 && weight * m.reflect >= g_reflect_cutoff
+		const bool faint = m.reflect > 0 && m.reflect < 0.5f && !(m.rough > 0 && g_option_rough) && !g_option_reflect_full && depth > 0 && weight * m.reflect >= g_reflect_cutoff
 			&& g_option_lighting && q.face->casts_shadows && m.upright == 0;
 		if (faint) faint_layer(q, far_, again, W, depth - 1, weight * m.reflect);
 		light_wall(q, far_, seen, W, nullptr, depth, weight, faint ? &again : nullptr);
@@ -4353,7 +4417,13 @@ static void shiny_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		for (int b = 0; b <= (y & 1); b++) for (int a = 0; a <= (x & 1); a++) c[count++] = m + b * G + a;
 		return count;
 	};
-	auto same = [&](const int* c, int count) { bool ok = what[c[0]] != MISSES; for (int q = 1; q < count; q++) ok &= what[c[q]] == what[c[0]]; return ok; };
+	// (Or if it'll be blurred so much that it makes no difference.)
+	const bool rough = is_rough(w.face->material); const float spread = rough ? w.face->material.rough * w.face->material.rough * std::fabs(static_cast<float>(gro_eye)) : 0;
+	auto same = [&](const int* c, int count) {
+		bool ok = what[c[0]] != MISSES, soft = rough && ok; for (int q = 1; q < count; q++) { ok &= what[c[q]] == what[c[0]]; soft &= what[c[q]] != MISSES; }
+		for (int q = 0; q < count && soft; q++) { const float h = half[c[q]].T; soft = spread * h > 3 * (at[c[q]].dist + h); }
+		return ok || soft;
+	};
 	int c[4];
 	for (int k = w.first; k >= 0; k = hits[k].next) if (const int count = near_by(k, c); !same(c, count)) rest.push_back(k);
 	see_in([&](int k) { return hits[k].r - n * (2 * hits[k].r.dot(n)); }, rest, hits, seen, nullptr, W, &view, depth, weight);
@@ -4362,14 +4432,58 @@ static void shiny_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		if (!same(c, count)) continue;
 		FogPixel& p = seen[k];
 		p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.done = true;
-		const float s = 1.0f / count;
+		const float s = 1.0f / count; float T = 0;
 		for (int q = 0; q < count; q++) {
 			const FogPixel& f = half[c[q]];
 			p.pixel.r += f.pixel.r * s; p.pixel.g += f.pixel.g * s; p.pixel.b += f.pixel.b * s;
 			p.glow.r += f.glow.r * s; p.glow.g += f.glow.g * s; p.glow.b += f.glow.b * s;
+			T += std::min(f.T, 1e6f) * s;
 		}
-		p.pixel.a = half[c[0]].pixel.a;
+		p.pixel.a = half[c[0]].pixel.a; p.T = T;
 	}
+}
+// Something rough and flat that's blurred a lot: a ray for every fourth pixel each way is plenty, and between them it's blended.
+// False if it isn't blurred enough all over this tile.
+float g_rough_few = 9;		// how wide the blur must be for that
+float g_rough_step = 1.2f;	// and how alike in brightness, 1 = white, what neighbouring rays see
+int g_rough_rays = 4;		// pixels from one ray to the next, at most (for tests)
+static bool satin_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, float x0, float y0, const PlaneView& view, int depth, float weight)
+{
+	const int STEP = 4;
+	if (g_rough_rays < STEP) return false;
+	static thread_local std::vector<int> which; static thread_local std::vector<EyeHit> at; static thread_local std::vector<FogPixel> few;
+	const int G = W / STEP + 1; const Camera& C = gtl_camera; const Vec3 n = w.face->nu, corner = C.screen.s - C.fp; const float away = (w.face->s - C.fp).dot(n);
+	at.resize(static_cast<size_t>(G) * G); which.clear();
+	for (auto& e : at) e.next = 0;
+	bool ok = true;
+	auto want = [&](int i, int j) {
+		EyeHit& e = at[static_cast<size_t>(j) * G + i];
+		if (e.next) return;
+		e.next = 1; e.r = (corner + (C.screen.dA * (x0 + STEP * i)) + (C.screen.dB * (y0 + STEP * j))).unitary();
+		const float D = e.r.dot(n);
+		if (D < 1e-3f) { ok = false; return; }
+		e.R = e.dist = away / D; e.p = C.fp + e.r * e.R; which.push_back(j * G + i);
+	};
+	for (int k = w.first; k >= 0; k = hits[k].next) { const int i = k % W / STEP, j = k / W / STEP; want(i, j); want(i + 1, j); want(i, j + 1); want(i + 1, j + 1); }
+	if (!ok) return false;
+	see_in([&](int k) { return at[k].r - n * (2 * at[k].r.dot(n)); }, which, at, few, nullptr, G, &view, depth, weight);
+	const Material& m = w.face->material; const float spread = m.rough * m.rough * std::fabs(static_cast<float>(gro_eye));
+	for (int k : which) if (const float h = few[k].T; spread * h < g_rough_few * (at[k].dist + h)) return false;
+	// Not where something bright begins or ends: how much of it the rays meet would change as you move, and it'd shimmer.
+	const float most = g_rough_step / std::max(gatm_exposure.load(), 1e-6f);
+	auto bright = [&](int k) { const FogPixel& f = few[k]; return std::max(f.pixel.r + f.glow.r, std::max(f.pixel.g + f.glow.g, f.pixel.b + f.glow.b)); };
+	for (int k : which) for (int to : { k % G + 1 < G ? k + 1 : k, k + G < G * G ? k + G : k }) if (at[to].next && std::fabs(bright(k) - bright(to)) > most) return false;
+	seen.resize(hits.size());
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const int x = k % W, y = k / W, a = y / STEP * G + x / STEP; const float fx = x % STEP * (1.0f / STEP), fy = y % STEP * (1.0f / STEP);
+		const float u[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy }; const int from[4] = { a, a + 1, a + G, a + G + 1 };
+		FogPixel& p = seen[k]; p.pixel = { 0,0,0,0 }; p.glow = { 0,0,0,0 }; p.done = true; p.T = 0;
+		for (int q = 0; q < 4; q++) {
+			const FogPixel& f = few[from[q]];
+			p.pixel.r += (f.pixel.r + f.glow.r) * u[q]; p.pixel.g += (f.pixel.g + f.glow.g) * u[q]; p.pixel.b += (f.pixel.b + f.glow.b) * u[q]; p.T += std::min(f.T, 1e6f) * u[q];
+		}
+	}
+	return true;
 }
 // A ball: what it reflects and, if it's glass, what's behind it. The sums are the ones in shade().
 static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, std::vector<FogPixel>& through, int W)
@@ -4409,14 +4523,17 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 		if (w.face->pType == 2) {
 			const bool glass = mat.glass > 0, shiny = w.face->smooth >= 0 ? false : glass || (g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff && mat.reflect > 0);
 			if (shiny) ball_layer(w, hits, seen, through, W);
+			if (shiny && is_rough(mat)) rough_take(w.face, obj_id(w.face), w.first, hits, seen);
 			light_wall(w, hits, px, W, grid, g_reflect_depth, 1, shiny ? &seen : nullptr, glass ? &through : nullptr);
 			continue;
 		}
 		const int v = g_mirror_view_of[obj_id(w.face)];
 		const bool mirror = v >= 0 && mat.reflect > 0 && g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff
 			&& g_option_lighting && w.face->casts_shadows && mat.upright == 0;
-		if (mirror && (mat.reflect >= 0.5f || g_option_reflect_full)) mirror_layer(w, hits, seen, W, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		if (mirror && (!is_rough(mat) || g_rough_rays == 1) && (mat.reflect >= 0.5f || g_option_reflect_full)) mirror_layer(w, hits, seen, W, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		else if (mirror && is_rough(mat) && satin_layer(w, hits, seen, W, grid->x0, grid->y0, g_mirror_views[v], g_reflect_depth - 1, mat.reflect)) {}
 		else if (mirror) shiny_layer(w, hits, seen, W, grid->x0, grid->y0, g_mirror_views[v], g_reflect_depth - 1, mat.reflect);
+		if (mirror && is_rough(mat)) rough_take(w.face, obj_id(w.face), w.first, hits, seen);
 		light_wall(w, hits, px, W, grid, g_reflect_depth, 1, mirror ? &seen : nullptr);
 	}
 #endif
@@ -4892,6 +5009,8 @@ void build_opt_lists()
 
 	g_mask_soft = g_soft_shadows;
 	find_ao_movers();
+	if (g_rough_round.size() != g_objects.size()) g_rough_round.resize(g_objects.size());
+	for (size_t k = 0; k < g_objects.size(); k++) if (g_objects[k].material.rough > 0 && !g_rough_round[k]) g_rough_round[k] = std::make_unique<RoughRound>();
 	g_fin_frame++;
 
 	g_eye_in = g_ground.inside(g_camera.fp);
@@ -5107,6 +5226,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F8", "Bloom (glow round bright things)", g_option_bloom && g_bloom > 0),
 		flag("F9", "Light soaks into marble", g_option_scatter),
 		flag("F10", "Light through leaves", g_option_through),
+		flag("F11", "Rough reflections (off: sharp)", g_option_rough),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -6214,6 +6334,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
 	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
 	if (key_get_clear(SDL_SCANCODE_F10)) g_option_through = !g_option_through;
+	if (key_get_clear(SDL_SCANCODE_F11)) g_option_rough = !g_option_rough;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;

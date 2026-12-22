@@ -390,6 +390,7 @@ struct Material
 	float specular = 0;		// highlight strength, 0 = none
 	int shininess = 32;		// highlight size: higher is smaller and sharper
 	float reflect = 0;		// 0 = none, 1 = perfect mirror
+	float rough = 0;		// how blurred its reflection is: 0 = a mirror, 0.3 = satin, 0.5 = very soft (see rough.h)
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
 	int screen = 0;			// 1 = a starship's screen: what's lit on it blinks (see starship.h); 2 = a window onto space at warp
@@ -416,6 +417,7 @@ struct Material
 		specular = num("specular", specular);
 		shininess = std::max(1, static_cast<int>(num("shininess", static_cast<float>(shininess))));
 		reflect = std::min(std::max(num("reflect", reflect), 0.0f), 1.0f);
+		rough = std::min(std::max(num("roughness", rough), 0.0f), 1.0f);
 		bump = num("bump", bump);
 		joints = num("joints", joints);
 		glass = num("glass", glass);

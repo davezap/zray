@@ -343,6 +343,7 @@ ZRAY_HALF static void after_store_8(const AfterPixel* p, const float* mark, Afte
 	}
 }
 #endif
+extern bool gro_rough; static bool rough_has(int t);
 static void after_tile(int t, const AfterTile& T)
 {
 	for (int y = 0; y < TILE_SIZE; y++) {
@@ -352,15 +353,18 @@ static void after_tile(int t, const AfterTile& T)
 #endif
 		for (int x = 0; x < TILE_SIZE; x++) { const AfterPixel& p = T.p[y][x]; AfterEight& e = to[x >> 3]; const int i = x & 7; e.r[i] = to_half(p.r); e.g[i] = to_half(p.g); e.b[i] = to_half(p.b); e.mark[i] = to_half(T.mark[y][x]); }
 	}
-	bloom_tile(t, T);
+	if (!gro_rough || !rough_has(t)) bloom_tile(t, T);		// (else once its reflections are in)
 }
 
 // Set up this frame's steps. Called between frames.
+static bool rough_seen(); static void rough_plan(); extern bool gro_rough;		// see rough.h
 static void after_plan()
 {
 	g_after_steps.clear();
-	if (gro_bloom <= 0) return;		// nothing to do afterwards: the tiles go straight to the screen
+	gro_rough = rough_seen();
+	if (gro_bloom <= 0 && !gro_rough) return;		// nothing to do afterwards: the tiles go straight to the screen
 	if (g_after.empty()) g_after.resize(gro_screen_len / 8);
 	bloom_setup();
-	g_after_steps = { { 1 + (bl_size[1].H + BLOOM_SECOND - 1) / BLOOM_SECOND, bloom_step_small }, { (bl_size[0].H + BLOOM_BAND - 1) / BLOOM_BAND, after_step_show } };
+	if (gro_rough) rough_plan();
+	for (const AfterStep& s : { AfterStep{ 1 + (bl_size[1].H + BLOOM_SECOND - 1) / BLOOM_SECOND, bloom_step_small }, { (bl_size[0].H + BLOOM_BAND - 1) / BLOOM_BAND, after_step_show } }) g_after_steps.push_back(s);
 }

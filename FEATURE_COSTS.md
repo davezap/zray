@@ -100,6 +100,8 @@ They add 38 ms to start-up.
 
 **Light that soaks into marble (F9)**, desktop PC, 22 Dec 2026: nothing a frame that can be measured (in front of David 23.6 ms on, 23.9 off; close to his ear 26.1 on, 27.4 off), 0.3 s at the start, 2.6 MB. MATERIALS.md entry 42.
 
+**Rough reflections (F11)**, desktop PC, 23 Dec 2026: the satin ball in the sphere room adds 1.7 ms at the F1 stop (34.0 to 35.7) and 3.1 ms close to it (31.3 to 34.4). Sharp instead of rough: 1.5 and 2.1. Other rooms: nothing. MATERIALS.md entry 45.
+
 **Bloom (F8)**, on the desktop PC (24 threads, no window, on and off turn about, 22 Dec 2026, ms per frame):
 
 | | Start | Outdoors | Sphere room | Planetarium | Corridor | Cargo bay 2 | The zRay sign |

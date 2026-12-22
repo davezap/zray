@@ -63,6 +63,7 @@ example, neither of which I have really looked at much.
 | F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
 | F9 | Light soaks into marble (see "Marble, wax and skin" below) |
 | F10 | Light shines through leaves (see "Trees and leaves" below) |
+| F11 | Rough reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |

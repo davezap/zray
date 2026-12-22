@@ -1359,3 +1359,26 @@ everything was worked out in one go. Now it's only ever worked out where somebod
 Settled pictures are the same as before, to the pixel, but for 50 pixels in the shuttle dock that differ by 1 step of 255.
 
 > **Lesson:** a test that holds a key must also move the clock. The first timings looked perfect, because the sun never moved.
+
+### 45. Rough reflections: satin metal (23 Dec 2026)
+
+`"roughness"` on a material that reflects: 0 is a mirror, 0.3 satin. F11 shows the sharp reflection instead. See `rough.h`.
+
+- The reflection is traced once and kept apart, with how far off what it shows is. After the tiles, it's blurred by roughness squared times
+  the distance, at half size, and laid over the picture before bloom. No chance, no earlier frames, so no flicker.
+- A blur step that lands past the edge of the thing takes the last pixel on it. Leaving those out made stripes.
+- **Fewer rays:** a flat thing that's blurred by 9 pixels or more gets a ray for every fourth pixel each way, else every second. But not where something bright
+  begins or ends: that shimmered as you walked past.
+- **In another mirror** there's no blurring on the screen, so it shows a 16 x 16 picture of its surroundings, made afresh in each frame that needs it.
+- Not done: brushed metal that smears one way; and F5 smoothing or a lower resolution still show the sharp one.
+
+One satin steel ball in the sphere room shows it (material `"satin steel"`). A big satin panel was tried on the west wall too and taken off again: it spoiled the room.
+
+| ms a frame | before | with the ball, sharp | with the ball, rough |
+|---|---|---|---|
+| sphere room, F1 | 34.0 | 35.4 | 35.7 |
+| close to the ball | 31.3 | 33.4 | 34.4 |
+| sphere room, from the door | 26.4 | 27.3 | 27.5 |
+
+The panel, filling the screen, took 31.5 rough and 62.5 sharp: a big flat rough thing is much cheaper than a mirror. The other rooms take the same time as before to within half a
+millisecond, and their pictures are the same. With the ball in view the automatic brightness goes up a little, rough or sharp.

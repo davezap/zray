@@ -17,12 +17,14 @@ struct SmoothMesh
 	TriangleTree tree;
 	Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
 	// What it's painted with, for one read from a file (see add_model() in engine.cpp). Without skins it's its object's colour all over.
-	struct Skin { Colour<float> colour; std::shared_ptr<Texture> picture; float emit = 0; bool holes = false, sheet = false; };		// sheet: thin, so you can see its back
+	struct Skin { Colour<float> colour; std::shared_ptr<Texture> picture; float emit = 0; bool holes = false, sheet = false; float shine = 1; };		// sheet: thin, so you can see its back. shine: how shiny it is, against the mesh's material
 	std::vector<Skin> skins;
 	std::vector<uint16_t> skin;				// which of them each triangle has
 	std::vector<UV> uv;						// per corner: where it is in the picture
 	std::vector<float> fine;				// per triangle: how many of the picture's texels to one unit of length
 	std::vector<int> back; size_t backs = 0;	// per triangle of a sheet: the one that's its other side, with corners of its own, as other light falls there. It isn't in the tree
+	std::vector<int> front;					// and for those other sides, from the first of them on: which triangle in the tree each is the back of
+	bool trunk = false;						// a tree: what you push about only bumps into its trunk, not into the box round all of it
 	bool holes = false;						// some skin has holes in it
 	std::vector<float> open;				// per corner: 1 = open to light from all round
 	size_t bounce = 0; bool bounced = false;	// where its corners start in g_bounce_sum
@@ -96,7 +98,7 @@ struct SmoothMesh
 		for (const auto& t : tris) all.push_back({ corners[t[0]].at, corners[t[1]].at, corners[t[2]].at });
 		while (!all.empty() && static_cast<int>(all.size()) <= TRI_LANES) { all.push_back(all.back()); tris.push_back(tris.back()); if (!skin.empty()) skin.push_back(skin.back()); }		// the tree wants more than one block
 		tree.build(all);
-		back.clear(); backs = 0;
+		back.clear(); front.clear(); backs = 0;
 		if (std::any_of(skins.begin(), skins.end(), [](const Skin& k) { return k.sheet; })) {
 			const size_t n = tris.size(); back.assign(n, -1);
 			std::vector<int> other(corners.size(), -1);
@@ -104,7 +106,7 @@ struct SmoothMesh
 				if (!skins[skin[t]].sheet) continue;
 				std::array<int, 3> q = { tris[t][0], tris[t][2], tris[t][1] };
 				for (int& k : q) { if (other[k] < 0) { other[k] = static_cast<int>(corners.size()); const Corner was = corners[k]; const UV at = uv[k]; corners.push_back({ was.at, was.out * -1 }); uv.push_back(at); } k = other[k]; }
-				back[t] = static_cast<int>(tris.size()); tris.push_back(q); skin.push_back(static_cast<uint16_t>(skin[t]));
+				back[t] = static_cast<int>(tris.size()); tris.push_back(q); skin.push_back(static_cast<uint16_t>(skin[t])); front.push_back(static_cast<int>(t));
 			}
 			backs = tris.size() - n;
 		}
@@ -141,12 +143,13 @@ struct SmoothMesh
 	}
 
 	// How far along r the nearest triangle closer than R is, and which. 0 = none. (Not one closer than a hair: a ray that starts on it.)
-	float hit(const Vec3& o, const Vec3& r, float R, float& which) const
+	// near_: for a ray from the eye, what its block of the screen could meet (see TriangleTree::gather).
+	float hit(const Vec3& o, const Vec3& r, float R, float& which, const TriangleTree::Near* near_ = nullptr) const
 	{
 		float from = 0.02f;
 		for (int tries = 0; tries < 16; tries++) {
 			int tri = -1;
-			const float t = tree.walk<false, true>(o, r, from, R, &tri);
+			const float t = near_ ? tree.look(*near_, o, r, from, R, &tri) : tree.walk<false, true>(o, r, from, R, &tri);
 			if (tri < 0) return 0;
 			if (!back.empty() && back[tri] >= 0) {
 				const auto& q = tris[tri]; const Vec3 a = corners[q[0]].at;
@@ -181,7 +184,9 @@ struct SmoothMesh
 	// Share of a lamp of this size at o that it hides from the point o + r. No short cut here: some rays, spread over the lamp.
 	float cover(const Vec3& o, const Vec3& r, float r_len, float lamp) const
 	{
-		if (!near_line(o, r, lamp)) return 0;
+		// The rays to the lamp spread out from the point, so by the time they reach the mesh they're this wide. (The sun is huge, and far away.)
+		const Vec3 m = middle(), h = (hi - lo) * 0.5f; const float reach = Vec3(o + r - m).length() + h.length();
+		if (!near_line(o, r, lamp * std::min(1.0f, reach / r_len) * 1.001f + 0.01f)) return 0;
 		const int RAYS = 24;
 		const Vec3 p = o + r, way = r * (1 / r_len), a = (std::fabs(way.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(way).unitary(), b = way.cross_product(a);
 		int hidden = 0;
@@ -199,6 +204,13 @@ struct SmoothMesh
 		const float ee = e.dot(e), ef = e.dot(f), ff = f.dot(f), de = d.dot(e), df = d.dot(f), k = 1 / std::max(ee * ff - ef * ef, 1e-20f);
 		const float b = std::min(std::max((ff * de - ef * df) * k, 0.0f), 1.0f), c = std::min(std::max((ee * df - ef * de) * k, 0.0f), 1 - b);
 		return std::floor(b * 4095) * 4096 + std::floor(c * 4095);
+	}
+	// The same spot on the other side of a sheet. Its triangle goes round the other way, so the second and third corners change places.
+	bool other_side(float u, float v, float& u2, float& v2) const
+	{
+		const int t = static_cast<int>(u), n = static_cast<int>(back.size()), o = t < n ? back[t] : t - n < static_cast<int>(front.size()) ? front[t - n] : -1, q = static_cast<int>(v);
+		if (o < 0) return false;
+		u2 = static_cast<float>(o); v2 = static_cast<float>((q & 4095) << 12 | q >> 12); return true;
 	}
 	struct Spot { const int* at; float w[3]; };		// three corners, and how much each counts
 	Spot spot(float u, float v) const

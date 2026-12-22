@@ -401,6 +401,7 @@ struct Material
 	float reach = 300;		// how far that light goes
 	bool metal = false;		// a metal: what it reflects takes on its colour (gold, copper), as do its highlights
 	float backed = 0;		// glass with nothing to be seen behind it: 1 = only its reflection is traced
+	float through[3] = { 0,0,0 };	// thin sheets of a model only (a leaf, a flag): how much of the light on the far side comes through, for red, green and blue, against how it looks lit from the front
 	float scatter = 0;		// smooth meshes only: light soaks into it, as in marble (see scatter.h). 0 = no, 1 = as far as in the real thing, 5 = five times as far
 	float scattering[3] = { 2.19f, 2.62f, 3.0f }, absorbing[3] = { 0.0021f, 0.0041f, 0.0071f };	// how much of the red, green and blue in it is turned aside, and lost, per millimetre: marble, as Jensen and others measured it
 	float geodesic = 0;		// a ball made of flat panels on struts (see geodesic.h): how wide the struts are, 0 = a smooth ball
@@ -422,7 +423,7 @@ struct Material
 		metal = num("metal", 0) != 0;
 		scatter = std::max(num("scatter", scatter), 0.0f);
 		auto three = [&](const char* key, float* to) { if (j.hasKey(key) && j[key].length() >= 3) for (int k = 0; k < 3; k++) { json::JSON& v = j[key][k]; to[k] = std::max(v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()), 0.0f); } };
-		three("scattering", scattering); three("absorbing", absorbing);
+		three("through", through); three("scattering", scattering); three("absorbing", absorbing);
 		geodesic = num("geodesic", geodesic);
 		backed = num("backed", backed);
 		emit = std::max(num("emit", emit), 0.0f);

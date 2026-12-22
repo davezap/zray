@@ -138,7 +138,8 @@
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],
 	"models": [
 		{ "file": "plant.glb", "s": [ -3867, 100, 1377 ], "size": 115, "turn": 200 },
-		{"file": "david.glb", "s": [-1120.0, 46, -1500], "size": 105, "turn": 325, "material": "marble bust", "colour": [1.35, 1.32, 1.27]}
+		{"file": "david.glb", "s": [-1120.0, 46, -1500], "size": 105, "turn": 325, "material": "marble bust", "colour": [1.35, 1.32, 1.27]},
+		{"file": "tree.glb", "s": [0, 100, -4080], "size": 444, "through": [1.9, 1.75, 0.55], "trunk": true}
 	],
 	"lifts": [ { "name": "deck 7", "room": "lift deck 7", "at": [ -3580, 659 ], "turn": 0, "bands": "lift deck 7 band" },
 		{ "name": "cargo bay 2", "room": "lift bay", "at": [ -3580, -1549 ], "turn": 0, "bands": "lift bay band" },
@@ -146,6 +147,7 @@
 	"places": [
 		{ "name": "the starting room", "s": [ 0, 0, -300 ], "turn": 0, "tilt": 0 },
 		{ "name": "outdoors", "s": [ 930, 0, -4780 ], "turn": 335, "tilt": 3 },
+		{ "name": "under the tree", "s": [162, 0, -3987], "turn": 247, "tilt": 33 },
 		{ "name": "the Cornell room", "s": [ -600, 0, -1230 ], "turn": 180, "tilt": 0 },
 		{ "name": "the marble David", "s": [ -1190, 0, -1395 ], "turn": 146, "tilt": 0 },
 		{ "name": "the sphere room", "s": [ -795, 0, -625 ], "turn": 310, "tilt": -8 },

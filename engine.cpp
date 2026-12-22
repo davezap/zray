@@ -622,6 +622,7 @@ struct EyeHit { Vec3 r, p; float R, dist, u, v; struct ZRay_Object* face; int ne
 static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
 static void fog_start_tile(int x0, int y0, int size);
 static void start_tile(int x0, int y0, int size);
+static void far_leaves(std::vector<FogPixel>& px, int W);
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit = nullptr, int tries = 0, EyeHit* later = nullptr);
 extern float g_fog_sigma;
 extern bool g_simple_tanks;
@@ -807,6 +808,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
 			krill_tile(t, Xmin, Ymin, TILE, fog_px);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
+			far_leaves(fog_px, TILE);
 			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(x, y, p.pixel, p.glow, p.T); }
 			else for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
@@ -1234,6 +1236,7 @@ struct ShadowMask {
 	int resU = 0, resV = 0;
 	std::vector<uint64_t> lit;		// 1 bit per cell: 1 = lit (no static caster in the way), 0 = shadowed
 	std::vector<uint64_t> edge;		// 1 bit per cell: some neighbouring cell disagrees, so trace exactly here
+	bool exact = false;				// trace the smooth meshes' shadows here after all: see the end of bake_mask()
 	std::vector<BYTE> curved;		// 255 * how much of the lamp the smooth meshes hide from each cell. Empty = none of it. That takes many rays to find out, so it's kept, not traced
 	// Cylinders are thin and there may be many, so most of what they shade is half-shadow, and in half-shadow everything that
 	// might be in the way gets tested. So it's noted which of them shade each 8 x 8 cells, and where nothing else does.
@@ -1241,7 +1244,7 @@ struct ShadowMask {
 	std::vector<uint64_t> tubes_at;		// per 8 x 8 cells: a bit for each of `tubes`
 	std::vector<uint64_t> tubes_only;	// 1 bit per cell: nothing but cylinders (and smooth meshes) hides any of the lamp from here
 	void clear() {
-		state.store(0); lit.clear(); lit.shrink_to_fit(); edge.clear(); edge.shrink_to_fit(); curved.clear(); curved.shrink_to_fit();
+		state.store(0); exact = false; lit.clear(); lit.shrink_to_fit(); edge.clear(); edge.shrink_to_fit(); curved.clear(); curved.shrink_to_fit();
 		tubes.clear(); tubes.shrink_to_fit(); tubes_at.clear(); tubes_at.shrink_to_fit(); tubes_only.clear(); tubes_only.shrink_to_fit();
 	}
 	float curved_at(float u, float v) const {		// blended between the four nearest cells
@@ -1444,21 +1447,23 @@ static inline bool dynamic_blocked(z_size_t li, const Vec3& o, const Vec3& r, fl
 
 // Share of the lamp you can see past the things that move. The box and the ball are separate things that may
 // overlap in front of the lamp, so what each lets through is multiplied.
-static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self)
+// `vis`: how much of the lamp the things that stay put leave. Something pushed is counted as it will be at rest: added to what they hide.
+static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, float r_len, const ZRay_Object* self, float vis)
 {
 	const LightLists& L = g_light_shadowers[li];
-	float box = 0, vis = 1;
+	float box = 0;
 	if (near_box(o, r, r_len, L.lamp)) for (const ShadowPlane& P : L.dyn_planes) if (P.obj != self) box += plane_cover(P, r, L.lamp);
 	if (box >= 1) return 0;
 	for (size_t b = 0; b < g_mov_blocks.size(); b++) if (g_mov_blocks[b].moving && near_block(b, o, r, r_len, L.lamp)) {
 		float cover = 0;
 		for (size_t k = 0; k < L.mov_planes.size(); k++) if (L.mov_block[k] == static_cast<int>(b) && L.mov_planes[k].obj != self) cover += plane_cover(L.mov_planes[k], r, L.lamp);
-		vis *= 1 - std::min(cover, 1.0f);
+		vis = std::max(vis - cover, 0.0f);
 	}
-	for (auto* sp : L.dyn_spheres) if (sp != self) vis *= 1 - sphere_cover(sp, o, r, r_len, L.lamp);
+	for (auto* sp : L.dyn_spheres) if (sp != self) { const float cover = sphere_cover(sp, o, r, r_len, L.lamp); vis = sp->movable ? std::max(vis - cover, 0.0f) : vis * (1 - cover); }
 	return vis * (1 - box);
 }
 
+static bool scatter_live(const ZRay_Object& q);
 static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos)
 {
 	auto t0 = std::chrono::steady_clock::now();
@@ -1513,6 +1518,8 @@ static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const
 				for (int di = -1; di <= 1; di++) if (state_at(i + di, j + dj) != c) { e = true; break; }
 			if (e) { size_t b = static_cast<size_t>(j) * M.resU + i; M.edge[b >> 6] |= 1ull << (b & 63); }
 		}
+	// Something you can push had a smooth mesh's shadow traced exactly while it moved. So it is at rest too, near the shadow's edges, or they'd change as it stops.
+	if (!M.curved.empty() && scatter_live(*face)) M.exact = true;
 	if (!M.tubes.empty()) {
 		if (!used) {		// none of them comes near: as if there were none, but don't test them again
 			M.tubes_at.clear(); M.tubes_at.shrink_to_fit();
@@ -1627,6 +1634,7 @@ static inline float glass_light(const ZRay_Object* ball, const Vec3& o, const Ve
 // 0 = full shadow, 1 = all of it.
 
 // The same for a spot on a smooth mesh: blended from its triangle's corners, each worked out the first time it's needed.
+static float scatter_pass(const SmoothMesh& M, size_t li, const Light& L, const Vec3& r, float len, bool through_glass = true);
 static inline float mesh_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* o, float u, float v)
 {
 	SmoothMesh& M = *g_smooth[o->smooth];
@@ -1634,6 +1642,12 @@ static inline float mesh_visible(const Light* MyLS, z_size_t li, const Vec3& r, 
 	const float LIFT = 0.6f;		// clear of its own surface
 	auto look = [&](const Vec3& p) {
 		const Vec3 d = p - MyLS->s; const float l = d.length();
+		if (M.trunk) {		// a tree keeps only the shadows of what can never move. The rest are worked out live, moving or still, so nothing changes when they stop
+			const LightLists& L = g_light_shadowers[li]; float sum = L.hill && !o->indoors && sun_behind_hill(p) ? 1.0f : 0.0f;
+			for (const ShadowPlane& P : L.st_planes) if (sum < 1 && !scatter_live(*P.obj)) sum += soft ? plane_cover(P, d, L.lamp) : shadow_plane_hit(P, d) ? 1.0f : 0.0f;
+			for (auto* sp : L.st_spheres_for(o)) if (sum < 1 && !scatter_live(*sp) && (sp != o || sp->smooth >= 0)) sum += soft ? sphere_cover(sp, MyLS->s, d, l, L.lamp) : shadow_sphere_hit(sp, MyLS->s, d, l) ? 1.0f : 0.0f;
+			return std::max(1 - sum, 0.0f);
+		}
 		return soft ? 1 - static_cover(li, MyLS->s, d, l, o) : static_blocked(li, MyLS->s, d, l, o) ? 0.0f : 1.0f;
 	};
 	float vis = 0;
@@ -1653,8 +1667,9 @@ static inline float mesh_visible(const Light* MyLS, z_size_t li, const Vec3& r, 
 	}
 	else vis = look(MyLS->s + r - M.inwards(u, v) * LIFT);
 	if (vis <= 0) return 0;
+	if (M.trunk) return li < M.passers.size() && !M.passers[li].empty() ? vis * scatter_pass(M, li, *MyLS, r, len, false) : vis;
 	if (M.clear[li]) return vis;
-	return soft ? vis * dynamic_visible(li, MyLS->s, r, len, o) : dynamic_blocked(li, MyLS->s, r, len, o) ? 0 : vis;
+	return soft ? dynamic_visible(li, MyLS->s, r, len, o, vis) : dynamic_blocked(li, MyLS->s, r, len, o) ? 0 : vis;
 }
 
 static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r, float len, ZRay_Object* MyFace, float u, float v)
@@ -1679,8 +1694,8 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 		if (st == 2) {
 			int m = mask_lookup(M, u, v);
 			if (soft) {
-				float vis = m < 0 ? 1 - (M.tubes.empty() ? static_cover(li, MyLS->s, r, len, MyFace, false) : masked_cover(M, li, MyLS->s, r, len, MyFace, u, v)) - M.curved_at(u, v) : static_cast<float>(m);
-				return vis > 0 ? vis * dynamic_visible(li, MyLS->s, r, len, MyFace) : 0;
+				float vis = m < 0 && M.exact ? 1 - static_cover(li, MyLS->s, r, len, MyFace) : m < 0 ? 1 - (M.tubes.empty() ? static_cover(li, MyLS->s, r, len, MyFace, false) : masked_cover(M, li, MyLS->s, r, len, MyFace, u, v)) - M.curved_at(u, v) : static_cast<float>(m);
+				return vis > 0 ? dynamic_visible(li, MyLS->s, r, len, MyFace, vis) : 0;
 			}
 			bool stat = m == 0 || (m < 0 && static_blocked(li, MyLS->s, r, len, MyFace));
 			return stat || dynamic_blocked(li, MyLS->s, r, len, MyFace) ? 0.0f : 1.0f;
@@ -1688,7 +1703,7 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 		// Another thread is baking this mask right now: trace live this time.
 	}
 	if (soft) {
-		float vis = dynamic_visible(li, MyLS->s, r, len, MyFace);
+		float vis = dynamic_visible(li, MyLS->s, r, len, MyFace, 1.0f);
 		return vis > 0 ? vis * (1 - static_cover(li, MyLS->s, r, len, MyFace)) : 0;
 	}
 	return trace_light_opt(MyLS->s, r, len, MyFace, li) ? 0.0f : 1.0f;
@@ -2795,7 +2810,7 @@ static void bake_bounce()
 	}
 	const size_t on_walls = cells;
 	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
-	for (auto& m : g_smooth) { m->bounce = cells; m->bounced = true; cells += m->bounce_cells(); }		// lit by it, but not in its way
+	for (auto& o : g_objects) if (o.smooth >= 0 && (o.indoors || !g_ground.on)) { auto& m = g_smooth[o.smooth]; m->bounce = cells; m->bounced = true; cells += m->bounce_cells(); }		// lit by it, but not in its way
 	for (Tube& t : g_tubes) { t.bounce = cells; t.bounced = true; cells += t.spots(); }					// and so are these
 
 	std::vector<BounceLamp>& lamps = g_bounce_from;
@@ -3584,6 +3599,7 @@ static inline void fin_light(ZRay_Object* o, const Vec3& ii, float dist, Lit& ou
 	out.done = true;
 }
 
+bool g_option_through = true;			// leaves let light through (F10)
 #include "scatter.h"
 
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr, Lit* want = nullptr)
@@ -3670,6 +3686,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			// face_n points into the surface (see the light test below), so the tilt is subtracted.
 			nrm = (face_n * t.z - MyFace->dAu * a - MyFace->dBu * b).unitary();
 		}
+		float far_u = 0, far_v = 0;		// a leaf: light on its other side comes through
+		const bool leaf = g_option_through && skin && skin->sheet && mat.through[1] > 0 && g_smooth[MyFace->smooth]->other_side(bestU, bestV, far_u, far_v);
 		z_size_t li = 0;
 		const uint8_t* near_it = MyFace->smooth >= 0 ? g_smooth[MyFace->smooth]->clear.data() : nullptr;
 		for (auto* MyLS : g_lights_active)
@@ -3698,6 +3716,11 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 				float facing = nrm.dot(s_minus_ii) * inv;	// nrm is unit length
 				if (mat.upright > 0 && facing > 0) facing += (std::sqrt(facing) - facing) * mat.upright;
 				F *= facing;
+			}
+			if (leaf && F < 0) {
+				F = -F; if (g_option_shadows) F *= std::min(light_visible(MyLS, li, s_minus_ii, len, MyFace, far_u, far_v), 1.0f);
+				tpixel.r += MyLS->colour.r * F * mat.through[0]; tpixel.g += MyLS->colour.g * F * mat.through[1]; tpixel.b += MyLS->colour.b * F * mat.through[2];
+				li++; continue;
 			}
 			if (F > 0 && F <= 1)
 			{
@@ -3728,7 +3751,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 						Vec3 h = s_minus_ii * inv + r;
 						float nh = nrm.dot(h);
 						if (nh > 0) {
-							float k = mat.specular * F * ipow(nh / h.length(), mat.shininess);
+							float k = mat.specular * (skin ? skin->shine : 1) * F * ipow(nh / h.length(), mat.shininess);
 							glow.r += MyLS->colour.r * k;
 							glow.g += MyLS->colour.g * k;
 							glow.b += MyLS->colour.b * k;
@@ -3757,6 +3780,12 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 				tpixel.r += k * day * (g_day_below.r + (g_day_above.r - g_day_below.r) * above);
 				tpixel.g += k * day * (g_day_below.g + (g_day_above.g - g_day_below.g) * above);
 				tpixel.b += k * day * (g_day_below.b + (g_day_above.b - g_day_below.b) * above);
+				if (leaf) {		// and the sky on its other side
+					const float q = day * (g_option_ao ? openness(MyFace, ii, face_n, far_u, far_v) : 1.0f), up = 1 - above;
+					tpixel.r += q * mat.through[0] * (g_day_below.r + (g_day_above.r - g_day_below.r) * up);
+					tpixel.g += q * mat.through[1] * (g_day_below.g + (g_day_above.g - g_day_below.g) * up);
+					tpixel.b += q * mat.through[2] * (g_day_below.b + (g_day_above.b - g_day_below.b) * up);
+				}
 			}
 		}
 		if (tint != 1) { tpixel.r *= tint; tpixel.g *= tint; tpixel.b *= tint; }
@@ -4509,6 +4538,33 @@ float trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<f
 }
 
 // Returns how far away the thing it hit is.
+// What this pixel's block of the screen could meet of a mesh. Worked out when the first ray needs it, and good for the rest of the tile.
+const int NEAR_BLOCK = 8, NEAR_ACROSS = TILE_SIZE / NEAR_BLOCK;		// pixels
+struct NearLists { int smooth = -1; bool made[NEAR_ACROSS * NEAR_ACROSS] = {}, made_all = false; TriangleTree::Near all; TriangleTree::Near list[NEAR_ACROSS * NEAR_ACROSS]; };
+thread_local std::vector<std::unique_ptr<NearLists>> gtl_near; thread_local int gtl_near_x = 0, gtl_near_y = 0;		// and where the tile is on the screen
+static const TriangleTree::Near* near_list(int smooth, const PixelPos& px)
+{
+	NearLists* L = nullptr;
+	for (auto& q : gtl_near) { if (q->smooth == smooth) { L = q.get(); break; } if (q->smooth < 0 && !L) L = q.get(); }
+	if (!L) { gtl_near.push_back(std::make_unique<NearLists>()); L = gtl_near.back().get(); }
+	if (L->smooth != smooth) { L->smooth = smooth; L->made_all = false; std::fill(std::begin(L->made), std::end(L->made), false); }
+	const int bx = px.x / NEAR_BLOCK, by = px.y / NEAR_BLOCK, b = by * NEAR_ACROSS + bx;
+	if (!L->made[b]) {
+		L->made[b] = true;
+		const Camera& C = gtl_camera; Vec3 in[4];
+		auto sides = [&](int x0, int y0, int size) {		// half a pixel more on every side
+			Vec3 c[4];
+			for (int k = 0; k < 4; k++) c[k] = (C.screen.s - C.fp) + (C.screen.dA * (x0 + (k == 1 || k == 2 ? size - 0.5f : -0.5f))) + (C.screen.dB * (y0 + (k >= 2 ? size - 0.5f : -0.5f)));
+			const Vec3 middle = c[0] + c[2];
+			for (int k = 0; k < 4; k++) { in[k] = c[k].cross_product(c[(k + 1) & 3]).unitary(); if (in[k].dot(middle) < 0) in[k] = in[k] * -1; }
+		};
+		if (!L->made_all) { L->made_all = true; sides(gtl_near_x, gtl_near_y, TILE_SIZE); g_smooth[smooth]->tree.gather(C.fp, in, L->all); }
+		if (L->all.boxes.empty()) { L->list[b].boxes.clear(); L->list[b].from.clear(); }
+		else { sides(gtl_near_x + bx * NEAR_BLOCK, gtl_near_y + by * NEAR_BLOCK, NEAR_BLOCK); TriangleTree::narrow(L->all, C.fp, in, L->list[b]); }
+	}
+	return &L->list[b];
+}
+
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit, int tries, EyeHit* later)
 {
 	Vec3 r = r_in;
@@ -4528,7 +4584,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		float c = Lv.dot(Lv) - tob->radius_squared;
 		float disc = b * b - c;
 		if (disc < 0) continue;
-		if (tob->smooth >= 0) { float tri = 0; if (const float t = g_smooth[tob->smooth]->hit(o, r, R, tri); t > 0) { R = t; bestU = tri; MyFace = tob; } continue; }
+		if (tob->smooth >= 0) { float tri = 0; if (const float t = g_smooth[tob->smooth]->hit(o, r, R, tri, px && !tries && !g_option_antialias ? near_list(tob->smooth, *px) : nullptr); t > 0) { R = t; bestU = tri; MyFace = tob; } continue; }
 		if (tob->fin >= 0) { if (const float t = g_fins[tob->fin].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
 		float sq = std::sqrt(disc);
 		float t0 = b - sq; if (t0 < 0) { if (tob->material.geodesic > 0) continue; t0 = b + sq; }		// a dome is only a shell, seen from outside
@@ -4555,6 +4611,40 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 
 	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);
 	return R;
+}
+
+// Far off, a leaf is no bigger than a pixel, and one ray either hits it or doesn't: walk, and the tree sparkles. So where there's
+// a far tree, each pixel gets four more rays and the average. It comes in little by little with distance, so nothing jumps.
+const float LEAVES_FROM = 1250, LEAVES_TO = 1700;		// the extra rays count for nothing at the first, and fully from the second
+static void far_leaves(std::vector<FogPixel>& px, int W)
+{
+	for (size_t n = 0; n < gtl_near.size(); n++) {
+		NearLists& L = *gtl_near[n];
+		if (L.smooth < 0 || !L.made_all || L.all.boxes.empty() || !g_smooth[L.smooth]->trunk) continue;
+		const float w = std::min((Vec3(g_smooth[L.smooth]->middle() - gtl_camera.fp).length() - LEAVES_FROM) / (LEAVES_TO - LEAVES_FROM), 1.0f) * 0.2f;
+		if (w <= 0) continue;
+		for (int b = 0; b < NEAR_ACROSS * NEAR_ACROSS; b++) {
+			if (!L.made[b] || L.list[b].boxes.empty()) continue;
+			const float from = L.list[b].from[0];
+			for (int k = 0; k < NEAR_BLOCK * NEAR_BLOCK; k++) {
+				const int x = b % NEAR_ACROSS * NEAR_BLOCK + k % NEAR_BLOCK, y = b / NEAR_ACROSS * NEAR_BLOCK + k / NEAR_BLOCK;
+				FogPixel& p = px[static_cast<size_t>(y) * W + x];
+				if (p.T < from) continue;		// something nearer is in front of it
+				const PixelPos at = { nullptr, x, y };
+				Colour<float> sum = { 0,0,0,0 }, shine = { 0,0,0,0 };
+				static const float OFF[4][2] = { { -0.125f, -0.375f }, { 0.375f, -0.125f }, { 0.125f, 0.375f }, { -0.375f, 0.125f } };
+				for (const auto& o : OFF) {
+					Colour<float> c = { 0,0,0,0 }, g = { 0,0,0,0 };
+					Vec3 r = ((gtl_camera.screen.s - gtl_camera.fp) + (gtl_camera.screen.dA * (gtl_near_x + x + o[0])) + (gtl_camera.screen.dB * (gtl_near_y + y + o[1]))).unitary();
+					trace(gtl_camera.fp, r, &at, c, g);
+					sum.r += c.r; sum.g += c.g; sum.b += c.b; shine.r += g.r; shine.g += g.g; shine.b += g.b;
+				}
+				const float keep = 1 - 4 * w;
+				p.pixel.r = p.pixel.r * keep + sum.r * w; p.pixel.g = p.pixel.g * keep + sum.g * w; p.pixel.b = p.pixel.b * keep + sum.b * w;
+				p.glow.r = p.glow.r * keep + shine.r * w; p.glow.g = p.glow.g * keep + shine.g * w; p.glow.b = p.glow.b * keep + shine.b * w;
+			}
+		}
+	}
 }
 
 inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
@@ -4620,6 +4710,8 @@ static void start_tile(int x0, int y0, int size)
 {
 	TileView& t = gtl_in_tile;
 	const Camera& C = gtl_camera;
+	gtl_near_x = x0; gtl_near_y = y0;
+	for (auto& q : gtl_near) { q->smooth = -1; }
 	Vec3 c[4];
 	for (int k = 0; k < 4; k++) {
 		const float x = static_cast<float>(k == 1 || k == 2 ? x0 + size + 2 : x0 - 2), y = static_cast<float>(k >= 2 ? y0 + size + 2 : y0 - 2);	// in order round the edge
@@ -4812,7 +4904,7 @@ void build_opt_lists()
 		}
 		for (auto* o : g_view_spheres) if (o->smooth >= 0) {
 			SmoothMesh& M = *g_smooth[o->smooth];
-			if (i == 0 && o->material.scatter > 0 && g_option_scatter) scatter_look(*o);
+			if (i == 0 && (M.trunk || (o->material.scatter > 0 && g_option_scatter))) scatter_look(*o);
 			M.clear.resize(g_lights_active.size());
 			const Vec3 to = o->s - ls; const float wide = std::max(std::sqrt(o->radius_squared), LL.lamp), len = std::max(to.length(), 1e-3f);
 			bool clear = !near_box(ls, to, len, wide);
@@ -4868,8 +4960,9 @@ static size_t next_place()
 {
 	auto outside = [](const Vec3& p) { return room_at(p) < 0 && g_ground.on && !g_ground.inside(p); };
 	const int room = room_at(g_camera_position);
+	float near_ = 1e30f;		// the one you're at: the nearest in the same room, or outdoors
 	for (size_t i = 0; i < g_places.size(); i++)
-		if (room_at(g_places[i].s) == room && outside(g_places[i].s) == outside(g_camera_position)) { g_place = i; break; }
+		if (room_at(g_places[i].s) == room && outside(g_places[i].s) == outside(g_camera_position)) if (const float d = Vec3(g_places[i].s - g_camera_position).length(); d < near_) { near_ = d; g_place = i; }
 	return (g_place + 1) % g_places.size();
 }
 
@@ -4912,6 +5005,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F4", "Show far too bright in pink", g_option_overexposed),
 		flag("F8", "Bloom (glow round bright things)", g_option_bloom && g_bloom > 0),
 		flag("F9", "Light soaks into marble", g_option_scatter),
+		flag("F10", "Light through leaves", g_option_through),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -5313,6 +5407,12 @@ static void load_physics(json::JSON& world)
 	}
 	for (auto& o : g_objects) if (o.smooth >= 0) {		// and the sides of the box round each smooth mesh
 		const auto& m = g_smooth[o.smooth]; const bool in = g_ground.on && o.indoors;
+		if (m->trunk) {		// where it goes into the ground, and how thick it is at the height of a ball
+			float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f, top = m->hi.y - 60;
+			for (const auto& c : m->corners) if (c.at.y > top + 20 && c.at.y < top + 45) { x0 = std::min(x0, c.at.x); x1 = std::max(x1, c.at.x); z0 = std::min(z0, c.at.z); z1 = std::max(z1, c.at.z); }
+			if (x1 > x0 && x1 - x0 < 120) { const physics::V2 at = { (x0 + x1) / 2, (z0 + z1) / 2 }; g_phys.rails.push_back({ at, at, (x1 - x0 + z1 - z0) / 4, top, m->hi.y, top, m->hi.y, in }); }
+			continue;
+		}
 		const physics::V2 c[4] = { { m->lo.x, m->lo.z }, { m->hi.x, m->lo.z }, { m->hi.x, m->hi.z }, { m->lo.x, m->hi.z } };
 		for (int k = 0; k < 4; k++) g_phys.walls.push_back({ c[k], c[(k + 1) & 3], m->lo.y, m->hi.y, in });
 	}
@@ -5356,7 +5456,7 @@ static void place_bodies()
 				const Light& L = g_lights[l];
 				const float reach = L.reach > 0 ? L.reach : 2000;
 				if (L.Type == 3 ? !B.outside && g_ground.inside(at) && g_ground.daylight(at.z) <= 0 : (L.s - at).length() > reach + 200) continue;		// the sun doesn't get deep into the hill
-				for (auto& M : g_smooth) M->forget(l);
+				for (auto& M : g_smooth) if (!M->trunk) M->forget(l);
 				for (size_t k = 0; k < g_objects.size(); k++) {
 					ShadowMask& M = *g_masks[l * g_objects.size() + k];
 					if (M.state.load() == 0) continue;
@@ -6012,6 +6112,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_overexposed = !g_option_overexposed;
 	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
 	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
+	if (key_get_clear(SDL_SCANCODE_F10)) g_option_through = !g_option_through;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -6205,6 +6306,7 @@ static void load_hill(json::JSON& j, const Material& material)
 
 	for (auto& q : g_objects) {
 		if (q.pType == 3 || q.indoors || !q.casts_shadows || q.dA_len * q.dB_len > 1e6f) continue;		// the lawn only gets shadows
+		if (q.smooth >= 0 && g_smooth[q.smooth]->trunk) { const SmoothMesh& M = *g_smooth[q.smooth]; G.tall.push_back({ M.lo.x, M.lo.y, M.lo.z, M.hi.x, M.hi.y, M.hi.z }); continue; }
 		const float R = q.pType == 2 ? std::sqrt(q.radius_squared) : 0;
 		const Vec3 a = q.pType == 2 ? Vec3{ 0,0,0 } : q.dA, b = q.pType == 2 ? Vec3{ 0,0,0 } : q.dB;
 		const float s[3] = { q.s.x, q.s.y, q.s.z }, u[3] = { a.x, a.y, a.z }, v[3] = { b.x, b.y, b.z };
@@ -6336,6 +6438,8 @@ static void load_glow(json::JSON& world)
 // ---- Models from files ----
 // world.json's "models": [ { "file": "plant.glb", "s": [ x, 100, z ], "size": 120, "turn": 90 } ]. The file is in models/.
 //   s       where it stands: the middle of its underside. The floors are at y = 100
+//   through how much light on the far side of its thin sheets comes through, for red, green and blue (none if it doesn't say)
+//   trunk   true: a tree (see SmoothMesh::trunk)
 //   size    its longest side (100 if it doesn't say). You're about 100 tall, up to the eyes
 //   turn    which way it faces, in degrees, as in "places": 0 is north
 //   material, colour, smooth   if you don't like the file's own: a finish, a tint for all of it, and how sharp an edge must be, in degrees, to show
@@ -6432,6 +6536,11 @@ template<class F> static void add_models(json::JSON& world, F read_material)
 			skins.push_back(S);
 			kind.push_back(own ? std::pair(f.metal, static_cast<int>(std::lround(std::min(std::max(f.rough, 0.0f), 1.0f) * 4))) : std::pair(false, 0));
 		}
+		// A tree is quicker to search as one mesh. Then the shiniest thing on it says how sharp its highlights are, and each of the others how strong its own.
+		if (own && j.hasKey("trunk") && j["trunk"].ToBool() && !kind.empty()) {
+			const auto best = *std::min_element(kind.begin(), kind.end()); const float most = 1 - best.second / 4.0f;
+			for (size_t f = 0; f < kind.size(); f++) { const float gloss = 1 - kind[f].second / 4.0f; skins[f].shine = most > 0 ? gloss * gloss / (most * most) : 1; kind[f] = best; }
+		}
 		if (skins.size() > 65000) { problem("it has too many materials"); continue; }
 		for (size_t t = 0; t < M.tris.size(); t++) kinds[kind[M.finish[t]]].push_back(static_cast<int>(t));
 		float area = 0; for (const auto& t : M.tris) area += 0.5f * Vec3(M.corners[t[1]].at - M.corners[t[0]].at).cross_product(M.corners[t[2]].at - M.corners[t[0]].at).length();
@@ -6461,6 +6570,8 @@ template<class F> static void add_models(json::JSON& world, F read_material)
 				if (what.first && rough < 0.3f) m.reflect = rough > 0 ? 0.35f : 0.8f;		// only polished metal reflects: it costs a ray for every pixel
 			}
 			m.glass = 0; m.bump = 0;
+			if (j.hasKey("through") && j["through"].length() >= 3) for (int q = 0; q < 3; q++) m.through[q] = static_cast<float>(j["through"][q].ToFloat());
+			S->trunk = j.hasKey("trunk") && j["trunk"].ToBool();
 			const z_size_t a = create_sphere(S->middle(), S->radius(), tint, -1, UV{ 1, 1 });
 			g_objects[a].smooth = static_cast<int16_t>(g_smooth.size()); g_objects[a].material = m;
 			if (j.hasKey("shades") && !j["shades"].ToBool()) g_objects[a].shades = false;

@@ -247,17 +247,18 @@ static void scatter_look(const ZRay_Object& o)
 		const Vec3 c = q.pType == 1 ? q.s + (q.dA + q.dB) * 0.5f : q.s; const float r = q.pType == 1 ? (q.dA_len + q.dB_len) * 0.5f : std::sqrt(q.radius_squared);
 		for (size_t li = 0; li < g_lights_active.size(); li++) {
 			const Light& L = *g_lights_active[li]; const Vec3 to = mid - L.s, d = c - L.s;
-			const float t = std::min(std::max(d.dot(to) / std::max(to.dot(to), 1e-6f), 0.0f), 1.0f), wide = r + std::max(R, L.size * g_soft_shadows); const Vec3 off = d - to * t;
+			if (L.Type == 3 && q.indoors && !o.indoors) continue;		// it's inside the hill
+			const float t = std::min(std::max(d.dot(to) / std::max(to.dot(to), 1e-6f), 0.0f), 1.0f), wide = r + (L.Type == 3 ? R + L.size * g_soft_shadows * (1 - t) : std::max(R, L.size * g_soft_shadows)); const Vec3 off = d - to * t;
 			if (off.dot(off) < wide * wide && (q.pType != 1 || (q.s - L.s).dot(q.nu) >= 0)) M.passers[li].push_back(&q);
 		}
 	}
 }
-static float scatter_pass(const SmoothMesh& M, size_t li, const Light& L, const Vec3& r, float len)
+static float scatter_pass(const SmoothMesh& M, size_t li, const Light& L, const Vec3& r, float len, bool through_glass)
 {
 	const float lamp = L.size * g_soft_shadows; float hidden = 0, glass = 1;
 	for (auto* q : M.passers[li]) {
 		if (q->pType == 1) { const Vec3 sr = q->s - L.s; const ShadowPlane P(const_cast<ZRay_Object*>(q), sr, sr.dot(q->nu)); hidden += lamp > 0 ? plane_cover(P, r, lamp) : shadow_plane_hit(P, r) ? 1.0f : 0.0f; }
-		else if (q->material.glass > 0) glass *= glass_light(q, L.s, r, len, lamp);
+		else if (q->material.glass > 0) glass *= !through_glass ? 1 : glass_light(q, L.s, r, len, lamp);
 		else hidden += lamp > 0 ? sphere_cover(q, L.s, r, len, lamp) : shadow_sphere_hit(q, L.s, r, len) ? 1.0f : 0.0f;
 	}
 	return std::max(1 - hidden, 0.0f) * glass;

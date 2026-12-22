@@ -62,6 +62,7 @@ example, neither of which I have really looked at much.
 | F4 | Show what's far too bright in pink |
 | F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
 | F9 | Light soaks into marble (see "Marble, wax and skin" below) |
+| F10 | Light shines through leaves (see "Trees and leaves" below) |
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |
@@ -99,13 +100,24 @@ example, neither of which I have really looked at much.
 | `smooth` | Rounds off edges that turn less than this many degrees. Without it the model's own shading is used |
 | `shades` | `false` means it throws no shadow, which is faster |
 | `most` | The most triangles to accept: 200,000 if left out |
+| `through` | Light on the far side of its thin sheets (leaves, flags) shines through: how much red, green and blue. See "Trees and leaves" |
+| `trunk` | `true` for a tree: things you push only bump into its trunk, and it's drawn faster and smoother from far off |
 
 Colours, pictures, cut-out holes and plain shiny or metal surfaces come across. Not yet: see-through glass (it's drawn
 solid), bump and shine pictures, painted corners, and movement. If a file can't be used, zray says why at the bottom of the
 screen and carries on without it. If a part looks much too dark, it's probably inside out: in Blender, select it all in Edit
 Mode and use Mesh > Normals > Recalculate Outside.
 
-The `models` folder isn't in this repository. `python tools/make_plant.py` makes the plant that stands in the shuttle dock.
+The `models` folder isn't in this repository. `python tools/make_plant.py` makes the plant that stands in the shuttle dock,
+and `python tools/make_tree.py` (it needs numpy) the tree outdoors.
+
+# Trees and leaves #
+
+A leaf with the sun behind it glows yellow-green. Any model with thin sheets can do this: give it `"through"`, as the tree in
+`world.json` has. `[1.9, 1.75, 0.55]` lets through more red and green than blue, against the leaf's own colour. `[0, 0, 0]`, or
+leaving it out, is off. Leaves in another leaf's shadow get no sun. F10 switches it off everywhere.
+
+`python tools/make_tree.py 3000` grows the tree with 3,000 leaves, not 6,000.
 
 # Marble, wax and skin #
 

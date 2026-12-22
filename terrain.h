@@ -224,6 +224,93 @@ struct TriangleTree
 			at = stack[depth].node;
 		}
 	}
+
+	// Rays from the eye through a small block of the screen all meet much the same triangles. So find once which groups of
+	// triangles any of them could meet, nearest first, and let each ray look through that short list, not the whole tree.
+	struct Near { std::vector<WideNode> boxes; std::vector<float> from; };		// from: nothing in these boxes, or any after them, is nearer than this
+	// in: four planes through the eye, their fronts facing into the block.
+	void gather(const Vec3& eye, const Vec3 (&in)[4], Near& to) const
+	{
+		struct Found { float d; int node, lane; };
+		thread_local std::vector<Found> found; thread_local std::vector<int> stack;
+		found.clear(); stack.clear(); to.boxes.clear(); to.from.clear();
+		if (wide.empty()) return;
+		stack.push_back(0);
+		while (!stack.empty()) {
+			const int me = stack.back(); stack.pop_back(); const WideNode& N = wide[me];
+			float worst[TRI_LANES]; for (float& w : worst) w = 1e30f;
+			for (const Vec3& n : in) {
+				const float* X = n.x > 0 ? N.x1 : N.x0, * Y = n.y > 0 ? N.y1 : N.y0, * Z = n.z > 0 ? N.z1 : N.z0;
+				for (int k = 0; k < TRI_LANES; k++) { const float d = (X[k] - eye.x) * n.x + (Y[k] - eye.y) * n.y + (Z[k] - eye.z) * n.z; worst[k] = std::min(worst[k], d); }
+			}
+			for (int k = 0; k < TRI_LANES; k++) {
+				if (N.x0[k] > 1e29f || worst[k] < -0.001f) continue;		// an empty slot, or outside
+				if (N.kid[k] >= 0) { stack.push_back(N.kid[k]); continue; }
+				const float x = std::max(std::max(N.x0[k] - eye.x, eye.x - N.x1[k]), 0.0f), y = std::max(std::max(N.y0[k] - eye.y, eye.y - N.y1[k]), 0.0f), z = std::max(std::max(N.z0[k] - eye.z, eye.z - N.z1[k]), 0.0f);
+				found.push_back({ std::sqrt(x * x + y * y + z * z) * 0.9999f, me, k });
+			}
+		}
+		std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.d != b.d ? a.d < b.d : a.node != b.node ? a.node < b.node : a.lane < b.lane; });
+		for (size_t f = 0; f < found.size(); f += TRI_LANES) {
+			WideNode& G = to.boxes.emplace_back(); to.from.push_back(found[f].d);
+			for (int k = 0; k < TRI_LANES; k++) {
+				if (f + k >= found.size()) { G.x0[k] = G.x1[k] = G.y0[k] = G.y1[k] = G.z0[k] = G.z1[k] = 1e30f; G.kid[k] = 0; continue; }
+				const WideNode& N = wide[found[f + k].node]; const int l = found[f + k].lane;
+				G.x0[k] = N.x0[l]; G.x1[k] = N.x1[l]; G.y0[k] = N.y0[l]; G.y1[k] = N.y1[l]; G.z0[k] = N.z0[l]; G.z1[k] = N.z1[l]; G.kid[k] = N.kid[l];
+			}
+		}
+	}
+	// The same for a smaller block inside the one `all` was made for. What's left is still in order, nearest first.
+	static void narrow(const Near& all, const Vec3& eye, const Vec3 (&in)[4], Near& to)
+	{
+		to.boxes.clear(); to.from.clear(); int n = TRI_LANES;
+		for (const WideNode& N : all.boxes) {
+			float worst[TRI_LANES]; for (float& w : worst) w = 1e30f;
+			for (const Vec3& p : in) {
+				const float* X = p.x > 0 ? N.x1 : N.x0, * Y = p.y > 0 ? N.y1 : N.y0, * Z = p.z > 0 ? N.z1 : N.z0;
+				for (int k = 0; k < TRI_LANES; k++) { const float d = (X[k] - eye.x) * p.x + (Y[k] - eye.y) * p.y + (Z[k] - eye.z) * p.z; worst[k] = std::min(worst[k], d); }
+			}
+			for (int k = 0; k < TRI_LANES; k++) {
+				if (N.x0[k] > 1e29f || worst[k] < -0.001f) continue;
+				if (n == TRI_LANES) {
+					const float x = std::max(std::max(N.x0[k] - eye.x, eye.x - N.x1[k]), 0.0f), y = std::max(std::max(N.y0[k] - eye.y, eye.y - N.y1[k]), 0.0f), z = std::max(std::max(N.z0[k] - eye.z, eye.z - N.z1[k]), 0.0f);
+					WideNode& E = to.boxes.emplace_back(); to.from.push_back(std::sqrt(x * x + y * y + z * z) * 0.9999f); n = 0;
+					for (int l = 0; l < TRI_LANES; l++) { E.x0[l] = E.x1[l] = E.y0[l] = E.y1[l] = E.z0[l] = E.z1[l] = 1e30f; E.kid[l] = 0; }
+				}
+				WideNode& G = to.boxes.back();
+				G.x0[n] = N.x0[k]; G.x1[n] = N.x1[k]; G.y0[n] = N.y0[k]; G.y1[n] = N.y1[k]; G.z0[n] = N.z0[k]; G.z1[n] = N.z1[k]; G.kid[n++] = N.kid[k];
+			}
+		}
+	}
+	// As walk<false, true>, for a ray through the block of the screen that `list` was made for.
+	float look(const Near& list, const Vec3& o, const Vec3& r, float tmin, float R, int* triangle) const
+	{
+		auto flip = [](float x) { return 1 / (std::fabs(x) < 1e-20f ? 1e-20f : x); };
+		const Vec3 inv = { flip(r.x), flip(r.y), flip(r.z) };
+		for (size_t g = 0; g < list.boxes.size() && list.from[g] < R; g++) {
+			const WideNode& N = list.boxes[g];
+			alignas(64) float in[TRI_LANES];
+#ifdef ZRAY_SIMD
+			unsigned bits = g_use_simd ? boxes_simd(N, o, inv, R, in) : boxes(N, o, inv, R, in);
+#else
+			unsigned bits = boxes(N, o, inv, R, in);
+#endif
+			while (bits) {
+				int k = std::countr_zero(bits);
+				for (unsigned b = bits & (bits - 1); b; b &= b - 1) if (const int j = std::countr_zero(b); in[j] < in[k]) k = j;
+				bits &= ~(1u << k);
+				if (in[k] >= R) break;
+				const int at = ~N.kid[k]; int lane = 0;
+#ifdef ZRAY_SIMD
+				const float t = g_use_simd ? block_nearest_simd(blocks[at], o, r, tmin, R, &lane) : block_nearest(blocks[at], o, r, tmin, R, &lane);
+#else
+				const float t = block_nearest(blocks[at], o, r, tmin, R, &lane);
+#endif
+				if (t < R) { *triangle = ids[static_cast<size_t>(at) * TRI_LANES + lane]; R = t; }
+			}
+		}
+		return R;
+	}
 };
 
 // y points down, so "higher" is a smaller y.
@@ -354,7 +441,14 @@ struct Ground
 	// The box round everything outside that casts a shadow. Most of the land isn't behind any of it.
 	float things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };		// low x, y, z, high x, y, z
 	float still_things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };	// the same without what can be pushed about (see outdoor_things() in engine.cpp)
+	std::vector<std::array<float, 6>> tall;		// a tree has a box of its own, or the one round everything would be far too big
 	bool behind_things(const Vec3& p, const Vec3& d, float spread) const
+	{
+		if (behind(things, p, d, spread)) return true;
+		for (const auto& b : tall) if (behind(b.data(), p, d, spread)) return true;
+		return false;
+	}
+	static bool behind(const float* things, const Vec3& p, const Vec3& d, float spread)
 	{
 		const float from[3] = { p.x, p.y, p.z }, dir[3] = { d.x, d.y, d.z }, reach = std::fabs(p.x - things[0]) + std::fabs(p.z - things[2]) + 4000, m = reach * spread;
 		float lo = 0, hi = 1e30f;

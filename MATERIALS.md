@@ -1299,3 +1299,41 @@ hall is longer and sees in too. With the old world.json, the new program's pictu
 the dock differs by 1 step in 50 pixels when many threads share the work, and not at all with one thread (checked before the last changes to the lamps). The gallery is the same with 1, 7 and 24 threads.
 
 > **Lesson:** a new room's lamps can cost more than all its walls. Keep their light in, and tell the rest of the house.
+
+### 43. A tree, and light through its leaves (23 Dec 2026)
+
+A tree on the lawn, west of the pillars, with 6,000 leaves (36,778 triangles in all, from `tools/make_tree.py`). F1 has a stop
+under it, looking up at the sun. F10, and `"through"` on a model.
+
+- **Leaves.** A leaf is a thin sheet, and each side already kept its own shadows. So light on the far side is added to the near
+  side, times `"through"`, by the angle it lands at. The sky's light comes through too. It costs up to 1.4 ms a frame.
+- **Shadows** on the tree are kept at its corners, leaf on leaf too, so they can't shimmer. Things you can push are left out
+  of what's kept and always worked out live. Before that, a ball's shadow on the trunk went blurred when the ball stopped.
+- **Pushed blocks and balls.** At rest, a model's shadow on one was read from a grid, and its edge changed as the thing stopped. Now
+  those edges are traced, moving or still. And where two soft shadows overlap, they add up the same way moving as at rest.
+  A block under the tree: 403 pixels changed by more than 3 when it stopped, now 7, for no extra time. (Tracing all of the block took 42 ms, not 22.)
+- **Finding what a pixel sees.** Each 8 x 8 block of the screen lists once the groups of triangles it could meet, nearest first,
+  and its rays only look through that list. All models use it, and the picture is the same, pixel for pixel. Blocks of 4 and 5 were slower.
+- **The sun's shadow test was looking everywhere.** Its box round a model was widened by the sun's whole size, which is far
+  bigger than the lawn. Now it's widened by how far the rays have spread when they get there. The tree also has a box of its
+  own on the lawn, not one shared with the pillars. Same picture.
+- **One mesh, not two.** Bark and leaves together are quicker to search. Each keeps its own shine.
+- **From far off** a leaf is smaller than a pixel and sparkles. From 1,250 units away each pixel of the tree gets four more rays,
+  coming in fully by 1,700. At 2,200 units it sparkles less than half as much. Nearer, leaf edges still do a bit: starting at 700 cost up to 7 ms.
+- F1 took "outdoors" to be one place, so it would have stuck at the tree. Now it goes on from the nearest stop.
+
+Milliseconds a frame, desktop, 24 threads, bloom on:
+
+| | No tree | First version | Now |
+|---|---|---|---|
+| Outdoors | 23.5 | 27.3 | 24.5 |
+| Across the lawn | 19.5 | 24.5 | 21.6 |
+| Under the tree | 10.3 | 28.1 | 21.2 |
+| Starting room | 28.1 | 27.9 | 28.2 |
+
+With 3,000 leaves it's 20.3 under the tree, so fewer leaves hardly help. The other rooms are within 0.4 ms of what they were, and
+look the same, to within 1 step of 255. Every view is the same with 1, 7 and 24 threads.
+
+Balls stop at the trunk, and you slide round it.
+
+> **Lesson:** measure before guessing. It looked like too many leaves, but a big part was old code asking about the tree where its shadow could never fall.

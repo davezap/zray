@@ -856,3 +856,18 @@ Milliseconds a frame, best of four runs each, desktop:
 | Up at the water | 34.4 | 35.7 |
 | The starting room | 30.7 | 30.7 |
 | Outdoors | 10.4 | 10.3 |
+
+### 28. The turbolift: a door frame that stays, longer rides, a simpler panel (22 Dec 2026)
+
+**The door frame** vanished in the corridor's cabin while its door was shut, leaving black either side of the door. The
+wall round it lay where the lift's room box overlapped the corridor's, so it belonged to the corridor, which isn't drawn
+through a shut door. The rooms now meet in the middle of the door's thickness, and the doorway's lining is in two halves,
+one for each. Most pixels with nothing drawn in them, in any frame of a ride facing the door: 149,040 before, 356 after
+(the black of space, seen before the door shuts).
+
+**A ride** moves for 6.4 seconds (was 3.2). RIDE_TIME in engine.cpp.
+
+**The panel** has just its four buttons, all grey but one: where you are or, once you've pressed one, where you're going.
+light_buttons() in engine.cpp picks between the two halves of made:lift. No change in frame times.
+
+handover\bench\ride_t rides in real frames, looking at the door and the panel, and counts black pixels.

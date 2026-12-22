@@ -8,7 +8,7 @@
 //   "made:flipper"  a humpback's flipper (see Fin::uv): pale, blotched dark on top.
 //   "made:fluke"    half of its tail (the same way round): dark on top, pale beneath with a dark edge.
 //   "made:krill"    the sign over the whale tank's red button.
-//   "made:lift"     a lift's buttons, and the shuttle's name; "made:dock" the signs round the lift and the shuttle dock;
+//   "made:lift"     a lift's buttons; "made:dock" the signs round the lift and the shuttle dock, and the shuttle's name;
 //                   "made:dockfloor" the dock's floor.
 //   "made:signs"    four signs, one a quarter of the picture high: deck number, section, door number, restricted.
 // warp_colour(): space at warp speed, seen along a direction. Stars stream past as streaks, out of a blue glow
@@ -184,7 +184,7 @@ inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, 
 	C.text(ox + (w - wide2) / 2, oy + h - 34, small, dot2, PALE);
 }
 
-// One button of a lift's panel, or the line over them that says where you are, 512 x 128. `lit` 0: nowhere to go yet.
+// One button of a lift's panel, 512 x 128. `lit`: 1 = bright, less = dimmer.
 inline void draw_button(Canvas& C, int ox, int oy, const char* big, const char* small, const float* c, float lit)
 {
 	const float bg[3] = { 4, 6, 11 }, face[3] = { c[0] * 0.16f * lit + 5, c[1] * 0.16f * lit + 7, c[2] * 0.16f * lit + 12 }, ink[3] = { c[0] * (0.2f + 0.8f * lit), c[1] * (0.2f + 0.8f * lit), c[2] * (0.2f + 0.8f * lit) };
@@ -232,22 +232,18 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" || name == "made:fluke" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
-	else if (name == "made:lift") {		// left, the buttons; right, what's over them ("you are here") and the shuttle's name
-		draw_button(C, 0, 0, "SHUTTLE DOCK", "DECK 07  STERN", AMBER, 1);
-		draw_button(C, 0, 128, "CORRIDOR", "DECK 07  SECTION 12", CYAN, 1);
-		draw_button(C, 0, 256, "BRIDGE", "NOT IN SERVICE", VIOLET, 0.25f);
-		draw_button(C, 0, 384, "ENGINEERING", "NOT IN SERVICE", CORAL, 0.25f);
-		draw_button(C, 512, 0, "DECK 07", "YOU ARE HERE", MINT, 1);
-		draw_button(C, 512, 128, "DOCK", "YOU ARE HERE", MINT, 1);
-		draw_button(C, 512, 256, "KEA", "SHUTTLE 01", PALE, 1);
-		draw_button(C, 512, 384, "", "", PALE, 0.25f);
+	else if (name == "made:lift") {		// left, the buttons lit; right, the same ones grey
+		static const float GREY[3] = { 120, 126, 136 };
+		static const struct { const char* big, * small; const float* c; } B[4] = { { "SHUTTLE DOCK", "DECK 07  STERN", AMBER }, { "CORRIDOR", "DECK 07  SECTION 12", CYAN }, { "BRIDGE", "NOT IN SERVICE", VIOLET }, { "ENGINEERING", "NOT IN SERVICE", CORAL } };
+		for (int k = 0; k < 4; k++) { draw_button(C, 0, k * 128, B[k].big, B[k].small, B[k].c, 1); draw_button(C, 512, k * 128, B[k].big, B[k].small, GREY, k < 2 ? 0.45f : 0.2f); }
 	}
 	else if (name == "made:dockfloor") draw_dock_floor(C);
 	else if (name == "made:dock") {
 		draw_sign(C, 0, 0, 1024, 128, "TURBOLIFT", "ALL DECKS", AMBER, CYAN);
 		draw_sign(C, 0, 128, 1024, 128, "SHUTTLE DOCK", "DECK 07  STERN", PALE, CYAN);
 		draw_sign(C, 0, 256, 1024, 128, "FORCE FIELD", "KEEP BEHIND THE STRIPED LINE", CYAN, AMBER);
-		draw_sign(C, 0, 384, 1024, 128, "SEALED", "AUTHORISED CREW ONLY", RED, CORAL);
+		draw_button(C, 0, 384, "KEA", "SHUTTLE 01", PALE, 1);
+		draw_button(C, 512, 384, "", "", PALE, 0.25f);
 	}
 	else if (name == "made:signs2") {
 		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "GRACIE - QUIET PLEASE", CYAN, AMBER);

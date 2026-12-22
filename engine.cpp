@@ -5054,7 +5054,7 @@ struct Lift {
 };
 std::vector<Lift> g_lifts;
 struct Ride { int from = -1, to = -1; float t = 0, slid = 0; bool moving = false, there = false; } g_ride;		// from -1: not riding
-const float RIDE_TIME = 3.2f, RIDE_EASE = 0.7f;
+const float RIDE_TIME = 6.4f, RIDE_EASE = 0.9f;
 
 static void load_lifts(json::JSON& world)
 {
@@ -5075,6 +5075,21 @@ static void load_lifts(json::JSON& world)
 	}
 }
 
+// One button on each panel is lit: the one for where you are or, once you've pressed one, where you're going. The rest
+// are grey. Their picture has the lit ones down its left half and the same ones in grey down its right.
+static void light_buttons()
+{
+	for (const Interactive& I : g_interactive) {
+		if (I.does != "lift") continue;
+		int in = -1;		// the cabin it's in
+		const int room = room_at(I.c);
+		for (size_t i = 0; i < g_lifts.size(); i++) if (g_lifts[i].room == room) in = static_cast<int>(i);
+		if (in < 0) continue;
+		const bool lit = I.to == g_lifts[g_ride.from >= 0 ? g_ride.to : in].name;
+		for (int k : I.parts) g_objects[k].SurfaceStartW = lit ? 0.0f : 0.5f;
+	}
+}
+
 static int lift_at(const Vec3& p)		// the cabin p is in, -1 = none
 {
 	const int room = room_at(p);
@@ -5092,6 +5107,7 @@ static void lift_to(const std::string& name)
 	if (g_ride.from >= 0) return;		// already on the way
 	const int from = lift_at(g_camera_position);
 	for (size_t i = 0; i < g_lifts.size(); i++) if (from >= 0 && static_cast<int>(i) != from && g_lifts[i].name == name) { g_ride = Ride(); g_ride.from = from; g_ride.to = static_cast<int>(i); }
+	light_buttons();
 }
 
 static bool lift_moving() { return g_ride.moving; }
@@ -5109,7 +5125,7 @@ static void ride(float dt)
 {
 	if (g_ride.from < 0) return;
 	const int in = lift_at(g_camera_position);
-	if (in != (g_ride.there ? g_ride.to : g_ride.from)) { g_ride = Ride(); place_bands(); return; }		// you stepped out before the door shut, or jumped away
+	if (in != (g_ride.there ? g_ride.to : g_ride.from)) { g_ride = Ride(); place_bands(); light_buttons(); return; }		// you stepped out before the door shut, or jumped away
 	if (!g_ride.moving) {
 		for (const Door& D : g_doors) if (D.open > 0 && riding(D)) return;		// wait for the doors
 		g_ride.moving = true;
@@ -5127,7 +5143,7 @@ static void ride(float dt)
 		g_camera_angle.y = std::fmod(g_camera_angle.y + turn + 360, 360.0f);
 		g_ride.there = true;
 	}
-	if (g_ride.t >= RIDE_TIME) { g_ride = Ride(); place_bands(); }
+	if (g_ride.t >= RIDE_TIME) { g_ride = Ride(); place_bands(); light_buttons(); }
 }
 
 static void use(Interactive& I)
@@ -6070,6 +6086,7 @@ void load_world(void)
 			for (const std::string& a : g_ship.aboard_names) if (a == g_rooms[r].name) g_ship.aboard |= 1u << r;
 			if (g_ship.song_name == g_rooms[r].name) g_ship.song = static_cast<int>(r);
 		}
+		light_buttons();		// now that each cabin's room is known
 		for (Tank& K : g_tanks) K.room = room_at(Vec3{ (K.x0 + K.x1) / 2, (K.top + K.bottom) / 2, (K.z0 + K.z1) / 2 });
 		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera
 		int n = 0;

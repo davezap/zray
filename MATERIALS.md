@@ -1374,14 +1374,16 @@ Settled pictures are the same as before, to the pixel, but for 50 pixels in the 
 
 One satin steel ball in the sphere room shows it (material `"satin steel"`). A big satin panel was tried on the west wall too and taken off again: it spoiled the room.
 
-| ms a frame | before | with the ball, sharp | with the ball, rough |
-|---|---|---|---|
-| sphere room, F1 | 34.0 | 35.4 | 35.7 |
-| close to the ball | 31.3 | 33.4 | 34.4 |
-| sphere room, from the door | 26.4 | 27.3 | 27.5 |
+| ms a frame | before | with the ball |
+|---|---|---|
+| sphere room, F1 | 33.8 | 36.9 |
+| close to the ball | 31.5 | 35.2 |
+| sphere room, from the door | 26.7 | 28.3 |
 
-The panel, filling the screen, took 31.5 rough and 62.5 sharp: a big flat rough thing is much cheaper than a mirror. The other rooms take the same time as before to within half a
-millisecond, and their pictures are the same. With the ball in view the automatic brightness goes up a little, rough or sharp.
+(Measured again after entry 47, with the real textures. The first figures, 35.7, 34.4 and 27.5, were taken with stand-ins.)
+
+The panel, filling the screen, took 31.5 rough and 62.5 sharp: a big flat rough thing is much cheaper than a mirror. The other rooms take 0.1 to 0.5 ms more than before, and their pictures are the same.
+The Cornell room takes 1.2 more, together with entry 47. With the ball in view the automatic brightness goes up a little, rough or sharp.
 
 ### 46. Function keys for the features, and their technical names (23 Dec 2026)
 
@@ -1404,7 +1406,7 @@ F10 diffuse transmission, F11 glossy reflections. F10 isn't "transmittance": tha
 **Before:** the Cornell room was hazy. Only 30% of its glow came from the ceiling light. The rest was the floor and walls under it, which are lit past white themselves.
 
 **After:** a material can say how much it glows, `"bloom"`: 1 is as usual, 0 is not at all. The room's light (`"glow panel"`) and its walls, floor, ceiling and blocks (`"Cornell matte"`) have 0.3.
-The haze is a third of what it was. The lamp, and the light it gives, are the same.
+The haze is a third of what it was, for up to 1 ms a frame there. The lamp, and the light it gives, are the same.
 
 Seen in a mirror, a thing glows as usual. Other rooms, and everything with bloom off, are the same to the pixel.
 

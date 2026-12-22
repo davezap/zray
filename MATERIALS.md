@@ -320,6 +320,34 @@ in front of it 25 ms, close over the water 41 ms.
 **What it's not:** the waves don't move the surface up and down, only tilt it; the sun's light under water ignores
 the glass walls; caustics are only on the bottom, not on the ground beside the tank or on the walls; nothing floats.
 
+### 36. Balls on the hill, and glass you can bump into (22 Dec 2026)
+
+Four things about what you push about outdoors (physics.h, and "Things you can push" in engine.cpp).
+
+- **The ground.** Physics had no height, so a ball pushed at the hill went in under it. Outside, a ball now sits on the land
+  and a block stands upright, dug in on the uphill side. A quick ball flies off the top of a bank and falls. Whether
+  something is outside is remembered, and changes only at the tunnel mouth, as it does for you.
+- **Slopes.** A ball is pulled down a slope as a rolling ball is (5/7 of the pull of a sliding one), and slowed by the grass
+  and the air. Under about 6 degrees it doesn't start, and a slow one stops (`hold` in Land). One that's leaning on you, a
+  wall or another ball goes to sleep as well, so its shadow is kept, and it rolls on once what held it has gone.
+- **Glass and other things that stay put.** The tank's walls cast no shadow, and that had left them out of the walls. Balls
+  weren't in the list at all; now every still one is, the planetarium's dome too. What's outside ignores the walls under
+  the hill.
+- **The glass ball outside** can be pushed and carried. world.json: "physics": { "balls": [ names ] } adds a ball by name, and
+  it may be glass. Its shadow, with the bright spot, was always traced live, so it's right wherever it goes.
+
+Indoors nothing has changed: `push_t` gives the same resting places to four decimals. `hill_t` dropped 390 balls all over
+the land: all came to rest, in 37 seconds at most, and none was more than 0.9 into the ground.
+
+Milliseconds a frame, two runs each, turn about, desktop. Physics itself is 0.13 ms with 19 balls rolling down the hill at once.
+
+| | Before | Now |
+|---|---|---|
+| Outdoors | 23.1, 23.2 | 23.4, 23.3 |
+| By the pool | 23.8, 23.7 | 24.2, 24.2 |
+| The first room | 36.7, 37.2 | 37.5, 37.1 |
+| The sphere room | 34.4, 33.4 | 34.1, 33.8 |
+
 ## Not done
 
 * Mipmaps for the colour textures, which still shimmer a little far away.

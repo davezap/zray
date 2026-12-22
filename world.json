@@ -126,7 +126,7 @@
 	"krill": { "at": [ -3135, -382, -2305 ], "spread": [ 45, 10, 85 ], "count": 1500, "most": 4500, "over": 2.5, "sink": 24, "rest": 20 },
 	"flappers": [ { "parts": [ "whale flipper" ], "body": [ -3200, -150, -2305 ], "angle": 7, "beat": 5 },
 		{ "tail": [ "whale body", "whale fluke" ], "from": -3704, "to": -3920, "rise": 16, "beat": 7 } ],
-	"physics": { "balls in": [ "spheres" ], "blocks": [ "Cornell tall block", "Cornell short block" ] },
+	"physics": { "balls in": [ "spheres" ], "balls": [ "glass ball outside" ], "blocks": [ "Cornell tall block", "Cornell short block" ] },
 	"neon": [ { "wall": 4, "at": [ 0.5, 0.4 ], "width": 300, "cast": 0.9, "reach": 450 },
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],
 	"models": [

@@ -2579,7 +2579,7 @@ static void bake_bounce()
 	for (const physics::Body& B : g_phys.bodies) {
 		if (!B.ball || B.fixed || B.parts.empty()) continue;
 		const ZRay_Object& o = g_objects[B.parts[0]];
-		if (o.pType != 2 || !o.casts_shadows || (g_ground.on && !o.indoors)) continue;
+		if (o.pType != 2 || !o.casts_shadows || o.material.glass > 0 || (g_ground.on && !o.indoors)) continue;
 		const float h = 0.8f * std::sqrt(o.radius_squared);
 		float albedo[3] = { o.colour.r, o.colour.g, o.colour.b };
 		picture(o, albedo);
@@ -2787,10 +2787,13 @@ static void bounce_stop()		// before the world or its lamps go
 	g_bounce_refresh.reset(); g_bounce_redo = 0;
 }
 
+// Which room it's in, -1 = none. Some rooms stick up out of the hill; what's on the hill isn't in them.
+static int room_of(const physics::Body& B) { return B.outside ? -1 : room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z }); }
+
 static void bounce_note_blocks()
 {
 	g_bounce_spots.clear();
-	for (const physics::Body& B : g_phys.bodies) g_bounce_spots.push_back({ B.c, room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z }) });
+	for (const physics::Body& B : g_phys.bodies) g_bounce_spots.push_back({ B.c, room_of(B) });
 }
 
 // A block has just been woken, or gone to sleep where it is (see place_bodies()).
@@ -2804,7 +2807,7 @@ static void bounce_block(size_t body)
 		return;
 	}
 	BlockSpot& was = g_bounce_spots[body];
-	const int room = room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });
+	const int room = room_of(B);
 	if ((B.c - was.at).len() < 0.5f && room == was.room) return;		// it's back where it was
 	for (int r : { was.room, room }) if (r >= 0) g_bounce_redo |= g_bounce_rooms & (1u << r);
 	was = { B.c, room };
@@ -4840,7 +4843,7 @@ inline void transform_camera()
 
 
 // ---- Things you can push: see physics.h --------------------------------------------------------------------
-// world.json: "physics": { "balls in": [ rooms ], "blocks": [ the start of their parts' names ] }
+// world.json: "physics": { "balls in": [ rooms ], "balls": [ names of others, which may be glass ], "blocks": [ the start of their parts' names ] }
 physics::World g_phys;
 int g_held = -1;				// the body (g_phys.bodies) you're holding with the mouse, -1 = none (see grab())
 float g_hold_at = 0;			// how far in front of you, seen from above
@@ -4954,12 +4957,15 @@ static void load_physics(json::JSON& world)
 		}
 	for (size_t i = 0; i < g_objects.size(); i++) {
 		ZRay_Object& o = g_objects[i];
-		if (o.pType != 2 || o.material.glass > 0 || o.material.geodesic > 0 || o.material.emit > 0 || o.linked_light || is_dynamic_object(&o)) continue;		// not the lamps
-		bool in = false;
+		bool named = false;
+		if (P.hasKey("balls") && o.pType == 2 && i < g_object_desc.size()) for (auto& n : P["balls"].ArrayRange()) named |= g_object_desc[i] == n.ToString();
+		if (o.pType != 2 || o.smooth >= 0 || o.fin >= 0 || (o.material.glass > 0 && !named) || o.material.geodesic > 0 || o.material.emit > 0 || o.linked_light || is_dynamic_object(&o)) continue;		// not the lamps
+		bool in = named;
 		for (auto& b : boxes) in |= o.s.x > b[0] && o.s.x < b[3] && o.s.y > b[1] && o.s.y < b[4] && o.s.z > b[2] && o.s.z < b[5];
 		if (!in) continue;
 		physics::Body B; B.parts = { static_cast<int>(i) }; B.ball = true; B.r = std::sqrt(o.radius_squared);
 		B.c = { o.s.x, o.s.z }; B.top = o.s.y - B.r; B.bottom = o.s.y + B.r; B.mass = B.r * B.r * B.r;
+		B.floor = B.bottom; B.outside = g_ground.on && !o.indoors;
 		g_phys.bodies.push_back(B); o.movable = true;
 	}
 	// A block: the flat objects whose names start with `start`, one of them its top. -1 if there isn't one.
@@ -4981,6 +4987,7 @@ static void load_physics(json::JSON& world)
 		B.u = { lid->dAu.x, lid->dAu.z }; B.v = { lid->dBu.x, lid->dBu.z };
 		B.half = { lid->dA_len / 2, lid->dB_len / 2 };
 		B.fixed = fixed;
+		B.floor = B.bottom; B.outside = g_ground.on && !fixed && !lid->indoors;
 		g_phys.bodies.push_back(B);
 		return static_cast<int>(g_phys.bodies.size()) - 1;
 	};
@@ -5008,16 +5015,27 @@ static void load_physics(json::JSON& world)
 		if (S.hasKey("ahead")) g_ship.ahead = Vec3{ num(S["ahead"][0]), num(S["ahead"][1]), num(S["ahead"][2]) }.unitary();
 	}
 	for (const ZRay_Object& q : g_objects) {		// the walls, as keep_out_of_walls() sees them
-		if (q.pType != 1 || q.movable || is_dynamic_object(&q) || std::fabs(q.nu.y) > 0.5f || (!q.casts_shadows && q.material.glass <= 0)) continue;
+		if (q.pType != 1 || q.movable || is_dynamic_object(&q) || std::fabs(q.nu.y) > 0.5f || (!q.casts_shadows && q.material.glass <= 0 && q.tank < 0)) continue;
 		const Vec3& along = std::fabs(q.dA.y) < std::fabs(q.dB.y) ? q.dA : q.dB;
 		physics::Wall w;
 		w.a = { q.s.x, q.s.z }; w.b = { q.s.x + along.x, q.s.z + along.z };
 		w.top = q.s.y + std::min(q.dA.y, 0.0f) + std::min(q.dB.y, 0.0f); w.bottom = q.s.y + std::max(q.dA.y, 0.0f) + std::max(q.dB.y, 0.0f);
+		w.indoors = g_ground.on && q.indoors;
 		g_phys.walls.push_back(w);
 	}
-	for (auto& m : g_smooth) {		// and the sides of the box round each smooth mesh
+	for (const ZRay_Object& q : g_objects) {		// and the balls that stay put
+		if (q.pType != 2 || q.movable || q.smooth >= 0 || q.fin >= 0 || is_dynamic_object(&q) || !q.casts_shadows || !q.shades) continue;
+		g_phys.posts.push_back({ { q.s.x, q.s.z }, std::sqrt(q.radius_squared), q.s.y, !g_ground.on || q.indoors });
+	}
+	if (g_ground.on) {
+		const Ground& G = g_ground; physics::Land& L = g_phys.land;
+		L.y = [&G](float x, float z) { return G.y_at(x, z); };
+		L.mouth_x0 = G.mouth_x0; L.mouth_x1 = G.mouth_x1; L.mouth_z = G.mouth_z; L.edge = G.far_ - 100;
+	}
+	for (auto& o : g_objects) if (o.smooth >= 0) {		// and the sides of the box round each smooth mesh
+		const auto& m = g_smooth[o.smooth]; const bool in = g_ground.on && o.indoors;
 		const physics::V2 c[4] = { { m->lo.x, m->lo.z }, { m->hi.x, m->lo.z }, { m->hi.x, m->hi.z }, { m->lo.x, m->hi.z } };
-		for (int k = 0; k < 4; k++) g_phys.walls.push_back({ c[k], c[(k + 1) & 3], m->lo.y, m->hi.y });
+		for (int k = 0; k < 4; k++) g_phys.walls.push_back({ c[k], c[(k + 1) & 3], m->lo.y, m->hi.y, in });
 	}
 	printf("physics: %zu things to push, %zu walls\n", g_phys.bodies.size(), g_phys.walls.size());
 	place_bodies();
@@ -5055,10 +5073,10 @@ static void place_bodies()
 			settled = true;
 			bounce_block(body);
 			const Vec3 at = { B.c.x, (B.top + B.bottom) / 2, B.c.z };
-			for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {
+			if (first.material.glass <= 0) for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {		// (glass is never in them)
 				const Light& L = g_lights[l];
 				const float reach = L.reach > 0 ? L.reach : 2000;
-				if (L.Type == 3 ? g_ground.inside(at) && g_ground.daylight(at.z) <= 0 : (L.s - at).length() > reach + 200) continue;		// the sun doesn't get deep into the hill
+				if (L.Type == 3 ? !B.outside && g_ground.inside(at) && g_ground.daylight(at.z) <= 0 : (L.s - at).length() > reach + 200) continue;		// the sun doesn't get deep into the hill
 				for (auto& M : g_smooth) M->forget(l);
 				for (size_t k = 0; k < g_objects.size(); k++) {
 					ShadowMask& M = *g_masks[l * g_objects.size() + k];
@@ -5067,12 +5085,12 @@ static void place_bodies()
 				}
 			}
 		}
-		if (B.moved.x == 0 && B.moved.z == 0) continue;
-		for (int i : B.parts) { g_objects[i].s.x += B.moved.x; g_objects[i].s.z += B.moved.z; }
-		B.moved = { 0, 0 };
+		if (B.moved.x == 0 && B.moved.z == 0 && B.lifted == 0) continue;
+		for (int i : B.parts) { g_objects[i].s.x += B.moved.x; g_objects[i].s.z += B.moved.z; g_objects[i].s.y += B.lifted; }
+		B.moved = { 0, 0 }; B.lifted = 0;
 		if (B.fixed) continue;		// a door's leaves: see the rooms
-		const int room = g_rooms.empty() ? -1 : room_at({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// it may have been pushed into another room
-		const bool in = g_ground.on && g_ground.inside({ B.c.x, (B.top + B.bottom) / 2, B.c.z });		// or taken outside, where the sun is
+		const int room = room_of(B);		// it may have been pushed into another room
+		const bool in = g_ground.on && !B.outside;		// or taken outside, where the sun is
 		for (int i : B.parts) { g_objects[i].room = static_cast<int8_t>(room); if (g_ground.on) g_objects[i].indoors = in; }
 	}
 	if (settled) outdoor_things();
@@ -5137,7 +5155,8 @@ static void keep_out_of_walls(Vec3& now)
 			}
 			else if (q.pType == 2) {
 				const float R = std::sqrt(q.radius_squared);
-				if (q.s.y - R > knees || q.s.y + R < head) continue;
+				const float slope = q.movable && !q.indoors && g_ground.on && !g_ground.inside(now) ? 60.0f : 0.0f;		// on a hillside it may be a step up or down from you
+				if (q.s.y - R > knees + slope || q.s.y + R < head - slope) continue;
 				x = q.s.x; z = q.s.z; keep += R;
 			}
 			else {
@@ -5173,6 +5192,13 @@ static void walk_on_ground(const Vec3& was, Vec3& now)
 	now.y = G.y_at(now.x, now.z) - 100;
 }
 
+// So that a ball rolling down the hill stops when it gets to you, and one below you on a slope isn't stepped over.
+static void you_are_here()
+{
+	g_phys.you.c = { g_camera_position.x, g_camera_position.z }; g_phys.you.feet = g_camera_position.y + 100;
+	g_phys.you.outside = g_ground.on && !g_ground.inside(g_camera_position);
+}
+
 // For tests: what one ray from the eye hits, and how far off. -1 = nothing; -2 = the dome.
 int bench_ray(Vec3 o, Vec3 r, float& dist, Colour<float>& seen)
 {
@@ -5202,7 +5228,7 @@ static void grab(float dt)
 	const float yaw = g_camera_angle.y, pitch = g_camera_angle.x;
 	const float sy = static_cast<float>(MySin(yaw)), cy = static_cast<float>(MyCos(yaw)), sp = static_cast<float>(MySin(pitch)), cp = static_cast<float>(MyCos(pitch));
 	if (!g_mouse_left) {
-		if (g_held >= 0) g_phys.bodies[g_held].held = false;
+		if (g_held >= 0) { g_phys.bodies[g_held].held = false; g_phys.bodies[g_held].nudge({ 0, 0 }); }		// awake, so it can roll off down a slope
 		g_held = -1; g_grab_tried = false;
 		return;
 	}
@@ -5668,6 +5694,7 @@ void process_inputs(void)
 			g_camera_position.x += (fwd * sn + side * cs) * step / steps;
 			g_camera_position.z += (fwd * cs - side * sn) * step / steps;
 			if (!g_phys.bodies.empty() && dt > 0) {		// push whatever's in the way
+				you_are_here();
 				const physics::V2 walk = { (fwd * sn + side * cs) * step / dt, (fwd * cs - side * sn) * step / dt };
 				if (g_phys.push({ g_camera_position.x, g_camera_position.z }, 22, g_camera_position.y - 10, g_camera_position.y + 80, walk)) place_bodies();
 			}
@@ -5680,7 +5707,7 @@ void process_inputs(void)
 	g_krill.step(dt);
 	if (!g_phys.bodies.empty()) grab(dt);
 	doors_move(dt);
-	if (!g_phys.bodies.empty() && dt > 0) { g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
+	if (!g_phys.bodies.empty() && dt > 0) { you_are_here(); g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
@@ -5713,7 +5740,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F1) && !g_places.empty()) {
 		g_place = next_place();
 		const Place& to = g_places[g_place];
-		if (g_held >= 0) { g_phys.bodies[g_held].held = false; g_held = -1; g_grab_tried = true; }		// what you were holding stays behind
+		if (g_held >= 0) { g_phys.bodies[g_held].held = false; g_phys.bodies[g_held].nudge({ 0, 0 }); g_held = -1; g_grab_tried = true; }		// what you were holding stays behind
 		g_camera_position = to.s; g_camera_angle.y = to.turn; g_camera_angle.x = to.tilt;
 		keep_out_of_walls(g_camera_position);		// a ball may have been pushed there
 		g_exposure_snap = 2;

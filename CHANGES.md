@@ -121,15 +121,15 @@ it can forget the hill and the sun.
 | **Materials** | A `"materials"` table in `world.json`: shine, bumps, reflection, glass. Anything without one looks as it did | |
 | **Highlights** | Brightest where the surface faces halfway between the lamp and you (Blinn-Phong) | G |
 | **Bumps** | The wall stays flat, but the lighting tilts with a second texture. With no such texture, it's guessed from the colours | B |
-| **Reflections** | See above. Faint ones are traced at every second pixel and blended | V, F |
+| **Reflections** | See above. Faint ones are traced at every second pixel and blended | F6, V, F |
 | **Glow** | A surface that shines by itself, with a short-range lamp in front so it lights what's near it | F2 |
 | **Neon sign** | Round glass tubes on posts, worked out by the wall behind them, with shadows. At the end of the first corridor | F2 |
 | **Bounced light** | Worked out once at the start, for each lamp, on a coarse grid over every wall indoors, and again for the rooms named in `world.json` when a block has been pushed there | F3 |
-| **Soft shadows** | Not many rays. A formula for how much of the lamp's disc is hidden | D |
-| **Ambient light and corner shading** | A faint light from all round, less in corners. Fixed surfaces are worked out at the start, moving things live | E, J |
+| **Soft shadows** | Not many rays. A formula for how much of the lamp's disc is hidden | F7 |
+| **Ambient light and corner shading** | A faint light from all round, less in corners. Fixed surfaces are worked out at the start, moving things live | E, F4 |
 | **Glass ball** | Bends the view through it, reflects more at the rim, and focuses a bright spot in its own shadow | U |
-| **Fog and light shafts** | Usually done in many small steps. Here each shadow is a solid shape, and the light between two points on a ray has an exact formula | I |
-| **Sky, sun and horizon** | Sky colour from how much air the light has crossed. The sun is a lamp 100,000 units away | Q, W |
+| **Fog and light shafts** | Usually done in many small steps. Here each shadow is a solid shape, and the light between two points on a ray has an exact formula | F5 |
+| **Sky, sun and horizon** | Sky colour from how much air the light has crossed. The sun is a lamp 100,000 units away | , and . |
 | **The hill, the tunnel and outside** | Your room is inside. Walk out through the long corridor, or jump | F1 |
 | **Walls you can't walk through** | Seen from above you're a circle, and you're pushed straight out of what you touch, so you slide along it | |
 | **Mouse look** | Click to look round. Movement no longer depends on the frame rate | click, Esc |

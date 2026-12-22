@@ -52,7 +52,8 @@ Run zRay.exe. Nothing to install: keep the files together in this folder.
   Arrow keys               walk (Shift faster, Ctrl slower)
   Hold the left button     take hold of a ball or block and pull it about
   Tab                      all the keys and settings
-  F1                       jump outside, and back
+  F1                       jump to the next place
+  F2 to F11                switch the features on and off, to compare
   Alt+Enter                full screen
 
 Needs 64-bit Windows 10 or 11. Faster with more processor cores; the graphics card isn't used for drawing.

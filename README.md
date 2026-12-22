@@ -49,31 +49,43 @@ example, neither of which I have really looked at much.
 | Shift / Ctrl | Move faster / slower |
 | Y / H | Look down / up |
 | [ / ] | Mouse sensitivity |
-| N / M | Fewer / more threads (starts with all the processor can run) |
-| Z / X | Finer / coarser pixel step |
-| T, C, L | Textures, shadow cache, lighting |
-| F5 | Anti-aliasing (slow) |
-| F6 | Shadows |
-| G, B | Highlights, bumps (see [MATERIALS.md](MATERIALS.md)) |
-| V | Reflection bounces, 0 to 8 |
-| F | Full-detail reflections (slower) |
-| F2 | Glowing things: the vending machine and the neon sign |
-| F3 | Bounced light |
-| F4 | Show what's far too bright in pink |
-| F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
-| F9 | Light soaks into marble (see "Marble, wax and skin" below) |
-| F10 | Light shines through leaves (see "Trees and leaves" below) |
-| F11 | Rough reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
-| Tab | Show or hide the settings panel: every key, what it does and what it's set to |
-| E | Ambient light: a soft light from all round |
-| J | Corner shading |
-| U | Glass ball |
-| I | Fog: x1, x2, x4, off |
-| F1 | Jump to the next place: the starting room, outdoors, the Cornell room, the marble David, the sphere room, the planetarium, the starship corridor, cargo bay 2, the shuttle dock, and round again (the list is `"places"` in `world.json`) |
-| Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
 | , / . | Hold to move the time of day back / on (needs a sky) |
-| F7 | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
-| O / P | Focal distance |
+| Tab | Show or hide the settings panel: every key, what it does and what it's set to |
+| Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
+
+The function keys are for the features:
+
+| Key | Feature |
+|---|---|
+| F1 | Jump to the next place: the starting room, outdoors, the tree, the Cornell room, the marble David, the sphere room, the planetarium, the starship corridor, cargo bay 2, the shuttle dock, and round again (the list is `"places"` in `world.json`) |
+| F2 | Emissive materials: things that glow and light what's near them, such as the vending machine and the neon sign |
+| F3 | Global illumination (radiosity): light that has bounced from wall to wall, worked out at the start |
+| F4 | Ambient occlusion: corners get less light |
+| F5 | Volumetric fog: x1, x2, x4, off |
+| F6 | Ray-traced reflections |
+| F7 | Soft shadows (area lights): lamp size 0 (hard), 1, 2, 4 |
+| F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
+| F9 | Subsurface scattering: light soaks into marble (see "Marble, wax and skin" below) |
+| F10 | Diffuse transmission: light shines through leaves (see "Trees and leaves" below) |
+| F11 | Glossy reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
+
+Letters are for everything else:
+
+| Key | Setting |
+|---|---|
+| L, Q | Lighting, shadows |
+| E | Ambient light: a soft light from all round. F3 and F4 do nothing without it |
+| K | Draw the lamps |
+| T, B, G | Texture mapping, normal mapping (bumps), specular highlights (see [MATERIALS.md](MATERIALS.md)) |
+| U | Glass sphere |
+| V | Reflection depth: the most bounces, 0 to 8 |
+| F | Full-resolution reflections (slower) |
+| J | Anti-aliasing (slow) |
+| C | Shadow cache |
+| Z / X | Finer / coarser pixel step |
+| N / M | Fewer / more threads (starts with all the processor can run) |
+| I | Overexposure warning: show what's far too bright in pink |
+| O / P | Focal length |
 | R | Reset the best render time |
 
 
@@ -199,17 +211,7 @@ keyboard controls and current settings are listed in a panel (Tab shows or hides
 - Use W A S D (or the arrow keys) to move around, and click to look with the mouse.
 - hold left shift (fast) or crtl (slow) movement.
 - Y, H : To look up and down.
-- O, P : change field of view.
-- R : reset frame time minimum counter.
-- N, M: adjust number of running threads
-- Z, X: change screen subdivision (called step on screen)
-
-The following toggle on/off
-- A : anti-aliasing
-- S : shadows
-- L : lighting
-- T : textures
-- 1-0 : individual lights
+- The full list is under "Controls" near the top.
 
 
 

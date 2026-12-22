@@ -1382,3 +1382,19 @@ One satin steel ball in the sphere room shows it (material `"satin steel"`). A b
 
 The panel, filling the screen, took 31.5 rough and 62.5 sharp: a big flat rough thing is much cheaper than a mirror. The other rooms take the same time as before to within half a
 millisecond, and their pictures are the same. With the ball in view the automatic brightness goes up a little, rough or sharp.
+
+### 46. Function keys for the features, and their technical names (23 Dec 2026)
+
+Function keys are for what zRay shows off, and letters for the rest. Older entries here and in LIGHTING.md name the keys as they were then.
+
+| What | Key before | Key now |
+|---|---|---|
+| Ambient occlusion ("corner shading") | J | F4 |
+| Volumetric fog | I | F5 |
+| Ray-traced reflections on and off | (V, by stepping round to 0) | F6. V still sets the bounces |
+| Overexposure warning, in pink | F4 | I |
+| Anti-aliasing | F5 | J |
+| Shadows | F6 | Q |
+
+New names on the same keys: F2 emissive materials, F3 global illumination (radiosity), F7 soft shadows (area lights), F9 subsurface scattering,
+F10 diffuse transmission, F11 glossy reflections. F10 isn't "transmittance": that's a number, the share of light that gets through. F12 is free.

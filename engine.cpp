@@ -3762,7 +3762,7 @@ static inline void fin_light(ZRay_Object* o, const Vec3& ii, float dist, Lit& ou
 	out.done = true;
 }
 
-bool g_option_through = true;			// leaves let light through (F10)
+bool g_option_through = true;			// diffuse transmission: leaves let light through (F10)
 #include "scatter.h"
 
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr, Lit* want = nullptr)
@@ -5204,43 +5204,45 @@ static void render_settings_panel(SDL_Renderer* renderer)
 	auto flag = [](const char* key, const char* name, bool v) { return Row{ key, name, v ? "on" : "off", v }; };
 	auto num = [](const char* key, const char* name, std::string v, bool on = true) { return Row{ key, name, v, on }; };
 	const Row rows[] = {
+		{ "", "FEATURES" },
+		num("F1", "Next place", g_places.empty() ? "none" : g_places[next_place()].name, !g_places.empty()),
+		flag("F2", "Emissive materials", g_option_glow),
+		flag("F3", "Global illumination (radiosity)", g_option_bounce && g_option_ambient && g_bounce > 0),
+		flag("F4", "Ambient occlusion", g_option_ao && g_option_ambient),
+		num("F5", "Volumetric fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
+		flag("F6", "Ray-traced reflections", g_reflect_depth > 0),
+		num("F7", "Soft shadows (area lights)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
+		flag("F8", "Bloom", g_option_bloom && g_bloom > 0),
+		flag("F9", "Subsurface scattering", g_option_scatter),
+		flag("F10", "Diffuse transmission (leaves)", g_option_through),
+		flag("F11", "Glossy reflections (off: sharp)", g_option_rough),
 		{ "", "LIGHTING" },
 		flag("L", "Lighting", g_option_lighting),
-		flag("F6", "Shadows", g_option_shadows),
-		num("F7", "Shadow softness (lamp size)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
-		flag("E", "Ambient light (soft, all round)", g_option_ambient),
-		flag("J", "Corner shading (needs ambient)", g_option_ao),
-		flag("F3", "Bounced light (needs ambient)", g_option_bounce && g_bounce > 0),
-		num("I", "Fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
+		flag("Q", "Shadows", g_option_shadows),
+		flag("E", "Ambient light (F3, F4 need it)", g_option_ambient),
 		flag("K", "Draw the lamps", g_option_render_lights),
 		num(", / .", "Time of day", g_sky_on ? std::format("{:02}:{:02}", static_cast<int>(g_sky_time), static_cast<int>(g_sky_time * 60) % 60) : "no sky", g_sky_on),
 		{ "", "MATERIALS" },
-		flag("T", "Textures", g_option_textures),
-		flag("G", "Shiny highlights", g_option_specular),
-		flag("B", "Bumps", g_option_bump),
-		num("V", "Reflection bounces", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
-		flag("U", "Glass ball", g_option_glass),
-		flag("F", "Full-detail reflections", g_option_reflect_full),
-		flag("F2", "Glowing things (signs, machine)", g_option_glow),
-		flag("F4", "Show far too bright in pink", g_option_overexposed),
-		flag("F8", "Bloom (glow round bright things)", g_option_bloom && g_bloom > 0),
-		flag("F9", "Light soaks into marble", g_option_scatter),
-		flag("F10", "Light through leaves", g_option_through),
-		flag("F11", "Rough reflections (off: sharp)", g_option_rough),
+		flag("T", "Texture mapping", g_option_textures),
+		flag("B", "Normal mapping (bumps)", g_option_bump),
+		flag("G", "Specular highlights", g_option_specular),
+		flag("U", "Glass sphere (refraction)", g_option_glass),
 		{ "", "SPEED AND QUALITY" },
-		num("N / M", "Threads", std::format("{}", g_threads_requested)),
-		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
-		flag("F5", "Anti-aliasing (slow)", g_option_antialias),
+		num("V", "Reflection depth (max bounces)", g_reflect_depth ? std::format("{}", g_reflect_depth) : "off", g_reflect_depth > 0),
+		flag("F", "Full-resolution reflections", g_option_reflect_full),
+		flag("J", "Anti-aliasing (slow)", g_option_antialias),
 		flag("C", "Shadow cache", g_option_shadow_cache),
+		num("Z / X", "Pixel step", std::format("{}", g_screen_divisor)),
+		num("N / M", "Threads", std::format("{}", g_threads_requested)),
+		flag("I", "Overexposure warning (pink)", g_option_overexposed),
 		num("R", "Reset best frame time", std::format("{} ms", g_render_timer_lowest)),
 		{ "", "CAMERA" },
-		num("F1", "Jump to the next place", g_places.empty() ? "none" : g_places[next_place()].name, !g_places.empty()),
 		num("WASD", "Move (or arrows)", std::format("{:.0f} {:.0f} {:.0f}", g_camera_position.x, g_camera_position.y, g_camera_position.z)),
 		num("Mouse", "Look (also Y / H)", std::format("{:.0f} {:.0f}", g_camera_angle.y, g_camera_angle.x)),
 		num("Shift", "Faster (Ctrl = slower)", std::format("x{}", g_movement_multiplier)),
 		num("[ / ]", "Mouse speed", std::format("{:.2f}", g_mouse_sensitivity)),
 		num("O / P", "Focal length (zoom)", std::format("{}", g_eye)),
-		num("Click", "Use what the dot is on, or hold a ball or block", "", true),
+		num("Click", "Use, or hold a ball or block", "", true),
 		num("Esc", "Let go of the mouse", g_mouse_captured ? "held" : "free", g_mouse_captured),
 	};
 
@@ -6314,23 +6316,28 @@ void process_inputs(void)
 	doors_move(dt);
 	if (!g_phys.bodies.empty() && dt > 0) { you_are_here(); g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
+	// F-keys are for what zRay shows off, and letters for the rest. F12 is free.
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
-	if (key_get_clear(SDL_SCANCODE_J)) g_option_ao = !g_option_ao;
-	if (key_get_clear(SDL_SCANCODE_I)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
+	if (key_get_clear(SDL_SCANCODE_F4)) g_option_ao = !g_option_ao;
+	if (key_get_clear(SDL_SCANCODE_F5)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
 	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
-	if (key_get_clear(SDL_SCANCODE_F5)) g_option_antialias = !g_option_antialias;
-	if (key_get_clear(SDL_SCANCODE_F6)) g_option_shadows = !g_option_shadows;
+	if (key_get_clear(SDL_SCANCODE_J)) g_option_antialias = !g_option_antialias;
+	if (key_get_clear(SDL_SCANCODE_Q)) g_option_shadows = !g_option_shadows;
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
 	if (key_get_clear(SDL_SCANCODE_F7)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
 	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
+	if (key_get_clear(SDL_SCANCODE_F6)) {		// reflections off, or back on with as many bounces as they had
+		static int depth = 2;
+		if (g_reflect_depth > 0) { depth = g_reflect_depth; g_reflect_depth = 0; } else g_reflect_depth = depth;
+	}
 	if (key_get_clear(SDL_SCANCODE_B)) g_option_bump = !g_option_bump;
 	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
 	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
-	if (key_get_clear(SDL_SCANCODE_F4)) g_option_overexposed = !g_option_overexposed;
+	if (key_get_clear(SDL_SCANCODE_I)) g_option_overexposed = !g_option_overexposed;
 	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
 	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
 	if (key_get_clear(SDL_SCANCODE_F10)) g_option_through = !g_option_through;

@@ -65,7 +65,7 @@ example, neither of which I have really looked at much.
 | J | Corner shading |
 | U | Glass ball |
 | I | Fog: x1, x2, x4, off |
-| F1 | Jump to the next place: the starting room, outdoors, the Cornell room, the sphere room, the planetarium, the starship corridor, cargo bay 2, and round again (the list is `"places"` in `world.json`) |
+| F1 | Jump to the next place: the starting room, outdoors, the Cornell room, the sphere room, the planetarium, the starship corridor, cargo bay 2, the shuttle dock, and round again (the list is `"places"` in `world.json`) |
 | Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
 | , / . | Hold to move the time of day back / on (needs a sky) |
 | F7 | Shadow softness: lamp size 0 (hard), 1, 2, 4 |

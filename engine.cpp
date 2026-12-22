@@ -241,6 +241,7 @@ const z_size_t NONE = static_cast<z_size_t>(-1);
 z_size_t g_box_idx = NONE;		// spinning cube!! 
 static void flap();						// the whale's flippers (see Flippers)
 static void see_krill();
+static bool lift_moving();				// you're riding in one, between doors (see Lifts)
 float g_anim_t = 0;				// seconds, for what moves by itself (a starship's screens, the view at warp); set between frames
 // The starship (see starship.h): the room you hear its hum in, how loud, and which way it's going (for the view at warp).
 struct Starship {
@@ -4538,7 +4539,11 @@ inline void transform_camera()
 			if (at != D.rooms[0] && at != D.rooms[1]) continue;
 			const int far_ = at == D.rooms[0] ? D.rooms[1] : D.rooms[0];
 			if (D.open <= 0) g_rooms_seen &= ~(1u << far_);
-			else g_rooms_seen |= g_rooms[far_].sees & ~ROOM_ELSEWHERE;		// open: through it, and on through the rooms it looks into
+			else {		// open: through it, and on through the rooms it looks into, but for any behind another shut door
+				uint32_t on = g_rooms[far_].sees & ~ROOM_ELSEWHERE;
+				for (const Door& E : g_doors) if (E.open <= 0 && E.rooms[0] >= 0 && E.rooms[1] >= 0) for (int k = 0; k < 2; k++) if (E.rooms[k] == far_) on &= ~(1u << E.rooms[1 - k]);
+				g_rooms_seen |= on;
+			}
 		}
 	}
 
@@ -4555,7 +4560,7 @@ inline void transform_camera()
 			const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
 			hum = std::max(hum, 0.3f * D.open * std::max(0.0f, 1 - d / 900));
 		}
-		sound_hum(hum * g_ship.hum);
+		sound_hum(hum * g_ship.hum * (lift_moving() ? 1.6f : 1));
 		float song = g_eye_room >= 0 && g_eye_room == g_ship.song ? 1.0f : 0.0f;
 		for (const Door& D : g_doors) if (g_ship.song >= 0 && ((D.rooms[0] == g_ship.song && D.rooms[1] == g_eye_room) || (D.rooms[1] == g_ship.song && D.rooms[0] == g_eye_room))) {
 			const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
@@ -4951,11 +4956,11 @@ Vec3 bench_walk(Vec3 from, const Vec3& to)
 // Look straight at one, near enough, and a dot fades in at the middle of the view; click, and it does its job. The dot
 // fades out when you look away. world.json lists them:
 //   "interactive": [ { "parts": [ the start of its parts' names ], "does": "krill", "reach": 260, "push": [ 0, 9, 0 ] } ]
-// "push" is how far its parts move in when it's pressed (they come back by themselves). To add another kind, give it a
+// "exact": you must look right at it, for buttons close together. "push" is how far its parts move in when it's pressed (they come back by themselves). To add another kind, give it a
 // name and a line in use().
 struct Interactive {
 	std::vector<int> parts; std::vector<Vec3> home;		// its objects, and where they are when it isn't pressed
-	std::string does; float reach = 260; Vec3 push = { 0,0,0 };
+	std::string does, to; bool exact = false; float reach = 260; Vec3 push = { 0,0,0 };
 	Vec3 c; float r = 0;		// a ball round it
 	float t = 1e9f;				// seconds since it was pressed
 };
@@ -4972,6 +4977,8 @@ static void load_interactive(json::JSON& world)
 	for (auto& j : world["interactive"].ArrayRange()) {
 		Interactive I;
 		I.does = j["does"].ToString();
+		if (j.hasKey("to")) I.to = j["to"].ToString();
+		if (j.hasKey("exact")) I.exact = j["exact"].ToBool();
 		if (j.hasKey("reach")) I.reach = num(j["reach"]);
 		if (j.hasKey("push")) I.push = { num(j["push"][0]), num(j["push"][1]), num(j["push"][2]) };
 		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
@@ -4995,10 +5002,99 @@ static void load_interactive(json::JSON& world)
 	}
 }
 
+// ---- Lifts ----------------------------------------------------------------------------------------------------------
+// Cabins that look alike, each with a door to a different part of the world. Press a button in one: its door shuts, bars
+// of light run past in the walls, and while nothing outside can be seen you're put in the same spot of the other cabin,
+// turned the way it's turned. Then its door opens. Nothing really travels. world.json lists them:
+//   "lifts": [ { "name": "deck 7", "room": the cabin's room, "at": [ x, z ] its middle, "turn": degrees, "bands": the start of the bars' names } ]
+// and a button is an "interactive" that "does": "lift", with "to": the name of the cabin it takes you to.
+struct Lift {
+	std::string name, room_name; int room = -1; physics::V2 at; float turn = 0;
+	std::vector<int> bands; std::vector<float> home; float top = 0, run = 1;		// the bars, where they are at rest, and how far they run before starting again
+};
+std::vector<Lift> g_lifts;
+struct Ride { int from = -1, to = -1; float t = 0, slid = 0; bool moving = false, there = false; } g_ride;		// from -1: not riding
+const float RIDE_TIME = 3.2f, RIDE_EASE = 0.7f;
+
+static void load_lifts(json::JSON& world)
+{
+	g_lifts.clear(); g_ride = Ride();
+	if (!world.hasKey("lifts")) return;
+	auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+	for (auto& j : world["lifts"].ArrayRange()) {
+		Lift L;
+		L.name = j["name"].ToString(); L.room_name = j["room"].ToString();
+		L.at = { num(j["at"][0]), num(j["at"][1]) }; L.turn = num(j["turn"]);
+		const std::string bars = j["bands"].ToString();
+		float lo = 1e30f;
+		for (size_t i = 0; i < g_objects.size() && i < g_object_desc.size(); i++) if (g_objects[i].pType == 1 && g_object_desc[i].rfind(bars, 0) == 0) { L.bands.push_back(static_cast<int>(i)); L.home.push_back(g_objects[i].s.y); lo = std::min(lo, g_objects[i].s.y); }
+		float next = 1e30f;		// the bars are evenly spaced: they run on by one space, and it looks as if they never stop
+		for (float y : L.home) if (y > lo + 1) next = std::min(next, y);
+		L.top = lo; L.run = next < 1e29f ? next - lo : 1;
+		g_lifts.push_back(std::move(L));
+	}
+}
+
+static int lift_at(const Vec3& p)		// the cabin p is in, -1 = none
+{
+	const int room = room_at(p);
+	for (size_t i = 0; i < g_lifts.size(); i++) if (room >= 0 && g_lifts[i].room == room) return static_cast<int>(i);
+	return -1;
+}
+
+static void place_bands()
+{
+	for (Lift& L : g_lifts) for (size_t i = 0; i < L.bands.size(); i++) g_objects[L.bands[i]].s.y = L.home[i] + std::fmod(g_ride.slid, L.run);
+}
+
+static void lift_to(const std::string& name)
+{
+	if (g_ride.from >= 0) return;		// already on the way
+	const int from = lift_at(g_camera_position);
+	for (size_t i = 0; i < g_lifts.size(); i++) if (from >= 0 && static_cast<int>(i) != from && g_lifts[i].name == name) { g_ride = Ride(); g_ride.from = from; g_ride.to = static_cast<int>(i); }
+}
+
+static bool lift_moving() { return g_ride.moving; }
+
+// Is this the door of a cabin that has somebody riding in it? It's kept shut.
+static bool riding(const Door& D)
+{
+	if (g_ride.from < 0) return false;
+	for (int i : { g_ride.from, g_ride.to }) if (D.rooms[0] == g_lifts[i].room || D.rooms[1] == g_lifts[i].room) return true;
+	return false;
+}
+
+// Once a frame, before the doors.
+static void ride(float dt)
+{
+	if (g_ride.from < 0) return;
+	const int in = lift_at(g_camera_position);
+	if (in != (g_ride.there ? g_ride.to : g_ride.from)) { g_ride = Ride(); place_bands(); return; }		// you stepped out before the door shut, or jumped away
+	if (!g_ride.moving) {
+		for (const Door& D : g_doors) if (D.open > 0 && riding(D)) return;		// wait for the doors
+		g_ride.moving = true;
+	}
+	g_ride.t += dt;
+	const float speed = std::clamp(std::min(g_ride.t, RIDE_TIME - g_ride.t) / RIDE_EASE, 0.0f, 1.0f);
+	g_ride.slid += 330 * speed * dt;
+	place_bands();
+	if (!g_ride.there && g_ride.t >= RIDE_TIME / 2) {
+		const Lift& A = g_lifts[g_ride.from], & B = g_lifts[g_ride.to];
+		const float turn = B.turn - A.turn, s = static_cast<float>(MySin(turn)), c = static_cast<float>(MyCos(turn));
+		const float dx = g_camera_position.x - A.at.x, dz = g_camera_position.z - A.at.z;
+		g_camera_position.x = B.at.x + dx * c + dz * s;		// yaw goes from +z round to +x
+		g_camera_position.z = B.at.z - dx * s + dz * c;
+		g_camera_angle.y = std::fmod(g_camera_angle.y + turn + 360, 360.0f);
+		g_ride.there = true;
+	}
+	if (g_ride.t >= RIDE_TIME) { g_ride = Ride(); place_bands(); }
+}
+
 static void use(Interactive& I)
 {
 	I.t = 0;
 	if (I.does == "krill") { if (g_krill_tank >= 0) g_krill.release(); }
+	else if (I.does == "lift") lift_to(I.to);
 	else SDL_Log("world.json: nothing knows how to do \"%s\"", I.does.c_str());
 }
 
@@ -5020,7 +5116,7 @@ static int aimed_at()
 			const ZRay_Object* hit = trace_reflection(o, way, nullptr, 0, 0, 1, seen, glow);
 			return hit && std::find(I.parts.begin(), I.parts.end(), obj_id(hit)) != I.parts.end();
 		};
-		if (!hits(look) && !hits(d * (1 / L))) continue;
+		if (!hits(look) && (I.exact || !hits(d * (1 / L)))) continue;
 		best = static_cast<int>(i); least = off;
 	}
 	return best;
@@ -5068,6 +5164,16 @@ int bench_aim(Vec3 eye, float turn, float tilt, bool click)
 	g_mouse_captured = was;
 	return g_aimed;
 }
+// For tests: press the lift button for `name` from where you are, then let `secs` go by, standing still.
+static void doors_move(float dt);
+bool bench_lift(const std::string& name, float secs)
+{
+	frame_collect();
+	if (!name.empty()) lift_to(name);
+	const bool on = g_ride.from >= 0;
+	for (float t = 0; t < secs; t += 1.0f / 60) { doors_move(1.0f / 60); g_phys.step(1.0f / 60); place_bodies(); }
+	return on;
+}
 // For tests: let `secs` go by for the krill and anything that's been pressed. Says how many krill there are.
 int bench_krill(float secs)
 {
@@ -5080,9 +5186,10 @@ int bench_krill(float secs)
 // leaves start and stop gently.
 static void doors_move(float dt)
 {
+	ride(dt);
 	for (Door& D : g_doors) {
 		const float d = std::hypot(g_camera_position.x - D.at.x, g_camera_position.z - D.at.z);
-		const bool want = d < D.near_;
+		const bool want = d < D.near_ && !riding(D);
 		if (want != D.opening) { D.opening = want; if (g_video_sound) sound_whoosh(want, std::max(0.0f, 1 - d / 900)); }
 		const float was = D.open;
 		D.open = want ? std::min(D.open + dt / 0.4f, 1.0f) : std::max(D.open - dt / 0.5f, 0.0f);
@@ -5867,6 +5974,7 @@ void load_world(void)
 	load_flappers(world);
 	load_krill(world);
 	load_interactive(world);
+	load_lifts(world);
 	bake_ao();
 	g_bounce = 0; g_bounce_rooms = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if
@@ -5918,6 +6026,7 @@ void load_world(void)
 		for (size_t r = 0; r < g_rooms.size(); r++) {
 			for (Door& D : g_doors) for (int k = 0; k < 2; k++) if (D.between[k] == g_rooms[r].name) D.rooms[k] = static_cast<int>(r);
 			if (g_ship.room_name == g_rooms[r].name) g_ship.room = static_cast<int>(r);
+			for (Lift& L : g_lifts) if (L.room_name == g_rooms[r].name) L.room = static_cast<int>(r);
 			for (const std::string& a : g_ship.aboard_names) if (a == g_rooms[r].name) g_ship.aboard |= 1u << r;
 			if (g_ship.song_name == g_rooms[r].name) g_ship.song = static_cast<int>(r);
 		}

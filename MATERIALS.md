@@ -796,3 +796,39 @@ nowhere near is passed over with four comparisons: 0.14 ms. (World::off_walls in
 
 **Checked:** pushing balls and blocks about in the rooms leaves all 28 bodies in exactly the same places
 (handover\bench\push_t).
+
+### 26. A turbolift, a shuttle dock, and a shuttle (22 Dec 2026)
+
+**The turbolift** is behind the corridor's north door, which used to be sealed. On its back wall is a glass panel of
+buttons: SHUTTLE DOCK and CORRIDOR work; BRIDGE and ENGINEERING are dim, for later. Press one and the door shuts, bars of
+light run past in the walls for 3 seconds, and the door opens somewhere else. There are two cabins that look the same.
+While the door's shut you're moved to the same spot in the other one, turned to match. Only the "you are here" line
+changes. Step out before the door shuts and it doesn't go.
+
+To add a stop: another cabin() in dock.py, with a room, a door, a line in world.json's `"lifts"`, and its buttons
+(`"interactive"`, `"does": "lift"`, `"to"` the cabin's name). See Lifts in engine.cpp. Buttons can now be `"exact"`: you
+have to look right at one, as they're close together.
+
+**The dock** is at the stern, open to space behind a force field, with the stars streaming away. Pale walls, ribs with
+strips of light, desks with screens, and a polished floor (`"reflect": 0.2`) with a landing ring. A low kerb stops you
+walking out. **The shuttle**, Kea, stands on the ring with its ramp down: walk in, between the seats, to the front window.
+It's all flat pieces; a sloping shape is two overlapping parallelograms, one a hair behind the other, or they shade each
+other in specks. F1 goes to the dock after the cargo bay. All the pictures are drawn in starship.h.
+
+**Through an open door** you now see on only into rooms whose own doors are open. It used to light and draw the planetarium
+and the cargo bay from the lift, though their doors were shut.
+
+The dock, the lift and the shuttle are made by handover\generators\dock.py: run it last, after whale.py and ship3.py.
+
+Milliseconds a frame, desktop, 24 threads. "After" has entry 25's fix in it too:
+
+| | Before | After |
+|---|---|---|
+| The starting room | 38.0 | 36.7 |
+| The corridor | 34.8 | 33.3 |
+| The corridor's north door | 20.2 | 20.8 |
+| Cargo bay 2 | 31.0 | 29.0 |
+| In the lift, door open to the corridor | | 20.3 |
+| Out of the lift into the dock | | 18.7 |
+| The dock | | 21.5 to 24.4 |
+| In the shuttle | | 27.1 |

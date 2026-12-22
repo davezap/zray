@@ -7,6 +7,8 @@
 //                   wave, a dial and rows of codes. Its alpha says what blinks: 255 = steady, less = which blinker.
 //   "made:flipper"  a humpback's flipper (see Fin::uv): pale, blotched dark on top.
 //   "made:krill"    the sign over the whale tank's red button.
+//   "made:lift"     a lift's buttons, and the shuttle's name; "made:dock" the signs round the lift and the shuttle dock;
+//                   "made:dockfloor" the dock's floor.
 //   "made:signs"    four signs, one a quarter of the picture high: deck number, section, door number, restricted.
 // warp_colour(): space at warp speed, seen along a direction. Stars stream past as streaks, out of a blue glow
 // ahead, longest and fastest beside you, with a flash now and then.
@@ -181,13 +183,71 @@ inline void draw_sign(Canvas& C, int ox, int oy, int w, int h, const char* big, 
 	C.text(ox + (w - wide2) / 2, oy + h - 34, small, dot2, PALE);
 }
 
+// One button of a lift's panel, or the line over them that says where you are, 512 x 128. `lit` 0: nowhere to go yet.
+inline void draw_button(Canvas& C, int ox, int oy, const char* big, const char* small, const float* c, float lit)
+{
+	const float bg[3] = { 4, 6, 11 }, face[3] = { c[0] * 0.16f * lit + 5, c[1] * 0.16f * lit + 7, c[2] * 0.16f * lit + 12 }, ink[3] = { c[0] * (0.2f + 0.8f * lit), c[1] * (0.2f + 0.8f * lit), c[2] * (0.2f + 0.8f * lit) };
+	C.box(ox - 1, oy - 1, ox + 513, oy + 129, 0, bg);
+	C.box(ox + 8, oy + 8, ox + 504, oy + 120, 30, face);
+	C.box(ox + 8, oy + 8, ox + 504, oy + 120, 30, ink, 4);
+	C.box(ox + 26, oy + 28, ox + 62, oy + 100, 14, ink);
+	const float grey[3] = { PALE[0] * (0.2f + 0.7f * lit), PALE[1] * (0.2f + 0.7f * lit), PALE[2] * (0.2f + 0.7f * lit) };
+	C.text(ox + 84, oy + 30, big, 5.4f, ink);
+	C.text(ox + 84, oy + 82, small, 3, grey);
+}
+
+// The shuttle dock's floor, 1024 x 1024 for the whole of it (across: west to east; down: from the lift to the stars):
+// big pale plates, a landing ring, a lane from the lift, and a striped line before the way out.
+inline void draw_dock_floor(Canvas& C)
+{
+	const int W = C.W, H = C.H; const float S = C.S;
+	auto line = [](float d, float half) { return std::min(std::max(half + 0.5f - std::fabs(d), 0.0f), 1.0f); };
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		const float X = (x + 0.5f) / S, Y = (y + 0.5f) / S;
+		const float px = X / 73.142857f, py = Y / 64.0f;		// a plate is 100 across in the world, near enough
+		const float tone = 0.97f + 0.06f * rnd01(hash(uint32_t(px), uint32_t(py)), 9);
+		float r = 122 * tone, g = 127 * tone, b = 134 * tone;
+		const float ex = (px - std::floor(px + 0.5f)) * 73.142857f * S, ey = (py - std::floor(py + 0.5f)) * 64.0f * S;
+		const float seam = std::max(line(ex, 0.7f * S * 0.5f), line(ey, 0.7f * S * 0.5f)) * 0.45f;
+		r *= 1 - seam; g *= 1 - seam; b *= 1 - seam;
+		C.put(x, y, r, g, b, 1);
+	}
+	const float YELLOW[3] = { 205, 150, 30 }, INK[3] = { 34, 36, 42 }, TEAL[3] = { 40, 105, 140 };
+	// the landing ring: round in the world, so wider across the picture (1400 across, 1640 long)
+	const float cx = 512, cy = 542, kx = 1400 / 1024.0f, ky = 1640 / 1024.0f;
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		const float X = (x + 0.5f) / S, Y = (y + 0.5f) / S, dx = (X - cx) * kx, dy = (Y - cy) * ky, d = std::sqrt(dx * dx + dy * dy);
+		C.put(x, y, YELLOW[0], YELLOW[1], YELLOW[2], line((d - 400) * S * 0.7f, 6 * S * 0.7f) * 0.95f);
+		C.put(x, y, TEAL[0], TEAL[1], TEAL[2], line((d - 376) * S * 0.7f, 3 * S * 0.7f) * 0.9f);
+		if (Y > 968 && Y < 990) { const float k = std::fmod(X * kx + Y * ky, 56.0f); C.put(x, y, k < 28 ? YELLOW[0] : INK[0], k < 28 ? YELLOW[1] : INK[1], k < 28 ? YELLOW[2] : INK[2], 0.95f); }
+	}
+	for (float s : { -1.0f, 1.0f }) C.box(cx + s * 58 - 2.5f, 6, cx + s * 58 + 2.5f, 290, 1, YELLOW, 0, 255, 0.95f);		// the lane
+}
+
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
-	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:whale") return false;
-	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" ? 1 : 4, W = 1024 * S, H = 512 * S;		// laid out in 1024 x 512 units, drawn at four times that
+	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:whale" && name != "made:lift" && name != "made:dock" && name != "made:dockfloor") return false;
+	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
+	else if (name == "made:lift") {		// left, the buttons; right, what's over them ("you are here") and the shuttle's name
+		draw_button(C, 0, 0, "SHUTTLE DOCK", "DECK 07  STERN", AMBER, 1);
+		draw_button(C, 0, 128, "CORRIDOR", "DECK 07  SECTION 12", CYAN, 1);
+		draw_button(C, 0, 256, "BRIDGE", "NOT IN SERVICE", VIOLET, 0.25f);
+		draw_button(C, 0, 384, "ENGINEERING", "NOT IN SERVICE", CORAL, 0.25f);
+		draw_button(C, 512, 0, "DECK 07", "YOU ARE HERE", MINT, 1);
+		draw_button(C, 512, 128, "DOCK", "YOU ARE HERE", MINT, 1);
+		draw_button(C, 512, 256, "KEA", "SHUTTLE 01", PALE, 1);
+		draw_button(C, 512, 384, "", "", PALE, 0.25f);
+	}
+	else if (name == "made:dockfloor") draw_dock_floor(C);
+	else if (name == "made:dock") {
+		draw_sign(C, 0, 0, 1024, 128, "TURBOLIFT", "ALL DECKS", AMBER, CYAN);
+		draw_sign(C, 0, 128, 1024, 128, "SHUTTLE DOCK", "DECK 07  STERN", PALE, CYAN);
+		draw_sign(C, 0, 256, 1024, 128, "FORCE FIELD", "KEEP BEHIND THE STRIPED LINE", CYAN, AMBER);
+		draw_sign(C, 0, 384, 1024, 128, "SEALED", "AUTHORISED CREW ONLY", RED, CORAL);
+	}
 	else if (name == "made:signs2") {
 		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "GRACIE - QUIET PLEASE", CYAN, AMBER);
 		draw_sign(C, 0, 128, 1024, 128, "TA-1986", "TRANSPARENT ALUMINIUM", PALE, CYAN);

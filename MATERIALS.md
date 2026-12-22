@@ -871,3 +871,45 @@ one for each. Most pixels with nothing drawn in them, in any frame of a ride fac
 light_buttons() in engine.cpp picks between the two halves of made:lift. No change in frame times.
 
 handover\bench\ride_t rides in real frames, looking at the door and the panel, and counts black pixels.
+
+### 29. Meshes, and a shuttle without holes (22 Dec 2026)
+
+**A mesh** is a new kind of object in world.json, next to the planes, balls and boxes, which all still work. It's a list
+of points, and faces of 3 or 4 corners that say which points they use. Faces that share points can't have a gap between
+them. A mesh has parts, each with its own finish:
+
+    { "type": 6, "desc": "a wedge", "points": [ [0,0,0], [50,0,0], [50,0,80], [0,0,80], [0,-40,0], [0,-40,80] ],
+      "parts": [ { "material": "matte", "colour": [0.6,0.6,0.6,0], "faces": [ [0,1,2,3], [4,5,2,1], [0,4,1], [3,2,5], [0,3,5,4] ] } ] }
+
+Going round a face's corners a, b, c in order, (b - a) x (c - a) points out of the solid; a face is only seen from that
+side. A part can have "texture" and "uvm" too.
+
+A face is a plane like any other, whose far edge may now be cut at a slant: `cut` in ZRay_Object. 0 is a parallelogram,
+1 a triangle, and in between is a four-sided face with two sides parallel. Any other four corners become two triangles.
+So faces get everything planes have: soft shadows, kept shadows, dark corners, bounced light, mirrors, and you can't walk
+through them. They're searched one after another, 8 at a time, so this is for things with up to a few hundred faces.
+
+Slanted panels were being shaded as if their corners were square: shadows, corners and bounced light measured along the
+sides instead of across them. That's right now for old slanted planes as well as meshes.
+
+**The shuttle's hull** is one closed mesh of 47 faces: skin, lining, and the edges of the hatch and windows between. Gone:
+the gaps in the lining, the hole between the desk and the window, the panel sticking out of her side (the inside of her
+nose was wider than the hull there), the struts and benches that came through the walls. The speckled patch in the window
+was the desk's screen: its small print, seen nearly edge on from outside. The desk now reaches the walls and the window,
+and has a lip that hides the screen from out there.
+
+- Is it closed? handover\bench\mesh_t: 246,125 rays, most aimed right at the edges between faces, from inside and out: none got through.
+- Are the shadows right? handover\bench\ref_t: the quick soft shadows against 300 rays a lamp, 4,377 spots on the shuttle: 0.0035 of a lamp off on average, 22 off by more than a tenth.
+
+Milliseconds a frame, best of two runs each, desktop:
+
+| | Before | After |
+|---|---|---|
+| In the cabin, looking forward | 19.7 | 18.1 |
+| At the desk | 28.7 | 24.5 |
+| Outside, the right side | 28.6 | 25.2 |
+| Outside, the nose | 31.6 | 25.8 |
+| Behind her | 20.7 | 20.6 |
+| The starting room | 30.2 | 30.4 |
+| The corridor | 33.2 | 33.9 |
+| Outdoors | 26.3 | 26.4 |

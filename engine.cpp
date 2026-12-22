@@ -22,6 +22,7 @@
 #include <thread>
 #include <future>
 #include <vector>
+#include <random>
 #include <atomic>
 #include <mutex>
 
@@ -369,6 +370,7 @@ void main_loop(ScreenPixel* src_pixels)
 		mtrx.transform(g_objects[a].dBu);
 		mtrx.transform(g_objects[a].n);
 		mtrx.transform(g_objects[a].nu);
+		g_objects[a].gA = g_objects[a].dAu; g_objects[a].gB = g_objects[a].dBu;
 	}
 
 
@@ -816,13 +818,19 @@ struct ViewPlane {		// camera ray r from fp: D = r.n, D2 = r.P, D3 = r.Q, t*D = 
 	Vec3 n, P, Q;		// P = dB x (s-fp), Q = (s-fp) x dA   (scalar triple product rearranged)
 	float tD;			// (s-fp).n, > 0 for every plane in the list
 	ZRay_Object* obj;
+	float cut;			// see ZRay_Object
 };
 struct ShadowPlane {	// shadow ray r from light L to the surface point (unnormalised)
-	Vec3 nu, dAu, dBu;
+	Vec3 nu, dAu, dBu;	// the last two are the object's gA and gB, which for a rectangle are dAu and dBu
 	float D1;			// (s-L).nu
 	float ka, kb;		// (s-L).dAu, (s-L).dBu
 	float lenA, lenB;	// dA_len, dB_len
 	ZRay_Object* obj;
+	float a2 = 1, b2 = 1;	// dAu and dBu squared
+	float q = 0, c2 = 1;	// the cut edge, if it has one: a + q * b <= lenA, and that direction squared
+	ShadowPlane(ZRay_Object* o, const Vec3& sr, float D1) : nu(o->nu), dAu(o->gA), dBu(o->gB), D1(D1), ka(sr.dot(o->gA)), kb(sr.dot(o->gB)), lenA(o->dA_len), lenB(o->dB_len), obj(o), a2(o->gA2), b2(o->gB2) {
+		if (o->cut > 0) { q = o->cut * lenA / lenB; const Vec3 e = dAu + dBu * q; c2 = e.dot(e); }
+	}
 };
 struct LightLists {
 	float lamp = 0;		// lamp radius this frame, 0 = hard shadows
@@ -923,18 +931,18 @@ ZRAY_FN static inline vf vdot(vf rx, vf ry, vf rz, const float* X, const float* 
 }
 struct ViewPlanesSoA {
 	int n = 0, padded = 0;
-	std::vector<float> nx, ny, nz, Px, Py, Pz, Qx, Qy, Qz, tD;
+	std::vector<float> nx, ny, nz, Px, Py, Pz, Qx, Qy, Qz, tD, cut;
 	std::vector<ZRay_Object*> obj;
 };
 struct ShadowPlanesSoA {
 	int n = 0, padded = 0;
-	std::vector<float> nx, ny, nz, ax, ay, az, bx, by, bz, D1, ka, kb, lenA, lenB;
+	std::vector<float> nx, ny, nz, ax, ay, az, bx, by, bz, D1, ka, kb, lenA, lenB, a2, b2, q;
 	std::vector<int> id;
 	std::vector<ZRay_Object*> obj;
 };
 struct AnyPlanesSoA {	// plain geometry, for rays that start anywhere (reflections)
 	int n = 0, padded = 0;
-	std::vector<float> nx, ny, nz, sx, sy, sz, ax, ay, az, bx, by, bz;
+	std::vector<float> nx, ny, nz, sx, sy, sz, ax, ay, az, bx, by, bz, cut;
 	std::vector<ZRay_Object*> obj;
 };
 AnyPlanesSoA g_asoa;
@@ -992,7 +1000,7 @@ static inline bool shadow_plane_hit(const ShadowPlane& P, const Vec3& r)
 	float uD = P.D1 * r.dot(P.dAu) - D * P.ka;
 	if (uD < 0.0f || uD > P.lenA * D) return false;
 	float vD = P.D1 * r.dot(P.dBu) - D * P.kb;
-	return !(vD < 0.0f || vD > P.lenB * D);
+	return !(vD < 0.0f || vD > P.lenB * D || uD + P.q * vD > P.lenA * D);
 }
 
 #ifdef ZRAY_SIMD
@@ -1010,6 +1018,8 @@ ZRAY_FN static inline int soa_first_hit(const ShadowPlanesSoA& S, const Vec3& r,
 		if (!vbits(m)) continue;
 		vf vD = vsub(vmul(D1, vdot(rx, ry, rz, S.bx.data(), S.by.data(), S.bz.data(), k)), vmul(D, vld(S.kb.data() + k)));
 		m = vand(m, vand(vge(vD, zero), vle(vD, vmul(vld(S.lenB.data() + k), D))));
+		if (!vbits(m)) continue;
+		m = vand(m, vle(vadd(uD, vmul(vld(S.q.data() + k), vD)), vmul(vld(S.lenA.data() + k), D)));
 		m = vexclude(m, S.id.data() + k, self);
 		unsigned bits = vbits(m);
 		if (bits) {	// lowest lane = first in list order, as in the scalar loop
@@ -1170,10 +1180,14 @@ static inline float plane_cover(const ShadowPlane& P, const Vec3& r, float lamp)
 	float k = lamp * (1 - P.D1 / D);
 	// The disc faces the ray, not the plane, so on the plane it's stretched to an ellipse. Its half-width
 	// along an edge direction a works out as k * sqrt(1 + (r.a / r.n)^2).
-	float ra = r.dot(P.dAu), uD = P.D1 * ra - D * P.ka, hu = k * std::sqrt(D * D + ra * ra), lu = P.lenA * D;
+	float ra = r.dot(P.dAu), uD = P.D1 * ra - D * P.ka, hu = k * std::sqrt(D * D * P.a2 + ra * ra), lu = P.lenA * D;
 	if (uD <= -hu || uD >= lu + hu) return 0;
-	float rb = r.dot(P.dBu), vD = P.D1 * rb - D * P.kb, hv = k * std::sqrt(D * D + rb * rb), lv = P.lenB * D;
+	float rb = r.dot(P.dBu), vD = P.D1 * rb - D * P.kb, hv = k * std::sqrt(D * D * P.b2 + rb * rb), lv = P.lenB * D;
 	if (vD <= -hv || vD >= lv + hv) return 0;
+	if (P.q > 0) {		// the far edge leans
+		const float rc = ra + P.q * rb;
+		return std::max(0.0f, disc_inside(uD, hu) + disc_inside(lu - uD - P.q * vD, k * std::sqrt(D * D * P.c2 + rc * rc)) - 1) * std::max(0.0f, disc_inside(vD, hv) + disc_inside(lv - vD, hv) - 1);
+	}
 	return std::max(0.0f, disc_inside(uD, hu) + disc_inside(lu - uD, hu) - 1) * std::max(0.0f, disc_inside(vD, hv) + disc_inside(lv - vD, hv) - 1);
 }
 
@@ -1205,11 +1219,11 @@ ZRAY_FN static float static_planes_cover_simd(const LightLists& L, z_size_t li, 
 		if (!vbits(m)) continue;
 		vf hk = vdiv(vmul(lamp, vsub(D, D1)), D), DD = vmul(D, D);
 		vf ra = vdot(rx, ry, rz, S.ax.data(), S.ay.data(), S.az.data(), k);
-		vf uD = vsub(vmul(D1, ra), vmul(D, vld(S.ka.data() + k))), hu = vmul(hk, vsqrt(vadd(DD, vmul(ra, ra))));
+		vf uD = vsub(vmul(D1, ra), vmul(D, vld(S.ka.data() + k))), hu = vmul(hk, vsqrt(vadd(vmul(DD, vld(S.a2.data() + k)), vmul(ra, ra))));
 		m = vand(m, vand(vge(vadd(uD, hu), zero), vle(vsub(uD, hu), vmul(vld(S.lenA.data() + k), D))));
 		if (!vbits(m)) continue;
 		vf rb = vdot(rx, ry, rz, S.bx.data(), S.by.data(), S.bz.data(), k);
-		vf vD = vsub(vmul(D1, rb), vmul(D, vld(S.kb.data() + k))), hv = vmul(hk, vsqrt(vadd(DD, vmul(rb, rb))));
+		vf vD = vsub(vmul(D1, rb), vmul(D, vld(S.kb.data() + k))), hv = vmul(hk, vsqrt(vadd(vmul(DD, vld(S.b2.data() + k)), vmul(rb, rb))));
 		m = vand(m, vand(vge(vadd(vD, hv), zero), vle(vsub(vD, hv), vmul(vld(S.lenB.data() + k), D))));
 		m = vexclude(m, S.id.data() + k, obj_id(self));
 		for (unsigned bits = vbits(m); bits; bits &= bits - 1) {
@@ -1374,13 +1388,34 @@ static float reference_visible(const Light* LS, float lamp, const Vec3& r, float
 			if (O->pType == 2) hit = shadow_sphere_hit(O, o, rr, rl);
 			else {
 				Vec3 sr = O->s - o; float D1 = sr.dot(O->nu);
-				hit = D1 >= 0 && shadow_plane_hit({ O->nu, O->dAu, O->dBu, D1, sr.dot(O->dAu), sr.dot(O->dBu), O->dA_len, O->dB_len, O }, rr);
+				hit = D1 >= 0 && shadow_plane_hit(ShadowPlane(O, sr, D1), rr);
 			}
 			if (hit) break;
 		}
 		open += !hit;
 	}
 	return static_cast<float>(open) / g_soft_samples;
+}
+// For tests: how far the quick way is from the slow one, at random spots on the faces called `desc`, for every lamp near
+// enough. Counts of the differences, a tenth of the lamp to a step.
+extern std::vector<std::string> g_object_desc;
+void bench_cover(const std::string& desc, int spots, int* steps, double& mean)
+{
+	std::mt19937 rng(5); std::uniform_real_distribution<float> U(0, 1);
+	std::vector<const ZRay_Object*> faces;
+	for (auto& o : g_objects) if (o.pType == 1 && static_cast<size_t>(obj_id(&o)) < g_object_desc.size() && g_object_desc[obj_id(&o)].rfind(desc, 0) == 0 && o.material.glass <= 0) faces.push_back(&o);
+	double sum = 0; int n = 0;
+	for (int k = 0; k < spots && !faces.empty(); k++) {
+		const ZRay_Object* f = faces[rng() % faces.size()]; const float v = U(rng), u = f->in_cut(U(rng), v);
+		const Vec3 p = f->s + f->dA * u + f->dB * v;
+		for (size_t li = 0; li < g_lights_active.size(); li++) {
+			const Light* L = g_lights_active[li]; const Vec3 r = p - L->s; const float len = r.length();
+			if (L->Type == 3 || g_light_shadowers[li].lamp <= 0 || (L->reach > 0 && len >= L->reach) || r.dot(f->nu) <= 0) continue;
+			const float quick = 1 - static_cover(li, L->s, r, len, f), slow = reference_visible(L, g_light_shadowers[li].lamp, r, len, f), d = std::fabs(quick - slow);
+			steps[std::min(static_cast<int>(d * 10), 9)]++; sum += d; n++;
+		}
+	}
+	mean = n ? sum / n : 0;
 }
 #endif
 
@@ -1508,8 +1543,9 @@ static void bake_ao()
 			float t = (w->s - p).dot(w->nu) / D;
 			if (t <= 0.01f || t >= best) continue;
 			Vec3 q = p + d * t - w->s;
-			float u = q.dot(w->dAu), v = q.dot(w->dBu);
+			float u = q.dot(w->gA), v = q.dot(w->gB);
 			if (u < 0 || v < 0 || u > w->dA_len || v > w->dB_len) continue;
+			if (w->cut > 0 && u / w->dA_len + w->cut * v / w->dB_len > 1) continue;
 			best = t; back = D < 0;
 		}
 		return best;
@@ -1557,16 +1593,17 @@ static void bake_ao()
 			close.clear();
 			for (auto* q : walls) if (gap(from, w->dA, q->s, q->dA, q->dB) <= AO_REACH + 1) close.push_back(q);
 			AoGrid& G = g_ao[obj_id(w)];
-			const Vec3 out = -w->nu;
+			const Vec3 out = -w->nu, across = w->square_to_dA();
 			for (int i = 0; i < G.W; i++) {
 				const size_t c = static_cast<size_t>(j) * G.W + i;
-				Vec3 p = w->s + w->dA * ((i + 0.5f) / G.W) + w->dB * ((j + 0.5f) / G.H);
+				const float v = (j + 0.5f) / G.H;
+				Vec3 p = w->s + w->dA * w->in_cut((i + 0.5f) / G.W, v) + w->dB * v;
 				bool back = false;
 				nearest(walls, p, out, w, false, back);
 				if (back) { covered[obj_id(w)][c] = 1; continue; }	// under something: filled in below
 				float blocked = 0;
 				for (const Dir& d : dirs) {
-					float t = nearest(close, p, w->dAu * d.a + w->dBu * d.b + out * d.n, w, true, back);
+					float t = nearest(close, p, w->dAu * d.a + across * d.b + out * d.n, w, true, back);
 					if (t < AO_REACH) { float f = 1 - t / AO_REACH; blocked += f * f; }
 				}
 				G.open[c] = static_cast<BYTE>(std::lround(255 * (1 - blocked / RAYS)));
@@ -1618,7 +1655,7 @@ static void find_ao_movers()
 		for (auto* w : g_objects_shadowers) {
 			if (w->pType != 1 || is_dynamic_object(w) || w->dA_len < 150 || w->dB_len < 150) continue;
 			Vec3 q = m->c - w->s;
-			float h = -q.dot(w->nu), u = q.dot(w->dAu), v = q.dot(w->dBu);
+			float h = -q.dot(w->nu), u = q.dot(w->gA), v = q.dot(w->gB);
 			if (h > 0 && h < AO_REACH + std::sqrt(m->R2) && u >= 0 && v >= 0 && u <= w->dA_len && v <= w->dB_len) m->near_planes.push_back(w);
 		}
 	}
@@ -1739,7 +1776,7 @@ static void build_fog()
 		const Vec3 eye = g_camera.fp - L.s;
 		for (int k = 0; k < F.n; k++) {
 			const ShadowPlane& p = P[k];
-			const Vec3 side[5] = { p.nu, p.dAu * p.D1 - p.nu * p.ka, p.nu * (p.ka + p.lenA) - p.dAu * p.D1, p.dBu * p.D1 - p.nu * p.kb, p.nu * (p.kb + p.lenB) - p.dBu * p.D1 };
+			const Vec3 side[5] = { p.nu, p.dAu * p.D1 - p.nu * p.ka, p.nu * (p.ka + p.q * p.kb + p.lenA) - (p.dAu + p.dBu * p.q) * p.D1, p.dBu * p.D1 - p.nu * p.kb, p.nu * (p.kb + p.lenB) - p.dBu * p.D1 };
 			F.near_[k] = p.D1;
 			for (int e = 0; e < 5; e++) { F.x[e][k] = side[e].x; F.y[e][k] = side[e].y; F.z[e][k] = side[e].z; F.eye[e][k] = side[e].dot(eye) - (e ? 0 : p.D1); }
 		}
@@ -2301,7 +2338,7 @@ static float lamp_on(const Light& L, const Vec3& p, const Vec3& nu)
 // The walls the light bounces between, as they stood when they were noted down: a refresh (below) works from its own
 // copy, on other threads, while the real ones may be moving.
 // A ball you can push stands in as a box of six (see bake_bounce): `off` is where a side starts from the ball's middle.
-struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; Vec3 off = { 0,0,0 }; bool away = false; };	// away: a ball outside the rooms that are redone, left out
+struct BounceWall { Vec3 s, dA, dB, dAu, dBu, nu; float dA_len, dB_len; float albedo[3]; bool mirror; int id, room; BounceGrid G; Vec3 off = { 0,0,0 }; bool away = false; float cut = 0; Vec3 along = { 0,0,0 }, across = { 0,0,0 }; };	// dAu and dBu here are the object's gA and gB; along and across are square to each other. away: a ball outside the rooms that are redone, left out
 extern uint32_t g_bounce_rooms;
 static inline bool bounce_listed(int room) { return room >= 0 && (g_bounce_rooms & (1u << room)); }
 std::vector<int> g_bounce_ball;				// per object: for a ball that stands in as a box, its six sides' first cell (2 x 2 each); else -1
@@ -2326,6 +2363,7 @@ static int bounce_nearest(const std::vector<BounceWall>& walls, const Vec3& p, c
 		const Vec3 r = p + d * s - w.s;
 		const float a = r.dot(w.dAu), b = r.dot(w.dBu);
 		if (a < 0 || b < 0 || a > w.dA_len || b > w.dB_len) continue;
+		if (w.cut > 0 && a / w.dA_len + w.cut * b / w.dB_len > 1) continue;
 		hit = k; t = s; u = a / w.dA_len; v = b / w.dB_len;
 		if (any) break;
 	}
@@ -2375,7 +2413,8 @@ static void bounce_look(const std::vector<BounceWall>& walls, int32_t* sees, con
 static void bounce_look(const std::vector<BounceWall>& walls, int32_t* sees, int wall, int i, int j, const std::vector<int>* among = nullptr)
 {
 	const BounceWall& w = walls[wall];
-	bounce_look(walls, sees, w.s + w.dA * ((i + 0.5f) / w.G.W) + w.dB * ((j + 0.5f) / w.G.H), w.dAu, w.dBu, -w.nu, wall, among);
+	const float v = (j + 0.5f) / w.G.H, u = keep_in_cut((i + 0.5f) / w.G.W, v, w.cut, w.dA_len);
+	bounce_look(walls, sees, w.s + w.dA * u + w.dB * v, w.along, w.across, -w.nu, wall, among);
 }
 
 // How much of a lamp lands on a cell: the average of four spots. `between`: every wall that could be in the way, if given.
@@ -2384,7 +2423,8 @@ static float bounce_lit(const std::vector<BounceWall>& walls, const Light& L, in
 	const BounceWall& w = walls[wall];
 	float lit = 0;
 	for (int k = 0; k < 4; k++) {
-		const Vec3 p = w.s + w.dA * ((i + 0.25f + 0.5f * (k & 1)) / w.G.W) + w.dB * ((j + 0.25f + 0.5f * (k >> 1)) / w.G.H);
+		const float pv = (j + 0.25f + 0.5f * (k >> 1)) / w.G.H, pu = keep_in_cut((i + 0.25f + 0.5f * (k & 1)) / w.G.W, pv, w.cut, w.dA_len);
+		const Vec3 p = w.s + w.dA * pu + w.dB * pv;
 		const float F = lamp_on(L, p, w.nu);
 		float t, u, v;
 		if (F > 0 && bounce_nearest(walls, L.s, p - L.s, wall, 0.999f, t, u, v, between, true) < 0) lit += 0.25f * F;
@@ -2431,7 +2471,8 @@ static void bake_bounce()
 	};
 	for (auto& o : g_objects) {
 		if (o.pType != 1 || !o.casts_shadows || !o.shades || is_dynamic_object(&o) || (g_ground.on && !o.indoors) || o.dA_len > BIG_PLANE || o.dB_len > BIG_PLANE) continue;
-		BounceWall w = { o.s, o.dA, o.dB, o.dAu, o.dBu, o.nu, o.dA_len, o.dB_len, { o.colour.r, o.colour.g, o.colour.b }, o.material.reflect >= 0.5f, obj_id(&o), o.room, BounceGrid() };
+		BounceWall w = { o.s, o.dA, o.dB, o.gA, o.gB, o.nu, o.dA_len, o.dB_len, { o.colour.r, o.colour.g, o.colour.b }, o.material.reflect >= 0.5f, obj_id(&o), o.room, BounceGrid() };
+		w.cut = o.cut; w.along = o.dAu; w.across = o.square_to_dA();
 		picture(o, w.albedo);
 		for (float& a : w.albedo) a = std::min(a * (1 - o.material.reflect) + 0.5f * o.material.reflect, 0.9f);
 		add(w, std::max(2, static_cast<int>(std::ceil(o.dA_len / BOUNCE_CELL))), std::max(2, static_cast<int>(std::ceil(o.dB_len / BOUNCE_CELL))));
@@ -2453,7 +2494,7 @@ static void bake_bounce()
 		for (int f = 0; f < 6; f++) {		// +x, -x, +y, -y, +z, -z: the way out of each
 			const Vec3 n = axis[f / 2] * (f & 1 ? -1.0f : 1.0f), a = axis[(f / 2 + 1) % 3], b = axis[(f / 2 + 2) % 3];
 			const Vec3 off = n * h - a * h - b * h;
-			BounceWall w = { o.s + off, a * (2 * h), b * (2 * h), a, b, n * -1.0f, 2 * h, 2 * h, { albedo[0], albedo[1], albedo[2] }, false, obj_id(&o), o.room, BounceGrid(), off, !bounce_listed(o.room) };
+			BounceWall w = { o.s + off, a * (2 * h), b * (2 * h), a, b, n * -1.0f, 2 * h, 2 * h, { albedo[0], albedo[1], albedo[2] }, false, obj_id(&o), o.room, BounceGrid(), off, !bounce_listed(o.room), 0, a, b };
 			add(w, 2, 2);
 		}
 	}
@@ -3906,8 +3947,9 @@ template<bool CLIP> ZRAY_FN static inline void nearest_plane_simd(const PlaneVie
 		if (!vbits(m)) continue;
 		vf D2 = vdot(rx, ry, rz, S.Px.data(), S.Py.data(), S.Pz.data(), k);
 		m = vand(m, vand(vge(D2, zero), vle(D2, D)));
+		if (!vbits(m)) continue;
 		vf D3 = vdot(rx, ry, rz, S.Qx.data(), S.Qy.data(), S.Qz.data(), k);
-		m = vand(m, vand(vgt(D3, zero), vlt(D3, D)));
+		m = vand(m, vand(vand(vgt(D3, zero), vlt(D3, D)), vle(vadd(D2, vmul(vld(S.cut.data() + k), D3)), D)));
 		unsigned bits = vbits(m);
 		if (!bits) continue;
 		vst(Da, D); vst(D2a, D2); vst(D3a, D3);
@@ -3937,7 +3979,7 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 		float D2 = r.dot(P.P);
 		if (D2 < 0 || D2 > D) continue;
 		float D3 = r.dot(P.Q);
-		if (D3 <= 0 || D3 >= D) continue;
+		if (D3 <= 0 || D3 >= D || D2 + P.cut * D3 > D) continue;
 		float invD = 1.0f / D;
 		R = P.tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P.obj;
 	}
@@ -3960,7 +4002,7 @@ ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float
 		vf D2 = vdot(cx, cy, cz, S.bx.data(), S.by.data(), S.bz.data(), k);
 		m = vand(m, vand(vge(D2, zero), vle(D2, D)));
 		vf D3 = vsub(zero, vdot(cx, cy, cz, S.ax.data(), S.ay.data(), S.az.data(), k));
-		m = vand(m, vand(vge(D3, zero), vle(D3, D)));
+		m = vand(m, vand(vand(vge(D3, zero), vle(D3, D)), vle(vadd(D2, vmul(vld(S.cut.data() + k), D3)), D)));
 		unsigned bits = vbits(m);
 		if (!bits) continue;
 		vst(Da, D); vst(Ta, tD); vst(D2a, D2); vst(D3a, D3);
@@ -4008,7 +4050,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		float D2 = P->dB.dot(c);
 		if (D2 < 0 || D2 > D) continue;
 		float D3 = -P->dA.dot(c);
-		if (D3 < 0 || D3 > D) continue;
+		if (D3 < 0 || D3 > D || D2 + P->cut * D3 > D) continue;
 		float invD = 1.0f / D;
 		R = tD * invD; bestU = D2 * invD; bestV = D3 * invD; MyFace = P;
 	}
@@ -4119,14 +4161,14 @@ inline bool trace_light(Vec3& o, Vec3& r, ZRay_Object* OBJ) { return false; }
 static void fill_shadow_soa(const std::vector<ShadowPlane>& V, ShadowPlanesSoA& S)
 {
 	S.n = static_cast<int>(V.size()); S.padded = pad_to_simd(S.n);
-	for (auto* v : { &S.nx, &S.ny, &S.nz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz, &S.D1, &S.ka, &S.kb, &S.lenA, &S.lenB }) v->assign(S.padded, 0.0f);
+	for (auto* v : { &S.nx, &S.ny, &S.nz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz, &S.D1, &S.ka, &S.kb, &S.lenA, &S.lenB, &S.a2, &S.b2, &S.q }) v->assign(S.padded, 0.0f);
 	S.id.assign(S.padded, -2); S.obj.assign(S.padded, nullptr);
 	for (int k = 0; k < S.n; k++) {
 		const ShadowPlane& P = V[k];
 		S.nx[k] = P.nu.x; S.ny[k] = P.nu.y; S.nz[k] = P.nu.z;
 		S.ax[k] = P.dAu.x; S.ay[k] = P.dAu.y; S.az[k] = P.dAu.z;
 		S.bx[k] = P.dBu.x; S.by[k] = P.dBu.y; S.bz[k] = P.dBu.z;
-		S.D1[k] = P.D1; S.ka[k] = P.ka; S.kb[k] = P.kb; S.lenA[k] = P.lenA; S.lenB[k] = P.lenB;
+		S.D1[k] = P.D1; S.ka[k] = P.ka; S.kb[k] = P.kb; S.lenA[k] = P.lenA; S.lenB[k] = P.lenB; S.a2[k] = P.a2; S.b2[k] = P.b2; S.q[k] = P.q;
 		S.id[k] = obj_id(P.obj); S.obj[k] = P.obj;
 	}
 }
@@ -4137,14 +4179,14 @@ static void fill_view_soa(PlaneView& V)
 {
 	ViewPlanesSoA& S = V.soa;
 	S.n = static_cast<int>(V.planes.size()); S.padded = pad_to_simd(S.n);
-	for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz }) v->assign(S.padded, 0.0f);
+	for (auto* v : { &S.nx, &S.ny, &S.nz, &S.Px, &S.Py, &S.Pz, &S.Qx, &S.Qy, &S.Qz, &S.cut }) v->assign(S.padded, 0.0f);
 	S.tD.assign(S.padded, 1.0f); S.obj.assign(S.padded, nullptr);
 	for (int k = 0; k < S.n; k++) {
 		const ViewPlane& P = V.planes[k];
 		S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
 		S.Px[k] = P.P.x; S.Py[k] = P.P.y; S.Pz[k] = P.P.z;
 		S.Qx[k] = P.Q.x; S.Qy[k] = P.Q.y; S.Qz[k] = P.Q.z;
-		S.tD[k] = P.tD; S.obj[k] = P.obj;
+		S.tD[k] = P.tD; S.obj[k] = P.obj; S.cut[k] = P.cut;
 	}
 }
 #endif
@@ -4160,7 +4202,7 @@ static void build_plane_view(PlaneView& V, const Vec3& eye, const std::vector<ZR
 		P.P = o->dB.cross_product(sr);
 		P.Q = sr.cross_product(o->dA);
 		P.tD = sr.dot(o->n);
-		P.obj = o;
+		P.obj = o; P.cut = o->cut;
 		if (P.tD > 0) V.planes.push_back(P);	// facing the eye
 	}
 #ifdef ZRAY_SIMD
@@ -4186,7 +4228,7 @@ static void start_tile(int x0, int y0, int size)
 		int out[5] = { 0,0,0,0,0 };
 		for (const Vec3& r : c) {
 			const float D = r.dot(P.n), D2 = r.dot(P.P), D3 = r.dot(P.Q);
-			out[0] += D <= 0; out[1] += D2 < 0; out[2] += D2 > D; out[3] += D3 < 0; out[4] += D3 > D;
+			out[0] += D <= 0; out[1] += D2 < 0; out[2] += D2 + P.cut * D3 > D; out[3] += D3 < 0; out[4] += D3 > D;
 		}
 		if (out[0] < 4 && out[1] < 4 && out[2] < 4 && out[3] < 4 && out[4] < 4) t.view.planes.push_back(P);
 	}
@@ -4285,13 +4327,13 @@ void build_opt_lists()
 		for (auto* o : g_objects_in_view) if (o->pType == 1) S.obj.push_back(o);
 		S.n = static_cast<int>(S.obj.size()); S.padded = pad_to_simd(S.n);
 		S.obj.resize(S.padded, nullptr);
-		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.sx, &S.sy, &S.sz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz }) v->assign(S.padded, 0.0f);
+		for (auto* v : { &S.nx, &S.ny, &S.nz, &S.sx, &S.sy, &S.sz, &S.ax, &S.ay, &S.az, &S.bx, &S.by, &S.bz, &S.cut }) v->assign(S.padded, 0.0f);
 		for (int k = 0; k < S.n; k++) {
 			const ZRay_Object& P = *S.obj[k];
 			S.nx[k] = P.n.x; S.ny[k] = P.n.y; S.nz[k] = P.n.z;
 			S.sx[k] = P.s.x; S.sy[k] = P.s.y; S.sz[k] = P.s.z;
 			S.ax[k] = P.dA.x; S.ay[k] = P.dA.y; S.az[k] = P.dA.z;
-			S.bx[k] = P.dB.x; S.by[k] = P.dB.y; S.bz[k] = P.dB.z;
+			S.bx[k] = P.dB.x; S.by[k] = P.dB.y; S.bz[k] = P.dB.z; S.cut[k] = P.cut;
 		}
 	}
 #endif
@@ -4309,7 +4351,7 @@ void build_opt_lists()
 				float D1 = sr.dot(o->nu);
 				if (D1 < 0) continue;	// plane only blocks rays from its front side (same test as original D>0)
 				if (const float reach = g_lights_active[i]->reach; reach > 0 && (D1 >= reach || (sr + o->dA * 0.5f + o->dB * 0.5f).length() - 0.5f * (o->dA_len + o->dB_len) >= reach)) continue;
-				LL.planes.push_back({ o->nu, o->dAu, o->dBu, D1, sr.dot(o->dAu), sr.dot(o->dBu), o->dA_len, o->dB_len, o });
+				LL.planes.push_back(ShadowPlane(o, sr, D1));
 				if (o->moving) { LL.mov_planes.push_back(LL.planes.back()); LL.mov_block.push_back(o->block); }
 				else (is_dynamic_object(o) ? LL.dyn_planes : LL.st_planes).push_back(LL.planes.back());
 			}
@@ -4833,6 +4875,32 @@ static void place_bodies()
 	}
 }
 
+// The spot of a mesh's face nearest to (x, z), seen from above, counting only what's between heights `top` and `bottom`.
+// False if none of it is. Its sides may lean and its corners needn't be square, so the part in between is cut out first.
+static bool nearest_of_face(const ZRay_Object& q, float top, float bottom, float& x, float& z)
+{
+	Vec3 p[8] = { q.s, q.s + q.dA, q.s + q.dA * (1 - q.cut) + q.dB, q.s + q.dB }; int n = 4;
+	for (int side = 0; side < 2 && n; side++) {
+		Vec3 kept[8]; int m = 0;
+		auto in = [&](const Vec3& v) { return side ? bottom - v.y : v.y - top; };
+		for (int k = 0; k < n; k++) {
+			const Vec3& a = p[k], & b = p[(k + 1) % n]; const float da = in(a), db = in(b);
+			if (da >= 0) kept[m++] = a;
+			if ((da >= 0) != (db >= 0)) kept[m++] = a + (b - a) * (da / (da - db));
+		}
+		n = m; std::copy(kept, kept + n, p);
+	}
+	float best = 1e30f; const float px = x, pz = z;
+	for (int k = 0; k < n; k++) {
+		const Vec3& a = p[k], & b = p[(k + 1) % n];
+		const float ex = b.x - a.x, ez = b.z - a.z, len2 = ex * ex + ez * ez;
+		const float t = len2 > 0 ? std::min(std::max(((px - a.x) * ex + (pz - a.z) * ez) / len2, 0.0f), 1.0f) : 0;
+		const float nx = a.x + ex * t, nz = a.z + ez * t, d2 = (nx - px) * (nx - px) + (nz - pz) * (nz - pz);
+		if (d2 < best) { best = d2; x = nx; z = nz; }
+	}
+	return n > 0;
+}
+
 // Keep `now` out of the walls, boxes and balls. Seen from above you're a circle, and anything upright between your
 // knees and the top of your head is in the way. You're pushed straight out of whatever you touch, so walking into a
 // wall at an angle slides you along it.
@@ -4858,11 +4926,14 @@ static void keep_out_of_walls(Vec3& now)
 			}
 			else {
 				if (std::fabs(q.nu.y) > 0.5f || is_dynamic_object(&q)) continue;		// a floor or ceiling, or the spinning box
+				if (q.mesh) { x = now.x; z = now.z; if (!nearest_of_face(q, head, knees, x, z)) continue; }
+				else {
 				const float y0 = q.s.y + std::min(q.dA.y, 0.0f) + std::min(q.dB.y, 0.0f), y1 = q.s.y + std::max(q.dA.y, 0.0f) + std::max(q.dB.y, 0.0f);
 				if (y0 > knees || y1 < head) continue;
 				const Vec3& along = std::fabs(q.dA.y) < std::fabs(q.dB.y) ? q.dA : q.dB;
 				const float len2 = along.x * along.x + along.z * along.z, t = std::min(std::max(((now.x - q.s.x) * along.x + (now.z - q.s.z) * along.z) / len2, 0.0f), 1.0f);
 				x = q.s.x + along.x * t; z = q.s.z + along.z * t;
+				}
 			}
 			const float dx = now.x - x, dz = now.z - z, d = std::sqrt(dx * dx + dz * dz);
 			if (d >= keep || d < 1e-4f) continue;
@@ -5469,6 +5540,44 @@ inline z_size_t create_plane(Vec3 s, Vec3 da, Vec3 db, Colour<float> c, int32_t 
 }
 
 
+// One face of a mesh: 3 corners, or 4 in order round the edge. `d` = `c` for a triangle. The way out of the solid is
+// (b - a) x (c - a).
+//
+// A face is a plane (pType 1) like any other, so everything that works on planes works on it: kept shadows, corners
+// that darken, bounced light, mirrors. A plane is a parallelogram with, maybe, its far edge cut at a slant (`cut` in
+// ZRay_Object). That covers a triangle, a parallelogram, and any four-sided face with two sides parallel, which is most
+// of what a hull is made of. Any other four corners become two triangles.
+static void add_face(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, Colour<float> colour, int32_t tx, UV uvm)
+{
+	const Vec3 p[4] = { a, b, c, d }, out = Vec3(b - a).cross_product(c - a);
+	const bool three = (c - d).length() < 1e-4f;
+	const float size = std::sqrt(std::max(out.length(), 1e-12f));
+	int base = three ? 0 : -1; float far_ = 0;		// the longer of two parallel sides goes from p[base] to the next, and the other is `far_` of it
+	if (!three && std::fabs((d - a).dot(out.unitary())) < 1e-3f * size) for (int k = 0; k < 4; k++) {
+		const Vec3 near_side = p[(k + 1) & 3] - p[k], other = p[(k + 2) & 3] - p[(k + 3) & 3];
+		const float n1 = near_side.length(), n2 = other.length();
+		if (n1 < 1e-4f || n2 > n1 * 1.00001f) continue;
+		if (near_side.cross_product(other).length() > 1e-4f * n1 * n1 || near_side.dot(other) < 0) continue;
+		base = k; far_ = std::min(n2 / n1, 1.0f); break;
+	}
+	if (base < 0) {		// not flat, or no two sides parallel: two triangles, split along the shorter diagonal
+		if ((c - a).length() <= (d - b).length()) { add_face(a, b, c, c, colour, tx, uvm); add_face(a, c, d, d, colour, tx, uvm); }
+		else { add_face(b, c, d, d, colour, tx, uvm); add_face(b, d, a, a, colour, tx, uvm); }
+		return;
+	}
+	const Vec3& s = p[(base + 1) & 3];		// from the far end of that side, so that dA x dB points in
+	Vec3 dA = p[base] - s, dB = p[(base + 2) & 3] - s;
+	if (dA.cross_product(dB).length() < 1e-4f) return;		// nothing left of it
+	// Each face is a hair bigger all round than its corners say. Two faces that share an edge work out where it is from
+	// different corners, and the rounding could leave a crack for a ray to slip through. This makes them overlap.
+	const float lenA = dA.length(), lenB = dB.length(), hair = 0.02f, q = far_ > 0.9999f ? 0 : (1 - far_) * lenA / lenB;
+	const Vec3 au = dA * (1 / lenA), bu = dB * (1 / lenB);
+	const float A = lenA + 2 * hair * (1 + q), B = lenB + 2 * hair;
+	ZRay_Object& o = g_objects[create_plane(s - au * hair - bu * hair, au * A, bu * B, colour, tx, uvm)];
+	o.mesh = true;
+	o.cut = q * B / A;
+}
+
 inline z_size_t create_sphere(Vec3 s, float radius, Colour<float> c, int32_t tx, UV tx_mult)
 {
 	ZRay_Object Mesh; //' = g_objects[g_objects_cnt];
@@ -5526,7 +5635,7 @@ static bool sees_tunnel(const Vec3& p, float z)
 	for (auto& q : g_objects) {
 		if (q.pType != 1 || !q.indoors || is_dynamic_object(&q)) continue;
 		const Vec3 sr = q.s - p; const float D1 = sr.dot(q.nu);
-		if (D1 >= 0) walls.push_back({ q.nu, q.dAu, q.dBu, D1, sr.dot(q.dAu), sr.dot(q.dBu), q.dA_len, q.dB_len, &q });
+		if (D1 >= 0) walls.push_back(ShadowPlane(&q, sr, D1));
 	}
 	for (int k = 0; k < 400; k++) {
 		const Vec3 to = Vec3{ G.mouth_x0 + (G.mouth_x1 - G.mouth_x0) * (k % 20 + 0.5f) / 20, G.mouth_y0 + (G.mouth_y1 - G.mouth_y0) * (k / 20 + 0.5f) / 20, z } - p;
@@ -5915,10 +6024,28 @@ void load_world(void)
 			g_fin_light.push_back(std::move(G));
 		}
 
+		else if (t == 6) {		// a mesh: "points", and "parts", each with its own finish and its "faces", which are 3 or 4 numbers of points
+			std::vector<Vec3> points;
+			for (auto& q : j["points"].ArrayRange()) { float v[3]; for (int k = 0; k < 3; k++) v[k] = static_cast<float>(q[k].JSONType() == json::JSON::Class::Integral ? q[k].ToInt() : q[k].ToFloat()); points.push_back({ v[0], v[1], v[2] }); }
+			for (auto& part : j["parts"].ArrayRange()) {
+				const z_size_t start = g_objects_cnt;
+				Colour<float> c; c.fromJSON(part["colour"]);
+				UV tx_uv = { 1, 1 }; if (part.hasKey("uvm")) tx_uv.fromJSON(part["uvm"]);
+				for (auto& f : part["faces"].ArrayRange()) {
+					size_t at[4]; const int n = static_cast<int>(f.length()); bool ok = n == 3 || n == 4;
+					for (int k = 0; k < n && ok; k++) { at[k] = static_cast<size_t>(f[k].ToInt()); ok = at[k] < points.size(); }
+					if (!ok) { SDL_Log("world.json: a face of mesh \"%s\" is wrong, so it's left out", j["desc"].ToString().c_str()); continue; }
+					add_face(points[at[0]], points[at[1]], points[at[2]], points[at[n - 1]], c, part.hasKey("texture") ? static_cast<int32_t>(part["texture"].ToInt()) : -1, tx_uv);
+				}
+				const Material m = read_material(part, "material");
+				for (z_size_t k = start; k < g_objects_cnt; k++) { g_objects[k].material = m; if (m.glass > 0) g_objects[k].casts_shadows = false; }
+			}
+		}
+
 		if (j.hasKey("shades") && !j["shades"].ToBool()) for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].shades = false;	// too small for its shadow to matter
 
 		// A box is six planes sharing one material; its front face can have its own.
-		for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
+		if (t != 6) for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
 		if (g_object_desc.size() < g_objects_cnt) g_object_desc.resize(g_objects_cnt);
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_object_desc[k] = j.hasKey("desc") ? j["desc"].ToString() : std::string();
 		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }

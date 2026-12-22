@@ -117,7 +117,7 @@ struct Vec3 {
 		return dot(other) / (length() * other.length());
 	}
 
-	inline Vec3 cross_product(Vec3& B)
+	inline Vec3 cross_product(const Vec3& B) const
 	{
 		return { +(y * B.z - z * B.y),
 				-(x * B.z - z * B.x),
@@ -431,6 +431,14 @@ struct Material
 
 
 // Our object structure defined either a plane or sphere. 
+// A spot past the cut edge of a face (see `cut` below), moved to just inside it.
+inline float keep_in_cut(float u, float v, float cut, float dA_len)
+{
+	if (cut <= 0) return u;
+	const float end = 1 - cut * v;
+	return std::min(u, end - std::min(0.5f * end, 1 / dA_len));
+}
+
 struct ZRay_Object
 {
 	z_size_t idx;
@@ -442,6 +450,13 @@ struct ZRay_Object
 	float dB_len;
 	Vec3 dAu;
 	Vec3 dBu;
+	// How far along dA and dB a spot is: (p - s).gA runs from 0 to dA_len, (p - s).gB from 0 to dB_len. For a rectangle
+	// they're dAu and dBu. If the corners aren't square they lean, so each ignores the other's side.
+	Vec3 gA = { 0,0,0 }, gB = { 0,0,0 };
+	float gA2 = 1, gB2 = 1;		// their lengths, squared
+	float cut = 0;				// how much of the far end of dA is missing at the far end of dB: 0 = nothing (a parallelogram), 1 = all (a triangle), between = a trapezium
+	bool mesh = false;			// one face of a mesh (see add_mesh() in engine.cpp)
+	bool skew = false;			// its corners aren't square
 	Colour<float> colour;
 	Vec3 n;
 	Vec3 nu;
@@ -472,8 +487,16 @@ struct ZRay_Object
 		dBu = dB.unitary();
 		n = dA.cross_product(dB);
 		nu = n.unitary();
-		
+		gA = dAu; gB = dBu; gA2 = gB2 = 1;
+		const float c = dAu.dot(dBu);
+		skew = std::fabs(c) > 1e-4f;
+		if (skew && std::fabs(c) < 1) {
+			const float k = 1 / (1 - c * c);
+			gA = (dAu - dBu * c) * k; gB = (dBu - dAu * c) * k; gA2 = gB2 = k;
+		}
 	}
+	inline Vec3 square_to_dA() const { return skew ? nu.cross_product(dAu) : dBu; }		// in its plane, on dB's side
+	inline float in_cut(float u, float v) const { return keep_in_cut(u, v, cut, dA_len); }
 
 	inline float InterPlane(Vec3 &o, Vec3 &r, Vec3 &out_intersect, UV &uv)
 	{

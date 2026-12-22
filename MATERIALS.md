@@ -1011,3 +1011,29 @@ Milliseconds a frame, two runs each, turn about, desktop:
 This came out of comparing zRay's tree with tinybvh (github.com/jbikker/tinybvh). Dave decided to keep zRay's own: tinybvh
 was about 1 ms a frame slower outdoors, and no quicker than this on meshes. It builds its tree far faster, which would only
 matter for models of around a million triangles.
+
+### 34. Cargo bay 2 on a deck of its own (22 Dec 2026)
+
+The bay was through the corridor's south door. It's wider than the corridor, so its side should have shown from the windows,
+and there were only stars. Now it's on deck 12, and the turbolift goes there: the door opens on the whale, centred.
+
+- **The corridor** is straight, and its south end has a plain door that doesn't open, for later.
+- **The lift** has a third cabin, facing the tank, and a CARGO BAY 2 button on every panel. The panel is a little taller. Its
+  picture, made:lift, now has room for eight buttons.
+- **In the world** the bay moved 400 south, to leave room for the cabin between it and the corridor's end. The krill, the
+  flippers' middle and the F1 stop moved with it. If the bay moves again, those three lines in world.json are moved by hand.
+- **The deck sign** over the bay's door faced into the wall, so it was never seen. It's turned round, over a TURBOLIFT sign.
+
+Milliseconds a frame, two runs each, turn about, desktop:
+
+| | Before | Now |
+|---|---|---|
+| Starting room | 30.8, 31.0 | 30.8, 31.0 |
+| Corridor, from the north end | 32.3, 32.1 | 32.0, 32.2 |
+| Corridor, by the planetarium's door | 34.6, 34.5 | 33.4, 33.5 |
+| Corridor, looking out of the windows | 26.3, 26.3 | 25.7, 25.6 |
+| Cargo bay 2 | 27.7, 27.6 | 27.9, 27.7 |
+| In the bay, looking back at the lift | | 24.7, 24.7 |
+| In the lift, door open on the whale | | 19.2 |
+
+The starting room's picture is the same, pixel for pixel.

@@ -229,13 +229,13 @@ template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
 	if (name != "made:console" && name != "made:signs" && name != "made:signs2" && name != "made:krill" && name != "made:flipper" && name != "made:fluke" && name != "made:whale" && name != "made:lift" && name != "made:dock" && name != "made:dockfloor") return false;
-	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" || name == "made:fluke" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
+	const int S = name == "made:whale" || name == "made:krill" || name == "made:flipper" || name == "made:fluke" ? 1 : name == "made:lift" || name == "made:dockfloor" ? 2 : 4, W = 1024 * S, H = (name == "made:dockfloor" || name == "made:lift" ? 1024 : 512) * S;		// laid out in 1024 x 512 units, drawn at four times that
 	Canvas C(W, H, S);
 	if (name == "made:console") for (int k = 0; k < 4; k++) draw_console(C, (k % 2) * 512, (k / 2) * 256, 512, 256, k, 1000 + k * 77);
-	else if (name == "made:lift") {		// left, the buttons lit; right, the same ones grey
+	else if (name == "made:lift") {		// left, the buttons lit; right, the same ones grey. Room for eight
 		static const float GREY[3] = { 120, 126, 136 };
-		static const struct { const char* big, * small; const float* c; } B[4] = { { "SHUTTLE DOCK", "DECK 07  STERN", AMBER }, { "CORRIDOR", "DECK 07  SECTION 12", CYAN }, { "BRIDGE", "NOT IN SERVICE", VIOLET }, { "ENGINEERING", "NOT IN SERVICE", CORAL } };
-		for (int k = 0; k < 4; k++) { draw_button(C, 0, k * 128, B[k].big, B[k].small, B[k].c, 1); draw_button(C, 512, k * 128, B[k].big, B[k].small, GREY, k < 2 ? 0.45f : 0.2f); }
+		static const struct { const char* big, * small; const float* c; } B[5] = { { "SHUTTLE DOCK", "DECK 07  STERN", AMBER }, { "CORRIDOR", "DECK 07  SECTION 12", CYAN }, { "CARGO BAY 2", "DECK 12", MINT }, { "BRIDGE", "NOT IN SERVICE", VIOLET }, { "ENGINEERING", "NOT IN SERVICE", CORAL } };
+		for (int k = 0; k < 5; k++) { draw_button(C, 0, k * 128, B[k].big, B[k].small, B[k].c, 1); draw_button(C, 512, k * 128, B[k].big, B[k].small, GREY, k < 3 ? 0.45f : 0.2f); }
 	}
 	else if (name == "made:dockfloor") draw_dock_floor(C);
 	else if (name == "made:dock") {
@@ -249,7 +249,7 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 		draw_sign(C, 0, 0, 1024, 128, "CARGO 2", "GRACIE - QUIET PLEASE", CYAN, AMBER);
 		draw_sign(C, 0, 128, 1024, 128, "TA-1986", "TRANSPARENT ALUMINIUM", PALE, CYAN);
 		draw_sign(C, 0, 256, 1024, 128, "GEORGE", "AND GRACIE", AMBER, MINT);
-		draw_sign(C, 0, 384, 1024, 128, "DECK 07", "CARGO BAY 2", AMBER, CYAN);
+		draw_sign(C, 0, 384, 1024, 128, "DECK 12", "CARGO BAY 2", AMBER, CYAN);
 	}
 	else if (name == "made:krill") {		// the sign over the red button: a hazard-striped edge, big red letters, and arrows down to it
 		const float CREAM[3] = { 250, 240, 205 }, INK[3] = { 205, 22, 16 };

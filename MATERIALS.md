@@ -1167,3 +1167,50 @@ pixels along the edge of that patch.
 
 No change in frame times: every room within 0.4 ms of before, some up and some down. With the whole pillar drawn, the meshes in
 38 take 33.7 and 29.3 ms.
+
+### 40. Bloom: a glow round bright things (22 Dec 2026)
+
+**Before:** a lamp was a flat, hard-edged disc. A screen can't go past white, so nothing said it was brighter than paper.
+
+**After:** whatever is brighter than white spills a soft glow over what's round it, as it does in a lens or an eye. Lamps,
+the sun, the vending machine, the ceiling panels and the ship's windows show it most. The neon signs change only a little,
+as they already light their wall. F8 switches it, and `"bloom": { "strength": 1.0 }` in world.json sets how strong it is.
+Without that line there's none.
+
+**How:** once every tile is drawn, the same threads make a half-size picture of just what's past white, halve it five more
+times, blur each size, and add them all back together. See bloom.h. Lamps are drawn in their own colour, never past white,
+so for the glow they count as three times as bright. The lamp itself looks as it did. The dimmest lamp in the first
+room doesn't get past white even then, so it doesn't glow.
+
+**The after-stage** is the new part that other effects can use (see "The after-stage" in engine.cpp). With bloom on, the
+tiles no longer go straight to the screen. They leave their colours, before the roll-off to white, and how far away each
+pixel is. Work on the whole picture follows in steps, each shared out among the threads. With bloom off there are no steps
+and nothing is different.
+
+Milliseconds a frame, desktop, on and off turn about, the best of several short runs, with the spinning cube held still:
+
+| | Off | On | Costs |
+|---|---|---|---|
+| Starting room | 27.9 | 30.1 | 2.2 |
+| Outdoors | 23.2 | 25.4 | 2.2 |
+| Cornell room | 16.5 | 18.9 | 2.4 |
+| Sphere room | 33.2 | 35.6 | 2.5 |
+| Planetarium | 11.1 | 13.9 | 2.8 |
+| Corridor | 31.6 | 33.6 | 2.0 |
+| Cargo bay 2 | 27.3 | 29.7 | 2.5 |
+| Shuttle dock | 30.6 | 32.8 | 2.2 |
+| The zRay sign | 21.4 | 23.7 | 2.3 |
+
+Switched off, it's within half a millisecond of the version before: 0.2 to 0.5 slower in three views here, and as much
+quicker when it was tried without the cylinders.
+
+**Checked** with handover\bench\bloom_t:
+
+- Off, the picture is the same as before, pixel for pixel, in 14 views. Outdoors and in the dock that needs one thread: with
+  24, a few pixels differ by 1 in 255 from run to run, and did before.
+- On, 1, 7 and 24 threads give the same picture, and so do standing still and moving.
+- Turning and walking past the signs and the shiny balls, the glow never jumps by itself. It does change as something bright
+  goes off the edge of the screen, because only what's in the picture can glow.
+
+> **Lesson:** hold everything still but the thing you're timing. Bloom seemed to cost 6.9 ms in the starting room. It was
+> the spinning cube, which costs more at some angles and was always at the same ones when bloom was on.

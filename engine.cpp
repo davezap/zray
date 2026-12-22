@@ -117,15 +117,16 @@ static void update_exposure()
 // Up to TONE_KNEE nothing changes. Past white, it fades to pink by TONE_PINK times white, if that's switched on.
 const float TONE_KNEE = 0.7f, TONE_PINK0 = 2.5f, TONE_PINK = 5.0f;
 static inline float tone(float x) { return x <= TONE_KNEE ? x : TONE_KNEE + (1 - TONE_KNEE) * (1 - std::exp(-(x - TONE_KNEE) / (1 - TONE_KNEE))); }
-// `matte`: how bright the part that may turn pink is (0 for none).
-static inline void tone_map(Colour<float>& p, float matte)
+// `matte`: how bright the part that may turn pink is (0 for none). `over`: how pink that makes it, 0 to 1.
+static inline float pinkness(float matte) { return std::clamp((matte - TONE_PINK0) / (TONE_PINK - TONE_PINK0), 0.0f, 1.0f); }
+static inline void tone_over(Colour<float>& p, float over)
 {
 	const float m = std::max(p.r, std::max(p.g, p.b));
 	if (m <= TONE_KNEE) return;
-	const float over = std::clamp((matte - TONE_PINK0) / (TONE_PINK - TONE_PINK0), 0.0f, 1.0f);
 	p.r = tone(p.r); p.g = tone(p.g); p.b = tone(p.b);
 	if (over > 0) { p.r += (1 - p.r) * over; p.g -= p.g * over; p.b += (1 - p.b) * over; }
 }
+static inline void tone_map(Colour<float>& p, float matte) { tone_over(p, pinkness(matte)); }
 thread_local Vec3  gtl_intersect;	// ray plane intersection point
 thread_local UV gtl_surface_uv;
 thread_local float gtl_matrix[4][4];
@@ -173,6 +174,42 @@ static void order_tiles(size_t n)
 {
 	if (g_tile_order.size() != n) { g_tile_order.resize(n); for (size_t k = 0; k < n; k++) g_tile_order[k] = static_cast<int>(k); g_tile_took.assign(n, 0); return; }
 	std::sort(g_tile_order.begin(), g_tile_order.end(), [](int a, int b) { return g_tile_took[a] != g_tile_took[b] ? g_tile_took[a] > g_tile_took[b] : a < b; });
+}
+
+// ---- The after-stage ----------------------------------------------------------------------------------------------
+// What needs the whole picture at once, like bloom (see bloom.h), is done by the same threads once every tile is drawn.
+// The tiles then leave their pixels in g_after, exposed but not rolled off to white yet, with how far away each one is, and
+// the last step puts them on the screen. With nothing to do afterwards there are no steps, and the tiles go straight to
+// the screen as they always did.
+// Each step is cut into jobs that the threads take from a counter, and the next step starts when the last job is done, not
+// when the last thread has turned up: one that's busy elsewhere holds nobody up.
+struct AfterPixel { float r, g, b, dist; };
+std::vector<AfterPixel> g_after;
+std::vector<float> g_after_mark;		// per pixel: how pink it is (see tone_map), or -1 for a lamp, which is shown as it is
+struct AfterStep { int jobs; void (*work)(int job); };
+std::vector<AfterStep> g_after_steps;	// this frame's
+const int AFTER_MOST = 16;				// steps
+struct alignas(64) AfterCount { std::atomic<int> next{ 0 }, left{ 0 }; };
+static AfterCount g_after_count[AFTER_MOST];
+alignas(64) static std::atomic<int> gatm_tiles_left(0);
+float g_bloom = 0, gro_bloom = 0;		// how strong the glow round bright things is: world.json "bloom": { "strength" }; and this frame's, 0 = off
+bool g_option_bloom = true;
+static void after_plan();
+// Steps are short, so look for a while before going to sleep.
+static void wait_for_none(std::atomic<int>& left)
+{
+	for (int k = 0; k < 2000; k++) { if (left.load() == 0) return; SDL_CPUPauseInstruction(); }
+	for (int n; (n = left.load()) != 0; ) left.wait(n);
+}
+static inline void one_less(std::atomic<int>& left) { if (left.fetch_sub(1) == 1) left.notify_all(); }
+static void after_work()
+{
+	wait_for_none(gatm_tiles_left);
+	for (size_t s = 0; s < g_after_steps.size(); s++) {
+		const AfterStep& S = g_after_steps[s]; AfterCount& C = g_after_count[s];
+		for (int job; (job = C.next.fetch_add(1)) < S.jobs; ) { S.work(job); one_less(C.left); }
+		wait_for_none(C.left);
+	}
 }
 
 // Double buffering (OPT 7): threads render frame N+1 into one buffer while the caller of main_loop()
@@ -434,6 +471,10 @@ void main_loop(ScreenPixel* src_pixels)
 	// Start the frame: reset the tile counter and the busy count, then wake every thread at once.
 	order_tiles(static_cast<size_t>(SCREEN_WIDTH / TILE_SIZE) * (SCREEN_HEIGHT / TILE_SIZE));
 	gatm_next_tile.store(0);
+	gro_bloom = g_option_bloom ? g_bloom : 0;
+	after_plan();
+	gatm_tiles_left.store(static_cast<int>(g_tile_order.size()));
+	for (size_t s = 0; s < g_after_steps.size(); s++) { g_after_count[s].next.store(0); g_after_count[s].left.store(g_after_steps[s].jobs); }
 	gatm_frame_done.store(0);
 	gatm_threads_busy.store(static_cast<int>(g_threads_allocated));
 	gatm_frame_gen.fetch_add(1);
@@ -605,8 +646,11 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		const bool tiled = gro_screen_divisor == 1 && !g_option_antialias;	// light and fog a whole tile at once (otherwise trace() does it)
 		if (tiled) { fog_px.resize(static_cast<size_t>(TILE) * TILE); hits.resize(fog_px.size()); }
 
-		// Exposure, then onto the screen.
-		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow) {
+		const bool after = !g_after_steps.empty();		// not onto the screen yet
+
+		// Exposure, then onto the screen. `dist`: how far away what it shows is.
+		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow, float dist) {
+			float mark = -1;		// a lamp
 			// The trace function sets alpha (not really used for transparency) 
 			// to indicate if the pixel contributes to our overall scene luminance.
 			if(pixel.a < 0.01f)
@@ -618,7 +662,8 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				const float matte = std::max(pixel.r, std::max(pixel.g, pixel.b)) * exposure;
 				const bool sky = pixel.a != 0;
 				pixel.r = r * exposure; pixel.g = g * exposure; pixel.b = b * exposure;
-				tone_map(pixel, pink && !sky ? matte : 0);
+				if (after) mark = pinkness(pink && !sky ? matte : 0);
+				else tone_map(pixel, pink && !sky ? matte : 0);
 			}
 			else {		// a lamp: as it is
 				pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
@@ -630,7 +675,14 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
 			z_size_t YrH = static_cast<int>(Yr) + gro_screen_height_half;
 			
-			if (gro_screen_divisor == 1)
+			if (after)
+			{
+				for (int y = 0; y < gro_screen_divisor; y++) for (int x = 0; x < gro_screen_divisor; x++) {
+					const size_t to = ((YrH + y) * SCREEN_WIDTH + XrW + x) % gro_screen_len;
+					g_after[to] = { pixel.r, pixel.g, pixel.b, dist }; g_after_mark[to] = mark;
+				}
+			}
+			else if (gro_screen_divisor == 1)
 			{
 				g_pixels[YrH * SCREEN_WIDTH + XrW].fromFloatC(pixel);
 			} else {
@@ -703,7 +755,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				}
 
 				tl_x = Xr; tl_y = Yr;
-				trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
+				const float dist = trace(gtl_camera.fp, pixelPos, &at, pixel, glow);
 
 
 				if (g_option_antialias)
@@ -724,7 +776,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					glow /= 5;
 				}
 
-				finish(Xr, Yr, pixel, glow);
+				finish(Xr, Yr, pixel, glow, dist);
 			}
 
 		}
@@ -733,10 +785,12 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
 			krill_tile(t, Xmin, Ymin, TILE, fog_px);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
-			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
+			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow, p.T); }
 		}
 		g_tile_took[t] = static_cast<uint32_t>(SDL_GetPerformanceCounter() - began);
+		if (after) one_less(gatm_tiles_left);
 		} // OPT tile loop
+		if (after) after_work();
 		
 		for (int i = 0; i < EXPO_BINS; i++) if (meter[i]) g_meter[i].fetch_add(meter[i], std::memory_order_relaxed);
 
@@ -943,6 +997,8 @@ ZRAY_FN static inline vf vmax(vf a, vf b) { return _mm256_max_ps(a, b); }
 ZRAY_FN static inline vf vmin(vf a, vf b) { return _mm256_min_ps(a, b); }
 ZRAY_FN static inline vf vpick(vm m, vf a, vf b) { return _mm256_blendv_ps(b, a, m); }	// m ? a : b
 #endif
+
+#include "bloom.h"
 
 #ifdef ZRAY_SIMD
 // dot(r, (x,y,z)) for W planes, in the same order as Vec3::dot: (x*X + y*Y) + z*Z
@@ -4405,15 +4461,16 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	return MyFace;
 }
 
-void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)
+float trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow)		// how far away what it hit is
 {
-	if (g_fog_sigma <= 0 && !g_simple_tanks) { trace_eye(o, r, px, pixel, glow); return; }
+	if (g_fog_sigma <= 0 && !g_simple_tanks) return trace_eye(o, r, px, pixel, glow);
 	Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
 	const ZRay_Object* hit = nullptr;
 	const float T = trace_eye(o, r, px, seen, shine, &hit);
 	if (g_simple_tanks) { water_view(o, r, T, seen, shine); krill_at(T, seen, shine); }
 	if (g_fog_sigma > 0) add_fog(o, r, T, true, hit, seen, shine);
 	pixel += seen; glow += shine;
+	return T;
 }
 
 // Returns how far away the thing it hit is.
@@ -4815,6 +4872,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F", "Full-detail reflections", g_option_reflect_full),
 		flag("F2", "Glowing things (signs, machine)", g_option_glow),
 		flag("F4", "Show far too bright in pink", g_option_overexposed),
+		flag("F8", "Bloom (glow round bright things)", g_option_bloom && g_bloom > 0),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -5913,6 +5971,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
 	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_overexposed = !g_option_overexposed;
+	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -6882,6 +6941,7 @@ void load_world(void)
 		if (j.hasKey("high")) g_trim.high = static_cast<float>(j["high"].JSONType() == json::JSON::Class::Integral ? j["high"].ToInt() : j["high"].ToFloat());
 	}
 
+	g_bloom = world.hasKey("bloom") && world["bloom"].hasKey("strength") ? std::max(static_cast<float>(world["bloom"]["strength"].ToFloat() + world["bloom"]["strength"].ToInt()), 0.0f) : 0;		// 1 is as good as 1.0
 	if (world.hasKey("bounce")) {
 		g_bounce = static_cast<float>(world["bounce"]["strength"].ToFloat());
 		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());

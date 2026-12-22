@@ -13,7 +13,7 @@ void deinit_world();
 void main_loop(ScreenPixel* src_pixels);
 void render_thread(BYTE thread_num, uint32_t start_gen);
 struct PixelPos;
-void trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow);
+float trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow);
 // Material features; each has an on/off key.
 #define ZRAY_SPECULAR 1
 #define ZRAY_BUMP 1

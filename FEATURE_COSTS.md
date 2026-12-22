@@ -98,6 +98,15 @@ It also adds about 0.08 seconds to start-up.
 
 They add 38 ms to start-up.
 
+**Bloom (F8)**, on the desktop PC (24 threads, no window, on and off turn about, 22 Dec 2026, ms per frame):
+
+| | Start | Outdoors | Sphere room | Planetarium | Corridor | Cargo bay 2 | The zRay sign |
+|---|---|---|---|---|---|---|---|
+| Off | 27.9 | 23.2 | 33.2 | 11.1 | 31.6 | 27.3 | 21.4 |
+| On | 30.1 (+8%) | 25.4 (+9%) | 35.6 (+7%) | 13.9 (+25%) | 33.6 (+6%) | 29.7 (+9%) | 23.7 (+11%) |
+
+It costs about the same whatever's in view. See [MATERIALS.md](MATERIALS.md), entry 40.
+
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 
 | | Start, 16 threads | Mirror, 16 threads | Mostly sky, 16 threads | Start, 1 thread |

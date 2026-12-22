@@ -1037,3 +1037,19 @@ Milliseconds a frame, two runs each, turn about, desktop:
 | In the lift, door open on the whale | | 19.2 |
 
 The starting room's picture is the same, pixel for pixel.
+
+### 35. A roomier turbolift (22 Dec 2026)
+
+It felt cramped. All three cabins are now 200 wide, 186 deep and 216 high (were 160, 160 and 204), so there's a third
+more width to walk about in, and a fifth more depth. The door, the buttons and the bars of light are the same size. 186 is as deep as
+the corridor's and the dock's cabins can go, as they lie end to end. The sizes are DEEP, HW and `top` in dock.py.
+
+Milliseconds a frame, two runs each, turn about, desktop:
+
+| | Before | Now |
+|---|---|---|
+| In the lift, facing the buttons | 22.7, 23.4 | 15.7, 15.5 |
+| In the lift, door open on the corridor | 23.6, 24.2 | 21.0, 23.1 |
+| In the lift, door open on the whale | 16.0, 16.0 | 15.6, 15.9 |
+| In the lift, door open on the dock | 17.4, 17.8 | 17.2, 17.4 |
+| The corridor | 34.2, 33.6 | 34.2, 34.6 |

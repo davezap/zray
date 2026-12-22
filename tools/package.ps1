@@ -41,6 +41,7 @@ $lic = Join-Path $dest "licences"
 New-Item -ItemType Directory -Force $lic | Out-Null
 Copy-Item (Join-Path $ffmpeg "LICENSE.txt") (Join-Path $lic "FFmpeg.txt")
 Copy-Item (Join-Path $sdl "LICENSE.txt") (Join-Path $lic "SDL.txt")
+Copy-Item (Join-Path $repo "CREDITS.md") (Join-Path $lic "Credits.txt")		# must go with the models
 
 @"
 zRay: a ray tracer that runs on the processor, in real time.
@@ -58,6 +59,8 @@ Needs 64-bit Windows 10 or 11. Faster with more processor cores; the graphics ca
 
 The dome's video plays with FFmpeg (licences\FFmpeg.txt: LGPL; its source is at https://ffmpeg.org).
 Windows and input by SDL (licences\SDL.txt).
+The marble David: "Head of Michelangelo's David, Optimised" by nebulousflynn, CC BY 4.0,
+https://zenodo.org/records/21529251, from a CC0 scan by SMK - Statens Museum for Kunst (licences\Credits.txt).
 "@ | Set-Content -Encoding utf8 (Join-Path $dest "README.txt")
 
 $mb = [math]::Round(((Get-ChildItem $dest -Recurse | Measure-Object Length -Sum).Sum) / 1MB)

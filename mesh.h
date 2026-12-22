@@ -8,6 +8,7 @@
 // What changes slowly is worked out at the corners of the triangles, and blended across each: how much of each lamp gets
 // there (kept, as neither the mesh nor most lamps move), how open to the room it is, and the light bounced onto it. So
 // big triangles are cut up into smaller ones first. The light itself is worked out for every pixel.
+struct Rgb4 { float c[4] = { 0,0,0,0 }; };		// r, g, b, spare: four load in one go
 struct SmoothMesh
 {
 	struct Corner { Vec3 at, out; };		// out: the way out of the surface, blended between the faces round it
@@ -122,6 +123,12 @@ struct SmoothMesh
 			fine[n] = std::sqrt(on / std::max(area, 1e-12f));
 		}
 	}
+	// Light that soaks into it, if its material lets it: see scatter.h.
+	struct Soaked { Vec3 from = { 1e30f, 0, 0 }; int soft = -1; bool shadows = false; std::vector<Rgb4> light; };	// what comes out at each corner, in white light, and for where the lamp was. Empty = none
+	std::vector<Soaked> soaked; std::vector<Rgb4> soaked_open;		// per lamp; and of light from all round
+	std::shared_ptr<struct ScatterTree> soak;
+	std::vector<std::vector<const ZRay_Object*>> passers;			// per active lamp, this frame: what may come between that can move, and glass
+
 	Vec3 middle() const { return (lo + hi) * 0.5f; }
 	float radius() const { float r2 = 0; for (const Corner& c : corners) { const Vec3 d = c.at - middle(); r2 = std::max(r2, d.dot(d)); } return std::sqrt(r2) + 0.01f; }
 

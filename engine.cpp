@@ -844,7 +844,7 @@ ViewTubes g_view_tubes; std::vector<ZRay_Object*> g_view_balls;		// and the rest
 // Walled rooms, from world.json: a box, and the rooms that can be seen from inside it (through doorways). Things
 // wholly inside a room's box belong to it, and while the eye is in a room that can't see it they're left out of the
 // frame altogether: not drawn, no shadows, no reflections, and its lamps are off. "elsewhere" = everywhere else.
-struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; bool from_elsewhere = false; };	// from_elsewhere: seen from outside every room, though it doesn't see out	// fog: 0 = clear air in it, -1 = as the world
+struct Room { std::string name; Vec3 lo, hi; uint32_t sees = 0; float fog = -1; bool from_elsewhere = false, hidden = false; };	// from_elsewhere: seen from outside every room, though it doesn't see out. hidden: the other way round	// fog: 0 = clear air in it, -1 = as the world
 std::vector<Room> g_rooms;
 int g_eye_room = -1;				// the room the eye is in this frame
 uint32_t g_rooms_seen = ~0u;		// this frame: a bit for each room in view, and the top bit for elsewhere
@@ -2372,6 +2372,10 @@ static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_
 				Vec3 n = corner[round[k]].cross_product(corner[round[k + 1]]).unitary();
 				if (n.dot(middle) < 0) n = n * -1;		// pointing into the tile
 				out = to.dot(n) < -L.reach;
+				if (!out && L.kept_in >= 0) {		// nor does the light leave this room: is all of it to one side?
+					const Room& R = g_rooms[L.kept_in]; const Vec3 e = mirror ? mirror->eye : gtl_camera.fp;
+					out = (n.x > 0 ? R.hi.x - e.x : R.lo.x - e.x) * n.x + (n.y > 0 ? R.hi.y - e.y : R.lo.y - e.y) * n.y + (n.z > 0 ? R.hi.z - e.z : R.lo.z - e.z) * n.z < 0;
+				}
 			}
 			if (out) { F.balls.clear(); continue; }
 		}
@@ -2603,7 +2607,6 @@ float g_bounce = 0;					// strength, from world.json. 0 = this world doesn't hav
 float g_bounce_ambient = 1;			// how much of the plain ambient light is left when it's on
 const float BOUNCE_CELL = 20;		// world units per grid cell
 const int BOUNCE_RAYS = 192, BOUNCES = 4;
-struct Rgb4 { float c[4] = { 0,0,0,0 }; };		// r, g, b, spare: four load in one go
 struct BounceGrid { int W = 0, H = 0; size_t first = 0; };
 std::vector<BounceGrid> g_bounce_grid;			// per object; W = 0 for none
 std::vector<std::vector<Rgb4>> g_bounce_by_lamp;	// [lamp][cell], in white light: the lamp's colour goes in when they're added up
@@ -3581,6 +3584,8 @@ static inline void fin_light(ZRay_Object* o, const Vec3& ii, float dist, Lit& ou
 	out.done = true;
 }
 
+#include "scatter.h"
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr, Lit* want = nullptr)
 {
 	Lit fin_lit;
@@ -3625,6 +3630,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
 	if (lit && lit->done) { tpixel = lit->light; glow.r += lit->glow.r; glow.g += lit->glow.g; glow.b += lit->glow.b; focused = lit->focused; kept = lit->kept; }	// worked out already, 8 pixels at a time
+	else if (mat.scatter > 0 && MyFace->smooth >= 0 && g_option_scatter && g_option_lighting) scatter_shade(r, ii, MyFace, bestU, bestV, tpixel, glow);
 	else if (g_option_lighting && MyFace->casts_shadows)
 	{
 		Vec3 sphere_n;
@@ -3669,6 +3675,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		for (auto* MyLS : g_lights_active)
 		{
 			if (near_it && near_it[li] == 2) { li++; continue; }
+			if (MyLS->kept_in >= 0 && MyFace->room >= 0 && MyFace->room != MyLS->kept_in) { li++; continue; }
 			if (g_ground.on && (MyFace->indoors ? MyLS->Type == 3 && sun_shut_out(ii, g_light_shadowers[li].lamp / SUN_FAR) : MyLS->stays_in)) { li++; continue; }	// can't get through the tunnel mouth
 			Vec3 s_minus_ii = ii - MyLS->s;
 			if (MyLS->reach > 0 && s_minus_ii.dot(s_minus_ii) >= MyLS->reach * MyLS->reach) { li++; continue; }	// a glowing panel too far off
@@ -3677,12 +3684,13 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			float F = MyLS->reach > 0 ? panel_light(*MyLS, s_minus_ii, len) : 1;
 			if (MyLS->Type == 2)
 			{
-				Vec3 ld = MyLS->s - MyLS->direction;
+				Vec3 ld = MyLS->s - MyLS->direction; const float fade = F;
 				F = -ld.dot(s_minus_ii) * inv / ld.length();
 				if ((F >= 1 - MyLS->Cone) && (F <= 1)) {
 					if (F <= 1 - (MyLS->FuzFactor * MyLS->Cone))
 						F = (F - (1 - MyLS->Cone)) / ((1 - (MyLS->FuzFactor * MyLS->Cone)) - (1 - MyLS->Cone));
 					else F = 1;
+					F *= fade;
 				} else F = 0;
 			}
 			if (bumpy && face_n.dot(s_minus_ii) <= 0) F = 0;	// light is behind the surface, however it's tilted
@@ -4758,6 +4766,7 @@ void build_opt_lists()
 		LL.hill = g_ground.on && g_lights_active[i]->Type == 3;
 		for (auto* o : g_objects_shadowers) {
 			if (o->pType == 3 || (g_lights_active[i]->stays_in && !o->indoors)) continue;
+			if (g_lights_active[i]->kept_in >= 0 && o->room >= 0 && o->room != g_lights_active[i]->kept_in) continue;
 			if (o->pType == 1) {
 				Vec3 sr = o->s - ls;
 				float D1 = sr.dot(o->nu);
@@ -4803,6 +4812,7 @@ void build_opt_lists()
 		}
 		for (auto* o : g_view_spheres) if (o->smooth >= 0) {
 			SmoothMesh& M = *g_smooth[o->smooth];
+			if (i == 0 && o->material.scatter > 0 && g_option_scatter) scatter_look(*o);
 			M.clear.resize(g_lights_active.size());
 			const Vec3 to = o->s - ls; const float wide = std::max(std::sqrt(o->radius_squared), LL.lamp), len = std::max(to.length(), 1e-3f);
 			bool clear = !near_box(ls, to, len, wide);
@@ -4822,6 +4832,7 @@ void build_opt_lists()
 		fill_shadow_soa(LL.st_planes, g_lsoa_static[i]);
 #endif
 	}
+	scatter_tick();
 	build_fog();
 	water_tick();
 }
@@ -4900,6 +4911,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F2", "Glowing things (signs, machine)", g_option_glow),
 		flag("F4", "Show far too bright in pink", g_option_overexposed),
 		flag("F8", "Bloom (glow round bright things)", g_option_bloom && g_bloom > 0),
+		flag("F9", "Light soaks into marble", g_option_scatter),
 		{ "", "SPEED AND QUALITY" },
 		num("N / M", "Threads", std::format("{}", g_threads_requested)),
 		num("Z / X", "Pixel size", std::format("{}", g_screen_divisor)),
@@ -5026,7 +5038,7 @@ inline void transform_camera()
 		const int at = room_at(g_camera.fp);
 		g_eye_room = at;
 		g_rooms_seen = at < 0 ? ROOM_ELSEWHERE : (1u << at);
-		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? ((g_rooms[i].sees & ROOM_ELSEWHERE) || g_rooms[i].from_elsewhere) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
+		for (size_t i = 0; i < g_rooms.size(); i++) if (at < 0 ? (((g_rooms[i].sees & ROOM_ELSEWHERE) && !g_rooms[i].hidden) || g_rooms[i].from_elsewhere) : (g_rooms[at].sees & (1u << i))) g_rooms_seen |= 1u << i;
 		if (at >= 0 && (g_rooms[at].sees & ROOM_ELSEWHERE)) g_rooms_seen |= ROOM_ELSEWHERE;
 		for (const Door& D : g_doors) {		// a shut door: nothing through it. Its leaves belong to whichever side you're on
 			if (D.rooms[0] < 0 || D.rooms[1] < 0) continue;
@@ -5999,6 +6011,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_overexposed = !g_option_overexposed;
 	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
+	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -6512,6 +6525,7 @@ void load_world(void)
 
 		if (j.hasKey("size")) light.size = static_cast<float>(j["size"].ToFloat());
 		if (j.hasKey("reach")) light.reach = static_cast<float>(j["reach"].ToFloat());	// fades to nothing there, so it costs nothing further off
+		light.keep = j.hasKey("stays in room") && j["stays in room"].ToBool();
 		g_lights.push_back(light);
 		g_lights_cnt++;
 
@@ -6849,6 +6863,7 @@ void load_world(void)
 	load_lifts(world);
 	for (auto& m : g_smooth) for (size_t l = 0; l < g_lights.size(); l++) { m->seen.push_back(std::make_unique<std::atomic<uint8_t>[]>(m->corners.size())); m->forget(l); }
 	bake_ao();
+	scatter_tick(true);
 	g_bounce = 0; g_bounce_rooms = 0;
 	// Rooms (see g_rooms): which room each thing and lamp is in. Lamps in no room count as elsewhere only if
 	// they're outside every room's box, which they are.
@@ -6858,7 +6873,7 @@ void load_world(void)
 			Room R; R.name = j["name"].ToString();
 			auto f = [&](int k) { auto& v = j["box"][k]; return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
 			R.lo = { f(0), f(1), f(2) }; R.hi = { f(3), f(4), f(5) };
-			R.from_elsewhere = j.hasKey("seen from elsewhere") && j["seen from elsewhere"].ToBool();
+			if (j.hasKey("seen from elsewhere")) { R.from_elsewhere = j["seen from elsewhere"].ToBool(); R.hidden = !R.from_elsewhere; }
 			if (j.hasKey("fog")) { auto& v = j["fog"]; R.fog = v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); }
 			g_rooms.push_back(R);
 			if (j.hasKey("trim") && !j["trim"].ToBool())		// no glowing strip along this room's walls
@@ -6907,7 +6922,7 @@ void load_world(void)
 		}
 		light_buttons();		// now that each cabin's room is known
 		for (Tank& K : g_tanks) K.room = room_at(Vec3{ (K.x0 + K.x1) / 2, (K.top + K.bottom) / 2, (K.z0 + K.z1) / 2 });
-		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); }	// 0 follows the camera
+		for (size_t l = 1; l < g_lights.size(); l++) if (g_lights[l].Type != 3) { const int r = room_at(g_lights[l].s); g_lights[l].room = static_cast<int8_t>(r < 0 ? ROOM_LAMP_ELSEWHERE : r); g_lights[l].kept_in = g_lights[l].keep && r >= 0 ? static_cast<int8_t>(r) : -1; }	// 0 follows the camera
 		int n = 0;
 		for (auto& o : g_objects) n += o.room >= 0;
 		printf("rooms: %zu, %d things in them\n", g_rooms.size(), n);

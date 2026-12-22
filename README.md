@@ -61,12 +61,13 @@ example, neither of which I have really looked at much.
 | F3 | Bounced light |
 | F4 | Show what's far too bright in pink |
 | F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
+| F9 | Light soaks into marble (see "Marble, wax and skin" below) |
 | Tab | Show or hide the settings panel: every key, what it does and what it's set to |
 | E | Ambient light: a soft light from all round |
 | J | Corner shading |
 | U | Glass ball |
 | I | Fog: x1, x2, x4, off |
-| F1 | Jump to the next place: the starting room, outdoors, the Cornell room, the sphere room, the planetarium, the starship corridor, cargo bay 2, the shuttle dock, and round again (the list is `"places"` in `world.json`) |
+| F1 | Jump to the next place: the starting room, outdoors, the Cornell room, the marble David, the sphere room, the planetarium, the starship corridor, cargo bay 2, the shuttle dock, and round again (the list is `"places"` in `world.json`) |
 | Alt+Enter | Full screen, or back to a window. The picture is stretched: zray still draws the same number of pixels, so it's no slower |
 | , / . | Hold to move the time of day back / on (needs a sky) |
 | F7 | Shadow softness: lamp size 0 (hard), 1, 2, 4 |
@@ -106,6 +107,21 @@ Mode and use Mesh > Normals > Recalculate Outside.
 
 The `models` folder isn't in this repository. `python tools/make_plant.py` makes the plant that stands in the shuttle dock.
 
+# Marble, wax and skin #
+
+Light goes a little way into marble and comes out somewhere else, so shadows have soft edges and thin parts glow with a lamp
+behind them. Any model from a file can have it: give it a finish that has `"scatter"`, as `"marble bust"` in `world.json` does.
+
+| Setting | What it does |
+|---|---|
+| `scatter` | How far the light goes: 1 is true to life, 0 is off. David has 10, as real marble at his size would hardly show it. 16 starts to look like wax |
+| `scattering`, `absorbing` | How much red, green and blue is turned aside, and lost, in each millimetre. Marble if left out |
+
+It's worked out when zray starts, and again at once if a lamp moves, so it costs nothing while you walk about. F9 switches it off.
+
+A lamp in `world.json` can have `"stays in room": true`. Use it for a spotlight that points away from its room's door: the other
+rooms then don't have to look for its light.
+
 # Changes #
 
 Now only using C++ standard libraries so it should be portable but I've only built it on windows.
@@ -125,6 +141,10 @@ of data types.
 
 Whole bunch of refactoring, comments.
 
+
+# Credits #
+
+The models made by other people, and their licences, are in [CREDITS.md](CREDITS.md).
 
 # Issues #
 

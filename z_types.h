@@ -401,6 +401,8 @@ struct Material
 	float reach = 300;		// how far that light goes
 	bool metal = false;		// a metal: what it reflects takes on its colour (gold, copper), as do its highlights
 	float backed = 0;		// glass with nothing to be seen behind it: 1 = only its reflection is traced
+	float scatter = 0;		// smooth meshes only: light soaks into it, as in marble (see scatter.h). 0 = no, 1 = as far as in the real thing, 5 = five times as far
+	float scattering[3] = { 2.19f, 2.62f, 3.0f }, absorbing[3] = { 0.0021f, 0.0041f, 0.0071f };	// how much of the red, green and blue in it is turned aside, and lost, per millimetre: marble, as Jensen and others measured it
 	float geodesic = 0;		// a ball made of flat panels on struts (see geodesic.h): how wide the struts are, 0 = a smooth ball
 
 	void fromJSON(json::JSON& j)
@@ -418,6 +420,9 @@ struct Material
 		glass = num("glass", glass);
 		blend = num("blend", 0) != 0;
 		metal = num("metal", 0) != 0;
+		scatter = std::max(num("scatter", scatter), 0.0f);
+		auto three = [&](const char* key, float* to) { if (j.hasKey(key) && j[key].length() >= 3) for (int k = 0; k < 3; k++) { json::JSON& v = j[key][k]; to[k] = std::max(v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()), 0.0f); } };
+		three("scattering", scattering); three("absorbing", absorbing);
 		geodesic = num("geodesic", geodesic);
 		backed = num("backed", backed);
 		emit = std::max(num("emit", emit), 0.0f);
@@ -641,6 +646,7 @@ struct Light
 
 	bool stays_in = false;	// a lamp inside the hill whose light can't get out through the tunnel mouth
 	int8_t room = -1;		// the walled room it's in (see g_rooms), -1 = none
+	bool keep = false; int8_t kept_in = -1;	// world.json "stays in room": none of its light gets out of that room (a spotlight aimed away from the door), so nothing outside looks for it
 
 	// The light of a glowing panel or sign: a lamp just in front of it that shines one way and fades out. 0 = an ordinary lamp.
 	float reach = 0;

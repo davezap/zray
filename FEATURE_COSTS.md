@@ -98,6 +98,8 @@ It also adds about 0.08 seconds to start-up.
 
 They add 38 ms to start-up.
 
+**Light that soaks into marble (F9)**, desktop PC, 22 Dec 2026: nothing a frame that can be measured (in front of David 23.6 ms on, 23.9 off; close to his ear 26.1 on, 27.4 off), 0.3 s at the start, 2.6 MB. MATERIALS.md entry 42.
+
 **Bloom (F8)**, on the desktop PC (24 threads, no window, on and off turn about, 22 Dec 2026, ms per frame):
 
 | | Start | Outdoors | Sphere room | Planetarium | Corridor | Cargo bay 2 | The zRay sign |

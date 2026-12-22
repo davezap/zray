@@ -1258,3 +1258,44 @@ still, and the glow is as steady as before.
 
 > **Lesson:** find out whether it's thinking or waiting. Most of bloom's time was waiting for memory, so quicker sums
 > wouldn't have helped. Touching each pixel fewer times, while it's at hand, did.
+
+### 42. A marble David, and light that soaks in (22 Dec 2026)
+
+The hall by the Cornell room is longer and has a second doorway, to a dark gallery with a marble bust of David (credit in
+CREDITS.md). `scatter.h`, F9, and `"scatter"` on a material.
+
+- **The light is worked out per corner of the mesh, per lamp, at the start.** First what lands on each corner, with shadows,
+  then what comes out at each from all the others (the dipole law of Jensen and others, with their figures for marble). Far
+  corners count in bunches. While drawing, it's only blended between three corners. The shine on top is still per pixel.
+- **It's an average**, divided by what it would be with everything lit. Without that, uneven corners gave white blotches.
+- **No light across gaps.** If the straight line between two corners leaves the stone, that pair doesn't count. Before, the
+  worst spot was 9% of the brightest light too bright (one corner in 40 looked at); now 1.6%.
+- **Things that move** aren't in what's kept. Their shadows are always worked out live, moving or still, so nothing changes
+  when they stop: at most 3 steps of 255 on David, with the effect on or off. Those shadows don't soak in. If a lamp moves, all is worked out again (about 0.3 s).
+- **`"scatter": 10`**, ten times further than real marble, so it shows. 16 looked like wax. The nose only softens; the ear and curls glow.
+- Costs 0.3 s at the start and 2.6 MB (55,940 corners, 2 lamps).
+
+**Lamps that stay in their room.** The gallery's two lamps cost the hall 2 ms, though little of their light got there. Now
+both are spotlights that point away from the door, marked `"stays in room"`, and what's in other rooms skips them, the mist
+too. The picture is the same to within 1 step. Spotlights now also fade out at their `"reach"`, as other lamps do.
+
+Milliseconds a frame, desktop, 24 threads, bloom on, two runs each (hall: three):
+
+| | Before | Now |
+|---|---|---|
+| Starting room | 28.3-29.1 | 28.3-28.5 |
+| Outdoors | 24.1-24.2 | 23.9-24.0 |
+| Cornell room | 16.4-16.6 | 16.3 |
+| Sphere room | 32.6-33.3 | 33.3-34.0 |
+| Planetarium | 10.0-10.2 | 9.7-9.8 |
+| Corridor | 32.1-32.2 | 31.8-31.9 |
+| Cargo bay 2 | 28.0-28.6 | 27.9-28.4 |
+| Shuttle dock | 31.1-31.7 | 31.2-31.4 |
+| Down the longer hall | 28.1-28.8 | 29.2-29.5 |
+| In front of David | | 23.5-23.8 (F9 off: 23.7-24.0) |
+
+The sphere room can see into the gallery from some places, and in its mirror balls, so it has 33 more things to look at. The
+hall is longer and sees in too. With the old world.json, the new program's picture is the old one, pixel for pixel, in 12 of 13 views;
+the dock differs by 1 step in 50 pixels when many threads share the work, and not at all with one thread (checked before the last changes to the lamps). The gallery is the same with 1, 7 and 24 threads.
+
+> **Lesson:** a new room's lamps can cost more than all its walls. Keep their light in, and tell the rest of the house.

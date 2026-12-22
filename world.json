@@ -21,8 +21,8 @@
 		"video": { "file": [ "../planetarium.mp4", "textures/planetarium.mp4", "textures/STScI-01EVSBCPJWR8KMYGKSPJVQ8V6K.mp4" ], "across": 150, "up": 22, "bright": 1.0,
 			"loud": [ "planetarium", "planet hall" ], "heard": { "rooms": [ "west hall", "cornell", "spheres" ], "at": [ -1640, -344 ], "near": 150, "far": 1700 }, "volume": 0.8 } },
 	"rooms": [
-		{ "name": "cornell", "box": [ -802.0, -302.0, -1982.0, -398.0, 102, -1198.0 ], "sees": [ "elsewhere" ], "trim": false },
-		{ "name": "west hall", "box": [ -1122, -102, -1202, -398, 102, -918 ], "sees": [ "cornell", "spheres", "elsewhere" ] },
+		{ "name": "cornell", "box": [ -802.0, -302.0, -1982.0, -398.0, 102, -1198.0 ], "sees": [ "sign hall", "elsewhere" ], "trim": false },
+		{ "name": "west hall", "box": [ -1322, -102, -1242, -398, 102, -918 ], "sees": [ "sign hall", "cornell", "spheres", "elsewhere" ] },
 		{ "name": "spheres", "box": [ -1698, -302, -982, -422, 102, 294 ], "sees": [ "west hall", "cornell" ], "seen from elsewhere": true, "fog": 0, "trim": false },
 		{ "name": "planet hall", "box": [ -1967, -102, -406, -1634, 102, -282 ], "sees": [ "spheres", "planetarium", "west hall" ], "fog": 0 },
 		{ "name": "planetarium", "box": [ -3469.5, -660, -1096, -1948, 860, 408 ], "sees": [ "planet hall", "spheres" ], "fog": 0 },
@@ -31,7 +31,9 @@
 		{ "name": "lift deck 7", "box": [-3686.0, -140, 560.5, -3474.0, 102, 758], "sees": ["starship"], "fog": 0, "trim": false },
 		{ "name": "lift bay", "box": [-3686.0, -140, -1647.5, -3474.0, 102, -1450.0], "sees": ["whale bay"], "fog": 0, "trim": false },
 		{ "name": "lift dock", "box": [-3686.0, -140, 760, -3474.0, 102, 957.5], "sees": ["shuttle dock"], "fog": 0, "trim": false },
-		{ "name": "shuttle dock", "box": [-4302.0, -502.0, 956.5, -2858.0, 162, 2622.0], "sees": ["lift dock"], "fog": 0, "trim": false }
+		{ "name": "shuttle dock", "box": [-4302.0, -502.0, 956.5, -2858.0, 162, 2622.0], "sees": ["lift dock"], "fog": 0, "trim": false },
+		{"name": "gallery", "box": [-1342, -262, -1722, -898, 102, -1238], "sees": ["sign hall", "west hall", "spheres", "elsewhere"], "seen from elsewhere": false, "trim": false},
+		{"name": "sign hall", "box": [-402, -102, -1245, 602, 102, -935], "sees": ["cornell", "west hall", "spheres", "gallery", "elsewhere"], "one way": true}
 	],
 	"starship": { "room": "starship", "aboard": [ "whale bay", "lift deck 7", "lift bay", "lift dock", "shuttle dock" ], "song": "whale bay", "hum": 0.55, "ahead": [ 0, 0, -1 ],
 		"windows": { "at": [ [ -3682, -10, -1144 ], [ -3682, -10, -944 ], [ -3682, -10, -744 ], [ -3682, -10, -544 ], [ -3682, -10, -344 ], [ -3682, -10, -144 ], [ -3682, -10, 56 ], [ -3682, -10, 256 ], [ -3682, -10, 456 ] ], "faces": [ 1, 0, 0 ], "colour": [ 0.12, 0.15, 0.32, 0.0 ], "size": 35, "reach": 330 } },
@@ -94,6 +96,7 @@
 		"vending glass": { "specular": 0.9, "shininess": 120, "reflect": 0.2, "emit": 0.45, "cast": 0.8, "reach": 350 },
 		"poster":        { "specular": 0.3, "shininess": 30 },
 		"mirror":        { "reflect": 0.92 },
+		"marble bust":   { "specular": 0.35, "shininess": 60, "scatter": 10 },
 		"marble":        { "specular": 0.2, "shininess": 50 },
 		"glass":         { "glass": 1.5, "specular": 0.9, "shininess": 300 },
 		"grass":         { "blend": 1, "upright": 0.75 }
@@ -103,7 +106,7 @@
 		"below": [ 0.16, 0.135, 0.11, 0.0 ]
 	},
 	"bloom": { "strength": 1.0 },
-	"bounce": { "strength": 1.0, "ambient": 0.65, "rooms": [ "cornell", "west hall" ] },
+	"bounce": { "strength": 1.0, "ambient": 0.65, "rooms": [ "cornell", "west hall", "gallery" ] },
 	"sky": {
 		"time": 15.5,
 		"mist": 0.03,
@@ -134,7 +137,8 @@
 	"neon": [ { "wall": 4, "at": [ 0.5, 0.4 ], "width": 300, "cast": 0.9, "reach": 450 },
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],
 	"models": [
-		{ "file": "plant.glb", "s": [ -3867, 100, 1377 ], "size": 115, "turn": 200 }
+		{ "file": "plant.glb", "s": [ -3867, 100, 1377 ], "size": 115, "turn": 200 },
+		{"file": "david.glb", "s": [-1120.0, 46, -1500], "size": 105, "turn": 325, "material": "marble bust", "colour": [1.35, 1.32, 1.27]}
 	],
 	"lifts": [ { "name": "deck 7", "room": "lift deck 7", "at": [ -3580, 659 ], "turn": 0, "bands": "lift deck 7 band" },
 		{ "name": "cargo bay 2", "room": "lift bay", "at": [ -3580, -1549 ], "turn": 0, "bands": "lift bay band" },
@@ -143,6 +147,7 @@
 		{ "name": "the starting room", "s": [ 0, 0, -300 ], "turn": 0, "tilt": 0 },
 		{ "name": "outdoors", "s": [ 930, 0, -4780 ], "turn": 335, "tilt": 3 },
 		{ "name": "the Cornell room", "s": [ -600, 0, -1230 ], "turn": 180, "tilt": 0 },
+		{ "name": "the marble David", "s": [ -1190, 0, -1395 ], "turn": 146, "tilt": 0 },
 		{ "name": "the sphere room", "s": [ -795, 0, -625 ], "turn": 310, "tilt": -8 },
 		{ "name": "the planetarium", "s": [ -2300, 0, -344 ], "turn": 270, "tilt": 10 },
 		{ "name": "the starship corridor", "s": [ -3590, 0, 330 ], "turn": 180, "tilt": 0 },
@@ -240,7 +245,9 @@
 		{"type": 1, "enabled": true, "s": [-1280.0, -200.0, -124.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 22.0, "reach": 720.0},
 		{"type": 1, "enabled": true, "s": [-1324.0, -40.0, -608.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 16.0, "reach": 720.0},
 		{"type": 1, "enabled": true, "s": [-1016.0, 10.0, -80.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 20.0, "reach": 720.0},
-		{"type": 1, "enabled": true, "s": [-972.0, -230.0, -652.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 24.0, "reach": 720.0}
+		{"type": 1, "enabled": true, "s": [-972.0, -230.0, -652.0], "colour": [0.85, 0.77, 0.62, 0.0], "size": 24.0, "reach": 720.0},
+		{"where": "gallery", "type": 2, "enabled": true, "s": [-1260.0, -40.0, -1560.0], "n": [-1120.0, -5.0, -1500], "cone": 0.06, "falloff": 0.4, "colour": [0.65, 0.56, 0.43, 0.0], "size": 5.0, "reach": 620.0, "stays in room": true},
+		{"where": "gallery", "type": 2, "enabled": true, "s": [-1000.0, -170.0, -1310.0], "n": [-1120.0, 10.0, -1500], "cone": 0.2, "falloff": 0.3, "colour": [0.035, 0.038, 0.048, 0.0], "size": 14.0, "reach": 620.0, "stays in room": true}
 	],
 	"objects": [
 		{
@@ -578,13 +585,13 @@
 		{"type": 2, "desc": "copper ball", "material": "copper", "s": [-1429.1, 84.0, -403.0], "r": 16.0, "colour": [0.96, 0.62, 0.5, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 2, "desc": "aluminium ball", "material": "aluminium", "s": [-1087.6, 85.0, -557.0], "r": 15.0, "colour": [0.76, 0.75, 0.72, 0.0], "texture": 9, "uvm": [3.0, 1.5]},
 		{"type": 2, "desc": "chrome ball", "material": "chrome", "s": [-923.2, 86.0, -361.20000000000005], "r": 14.0, "colour": [0.75, 0.76, 0.78, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
-		{"type": 1, "desc": "west hall south (west of the Cornell box)", "s": [-800.0, -100, -1200.0], "da": [-320.0, 0, 0], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "material": "stone", "uvm": [0.96, 1]},
-		{"type": 1, "desc": "west hall end", "s": [-1120, -100, -1200], "da": [0, 0, 200], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "material": "stone", "uvm": [0.6, 1]},
+		{"type": 1, "desc": "west hall south (west of the Cornell box)", "material": "stone", "s": [-800.0, -100, -1200.0], "da": [-240.0, 0, 0], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.72, 1]},
+		{"type": 1, "desc": "west hall end", "material": "stone", "s": [-1320, -100, -1200], "da": [0, 0, 200], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.6, 1]},
 		{"type": 1, "desc": "sphere room door west side", "s": [-1120, -100, -1000], "da": [0, 0, 80], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "material": "stone", "uvm": [0.24, 1]},
 		{"type": 1, "desc": "sphere room door east side", "s": [-1000, -100, -920], "da": [0, 0, -80], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "material": "stone", "uvm": [0.24, 1]},
-		{"type": 1, "desc": "west hall floor", "material": "polished wood", "s": [-400, 100, -1200], "da": [-720, 0, 0], "db": [0, 0, 200], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 2, "uvm": [0.9, 0.1875]},
+		{"type": 1, "desc": "west hall floor", "material": "polished wood", "s": [-400, 100, -1200], "da": [-920, 0, 0], "db": [0, 0, 200], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 2, "uvm": [1.1500000000000001, 0.1875]},
 		{"type": 1, "desc": "sphere room door floor", "material": "polished wood", "s": [-1000, 100, -1000], "da": [-120, 0, 0], "db": [0, 0, 20], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 2, "uvm": [0.15, 0.01875]},
-		{"type": 1, "desc": "west hall ceiling", "s": [-1120, -100, -1200], "da": [320.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.533, 0.0833]},
+		{"type": 1, "desc": "west hall ceiling", "material": "matte", "s": [-1320, -100, -1200], "da": [520.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.8667, 0.0833], "uvs": [0.6667, 0]},
 		{"type": 1, "desc": "sphere room door ceiling", "s": [-1120, -100, -1000], "da": [120, 0, 0], "db": [0, 0, 80], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.2, 0.0333]},
 		{"type": 1, "desc": "west hall ceiling (in front of the Cornell box)", "s": [-800.0, -300.0, -1200.0], "da": [400.0, 0, 0], "db": [0, 0, 200], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.667, 0.0833]},
 		{"type": 1, "desc": "west hall north, high (in front of the Cornell box)", "s": [-800.0, -300.0, -1000], "da": [400.0, 0, 0], "db": [0, 200.0, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "material": "stone", "uvm": [2.4, 1.0]},
@@ -1418,6 +1425,23 @@
 		{"type": 3, "desc": "dock shuttle seat post", "material": "ship trim", "s": [-3536.0, 62.0, 1884.0], "e": [12.0, 29.0, 16.0], "colour": [0.3, 0.33, 0.37, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
 		{"type": 1, "desc": "dock shuttle side screen", "material": "ship screen", "s": [-3479.28, -45.92, 1920.0], "da": [0.0, 0.0, -90.0], "db": [10.88, 43.52, 0.0], "colour": [1, 1, 1, 0.0], "texture": 10, "uvm": [0.5, 0.5], "uvs": [0.5, 0.0], "shades": false},
 		{"desc": "dock shuttle desk", "type": 6, "points": [[-3690.033, 91.0, 1972.0], [-3469.967, 91.0, 1972.0], [-3458.81, 50, 1956.0], [-3701.19, 50, 1956.0], [-3456.5, 30, 2003.0], [-3703.5, 30, 2003.0], [-3458.25, 23, 2003.5], [-3701.75, 23, 2003.5], [-3458.25, 23, 2037.254], [-3701.75, 23, 2037.254]], "parts": [{"material": "ship trim", "colour": [0.3, 0.33, 0.37, 0.0], "faces": [[0, 1, 2, 3], [3, 2, 4, 5], [5, 4, 6, 7], [7, 6, 8, 9]]}]},
-		{"type": 1, "desc": "dock shuttle desk top", "material": "ship screen", "s": [-3680.0, 30.2, 2000.28], "da": [200.0, 0.0, 0.0], "db": [0.0, 18.0, -42.2], "colour": [1, 1, 1, 0.0], "texture": 10, "uvm": [1, 0.5], "uvs": [0, 0.5], "shades": false}
+		{"type": 1, "desc": "dock shuttle desk top", "material": "ship screen", "s": [-3680.0, 30.2, 2000.28], "da": [200.0, 0.0, 0.0], "db": [0.0, 18.0, -42.2], "colour": [1, 1, 1, 0.0], "texture": 10, "uvm": [1, 0.5], "uvs": [0, 0.5], "shades": false},
+		{"type": 1, "desc": "west hall south (west of the gallery door)", "material": "stone", "s": [-1200, -100, -1200], "da": [-120, 0, 0], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.36, 1]},
+		{"type": 1, "desc": "west hall north (across from the gallery)", "material": "stone", "s": [-1320, -100, -1000], "da": [200, 0, 0], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.6, 1]},
+		{"type": 1, "desc": "gallery door west side", "material": "stone", "s": [-1200, -100, -1240], "da": [0, 0, 40], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.12, 1]},
+		{"type": 1, "desc": "gallery door east side", "material": "stone", "s": [-1040, -100, -1200], "da": [0, 0, -40], "db": [0, 200, 0], "colour": [1.0, 1.0, 1.0, 1.0], "texture": 1, "uvm": [0.12, 1]},
+		{"type": 1, "desc": "gallery door floor", "material": "polished wood", "s": [-1040, 100, -1240], "da": [-160, 0, 0], "db": [0, 0, 40], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 2, "uvm": [0.2, 0.0375]},
+		{"type": 1, "desc": "gallery door ceiling", "material": "matte", "s": [-1200, -100, -1240], "da": [160, 0, 0], "db": [0, 0, 40], "colour": [1.0, 1.0, 1.0, 0.0], "texture": 0, "uvm": [0.2667, 0.0167]},
+		{"type": 1, "desc": "gallery back", "material": "matte", "s": [-900, -260, -1720], "da": [-440, 0, 0], "db": [0, 360, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery west", "material": "matte", "s": [-1340, -260, -1720], "da": [0, 0, 480], "db": [0, 360, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery east", "material": "matte", "s": [-900, -260, -1240], "da": [0, 0, -480], "db": [0, 360, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery front west of the door", "material": "matte", "s": [-1340, -260, -1240], "da": [140, 0, 0], "db": [0, 360, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery front east of the door", "material": "matte", "s": [-1040, -260, -1240], "da": [140, 0, 0], "db": [0, 360, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery front over the door", "material": "matte", "s": [-1200, -260, -1240], "da": [160, 0, 0], "db": [0, 160, 0], "colour": [0.025, 0.027, 0.034, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 1, "desc": "gallery floor", "material": "polished wood", "s": [-900, 100, -1720], "da": [-440, 0, 0], "db": [0, 0, 480], "colour": [0.42, 0.36, 0.33, 0.0], "texture": 2, "uvm": [0.55, 0.45]},
+		{"type": 1, "desc": "gallery ceiling", "material": "matte", "s": [-1340, -260, -1720], "da": [440, 0, 0], "db": [0, 0, 480], "colour": [0.02, 0.02, 0.025, 0.0], "texture": -1, "uvm": [1, 1]},
+		{"type": 3, "desc": "gallery plinth foot", "material": "marble", "s": [-1160.0, 92, -1540], "e": [80, 8, 80], "colour": [0.5, 0.49, 0.47, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 3, "desc": "gallery plinth", "material": "marble", "s": [-1152.0, 52, -1532], "e": [64, 40, 64], "colour": [0.5, 0.49, 0.47, 0.0], "texture": -1, "uvm": [1.0, 1.0]},
+		{"type": 3, "desc": "gallery plinth top", "material": "marble", "s": [-1157.0, 46, -1537], "e": [74, 6, 74], "colour": [0.5, 0.49, 0.47, 0.0], "texture": -1, "uvm": [1.0, 1.0]}
 	]
 }

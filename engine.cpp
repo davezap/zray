@@ -178,14 +178,17 @@ static void order_tiles(size_t n)
 
 // ---- The after-stage ----------------------------------------------------------------------------------------------
 // What needs the whole picture at once, like bloom (see bloom.h), is done by the same threads once every tile is drawn.
-// The tiles then leave their pixels in g_after, exposed but not rolled off to white yet, with how far away each one is, and
-// the last step puts them on the screen. With nothing to do afterwards there are no steps, and the tiles go straight to
+// The tiles then leave their pixels in g_after, exposed but not rolled off to white yet, and the last step puts them on the
+// screen. Each tile first goes in an AfterTile, which also has how far away each pixel is, for what may want it: see after_tile(). With nothing to do afterwards there are no steps, and the tiles go straight to
 // the screen as they always did.
 // Each step is cut into jobs that the threads take from a counter, and the next step starts when the last job is done, not
 // when the last thread has turned up: one that's busy elsewhere holds nobody up.
 struct AfterPixel { float r, g, b, dist; };
-std::vector<AfterPixel> g_after;
-std::vector<float> g_after_mark;		// per pixel: how pink it is (see tone_map), or -1 for a lamp, which is shown as it is
+const int TILES_X = SCREEN_WIDTH / TILE_SIZE, TILES_Y = SCREEN_HEIGHT / TILE_SIZE;
+struct AfterTile { AfterPixel p[TILE_SIZE][TILE_SIZE + 8] = {}; float mark[TILE_SIZE][TILE_SIZE + 8] = {}; };	// mark: how pink it is (see tone_map), or -1 for a lamp, which is shown as it is. The spare 8 stay 0
+struct alignas(64) AfterEight { uint16_t r[8], g[8], b[8], mark[8]; };		// 8 pixels side by side, in half the space (see bloom.h)
+static_assert(SCREEN_WIDTH % 8 == 0 && TILE_SIZE % 8 == 0);
+std::vector<AfterEight> g_after;
 struct AfterStep { int jobs; void (*work)(int job); };
 std::vector<AfterStep> g_after_steps;	// this frame's
 const int AFTER_MOST = 16;				// steps
@@ -195,6 +198,7 @@ alignas(64) static std::atomic<int> gatm_tiles_left(0);
 float g_bloom = 0, gro_bloom = 0;		// how strong the glow round bright things is: world.json "bloom": { "strength" }; and this frame's, 0 = off
 bool g_option_bloom = true;
 static void after_plan();
+static void after_tile(int t, const AfterTile& T);
 // Steps are short, so look for a while before going to sleep.
 static void wait_for_none(std::atomic<int>& left)
 {
@@ -202,12 +206,22 @@ static void wait_for_none(std::atomic<int>& left)
 	for (int n; (n = left.load()) != 0; ) left.wait(n);
 }
 static inline void one_less(std::atomic<int>& left) { if (left.fetch_sub(1) == 1) left.notify_all(); }
+#ifdef ZRAY_AFTER_TIMES		// for bloom_t's "parts": when each step ended, and how much work it was for all the threads together
+std::atomic<Uint64> g_after_end[AFTER_MOST + 1], g_after_work[AFTER_MOST + 1];
+#endif
 static void after_work()
 {
 	wait_for_none(gatm_tiles_left);
 	for (size_t s = 0; s < g_after_steps.size(); s++) {
 		const AfterStep& S = g_after_steps[s]; AfterCount& C = g_after_count[s];
-		for (int job; (job = C.next.fetch_add(1)) < S.jobs; ) { S.work(job); one_less(C.left); }
+		for (int job; (job = C.next.fetch_add(1)) < S.jobs; ) {
+#ifdef ZRAY_AFTER_TIMES
+			const Uint64 t0 = SDL_GetPerformanceCounter(); S.work(job); const Uint64 t1 = SDL_GetPerformanceCounter(); g_after_work[s + 1] += t1 - t0; if (C.left.load() == 1) g_after_end[s + 1] = t1;
+#else
+			S.work(job);
+#endif
+			one_less(C.left);
+		}
 		wait_for_none(C.left);
 	}
 }
@@ -622,6 +636,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 	uint32_t seen_gen = start_gen;
 	std::vector<FogPixel> fog_px;
 	std::vector<EyeHit> hits;
+	std::unique_ptr<AfterTile> kept;		// the tile being drawn, if there's something to do afterwards
 	for (;;)
 	{
 		// Sleep until main starts a new frame (or asks us to exit).
@@ -648,9 +663,10 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		const bool after = !g_after_steps.empty();		// not onto the screen yet
 
-		// Exposure, then onto the screen. `dist`: how far away what it shows is.
-		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow, float dist) {
-			float mark = -1;		// a lamp
+		if (after && !kept) kept = std::make_unique<AfterTile>();
+
+		// Exposure, then onto the screen.
+		auto finish = [&](float Xr, float Yr, Colour<float>& pixel, Colour<float>& glow) {
 			// The trace function sets alpha (not really used for transparency) 
 			// to indicate if the pixel contributes to our overall scene luminance.
 			if(pixel.a < 0.01f)
@@ -662,8 +678,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 				const float matte = std::max(pixel.r, std::max(pixel.g, pixel.b)) * exposure;
 				const bool sky = pixel.a != 0;
 				pixel.r = r * exposure; pixel.g = g * exposure; pixel.b = b * exposure;
-				if (after) mark = pinkness(pink && !sky ? matte : 0);
-				else tone_map(pixel, pink && !sky ? matte : 0);
+				tone_map(pixel, pink && !sky ? matte : 0);
 			}
 			else {		// a lamp: as it is
 				pixel.r = std::min(pixel.r + glow.r * exposure, 1.0f);
@@ -675,14 +690,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			z_size_t XrW = static_cast<int>(Xr) + gro_screen_width_half;
 			z_size_t YrH = static_cast<int>(Yr) + gro_screen_height_half;
 			
-			if (after)
-			{
-				for (int y = 0; y < gro_screen_divisor; y++) for (int x = 0; x < gro_screen_divisor; x++) {
-					const size_t to = ((YrH + y) * SCREEN_WIDTH + XrW + x) % gro_screen_len;
-					g_after[to] = { pixel.r, pixel.g, pixel.b, dist }; g_after_mark[to] = mark;
-				}
-			}
-			else if (gro_screen_divisor == 1)
+			if (gro_screen_divisor == 1)
 			{
 				g_pixels[YrH * SCREEN_WIDTH + XrW].fromFloatC(pixel);
 			} else {
@@ -697,6 +705,19 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					}
 				}
 			}
+		};
+
+		// The same, but kept for the after-stage. x and y are in the tile; `dist`: how far away what it shows is.
+		auto keep = [&](int x, int y, Colour<float>& pixel, Colour<float>& glow, float dist) {
+			AfterPixel p; float mark = -1;
+			if (pixel.a < 0.01f) {
+				const float r = pixel.r + glow.r, g = pixel.g + glow.g, b = pixel.b + glow.b;
+				meter[meter_bin(0.2126f * r + 0.7152f * g + 0.0722f * b)]++;
+				mark = pink && pixel.a == 0 ? pinkness(std::max(pixel.r, std::max(pixel.g, pixel.b)) * exposure) : 0;
+				p = { r * exposure, g * exposure, b * exposure, dist };
+			}
+			else p = { std::min(pixel.r + glow.r * exposure, 1.0f), std::min(pixel.g + glow.g * exposure, 1.0f), std::min(pixel.b + glow.b * exposure, 1.0f), dist };
+			for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) { kept->p[v][u] = p; kept->mark[v][u] = mark; }
 		};
 
 		for (;;) {
@@ -776,7 +797,8 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					glow /= 5;
 				}
 
-				finish(Xr, Yr, pixel, glow, dist);
+				if (after) keep(at.x, at.y, pixel, glow, dist);
+				else finish(Xr, Yr, pixel, glow);
 			}
 
 		}
@@ -785,9 +807,14 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
 			krill_tile(t, Xmin, Ymin, TILE, fog_px);
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
-			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow, p.T); }
+			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(x, y, p.pixel, p.glow, p.T); }
+			else for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
+		if (after) after_tile(t, *kept);
 		g_tile_took[t] = static_cast<uint32_t>(SDL_GetPerformanceCounter() - began);
+#ifdef ZRAY_AFTER_TIMES
+		if (gatm_tiles_left.load() == 1) g_after_end[0] = SDL_GetPerformanceCounter();
+#endif
 		if (after) one_less(gatm_tiles_left);
 		} // OPT tile loop
 		if (after) after_work();

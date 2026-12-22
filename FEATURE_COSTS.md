@@ -103,9 +103,16 @@ They add 38 ms to start-up.
 | | Start | Outdoors | Sphere room | Planetarium | Corridor | Cargo bay 2 | The zRay sign |
 |---|---|---|---|---|---|---|---|
 | Off | 27.9 | 23.2 | 33.2 | 11.1 | 31.6 | 27.3 | 21.4 |
-| On | 30.1 (+8%) | 25.4 (+9%) | 35.6 (+7%) | 13.9 (+25%) | 33.6 (+6%) | 29.7 (+9%) | 23.7 (+11%) |
+| On, at first | 30.1 (+8%) | 25.4 (+9%) | 35.6 (+7%) | 13.9 (+25%) | 33.6 (+6%) | 29.7 (+9%) | 23.7 (+11%) |
 
-It costs about the same whatever's in view. See [MATERIALS.md](MATERIALS.md), entry 40.
+It has since been made cheaper, timed the same way:
+
+| | Start | Outdoors | Sphere room | Planetarium | Corridor | Cargo bay 2 | The zRay sign |
+|---|---|---|---|---|---|---|---|
+| Off | 27.6 | 23.1 | 33.2 | 11.1 | 31.2 | 27.2 | 21.1 |
+| On | 28.3 (+3%) | 23.9 (+3%) | 33.9 (+2%) | 11.7 (+6%) | 31.8 (+2%) | 27.8 (+2%) | 21.9 (+4%) |
+
+It costs about the same whatever's in view. See [MATERIALS.md](MATERIALS.md), entries 40 and 41.
 
 **The first outdoor scene** (`outdoor.json`, since replaced by the hill; sun only, ms per frame):
 

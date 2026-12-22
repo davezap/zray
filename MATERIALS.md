@@ -1214,3 +1214,47 @@ quicker when it was tried without the cylinders.
 
 > **Lesson:** hold everything still but the thing you're timing. Bloom seemed to cost 6.9 ms in the starting room. It was
 > the spinning cube, which costs more at some angles and was always at the same ones when bloom was on.
+
+### 41. Bloom at a third of the cost (22 Dec 2026)
+
+**Before:** bloom took about 2.3 ms a frame. Timing each step showed that the first and the last, which only read the
+full-size picture and write another, took 1.4 of it. The threads were waiting for memory, not doing sums.
+
+**After:** about 0.7 ms, and it looks the same: no pixel in 13 views differs by more than 1 in 255.
+
+- **Each tile finds its own bright parts** as soon as it's drawn, while its pixels are still in the processor's cache, and
+  makes its piece of the next two sizes down.
+- **The picture is kept in 8 bytes a pixel**, not 20: "half" numbers, which still have 8 steps for every one the screen can
+  show. How far away each pixel is stays with the tile, for an effect that needs it to keep.
+- **The biggest blur is only done near tiles with something bright in them.** Elsewhere the answer is nothing.
+- **Two steps after the tiles, not six.** The last takes a band of the screen and does all that's left for it, from the
+  blur to the screen, in a little memory of its own.
+
+Milliseconds a frame that bloom adds, desktop, on and off turn about:
+
+| | Before | Now |
+|---|---|---|
+| Starting room | 2.2 | 0.8 |
+| Outdoors | 2.2 | 0.7 |
+| Cornell room | 2.4 | 0.9 |
+| Sphere room | 2.5 | 0.6 |
+| Planetarium | 2.8 | 0.7 |
+| Corridor | 2.0 | 0.6 |
+| Cargo bay 2 | 2.5 | 0.6 |
+| Shuttle dock | 2.2 | 0.8 |
+| The zRay sign | 2.3 | 0.8 |
+
+**With bloom off**, entry 40 had made zRay 0.3 ms slower. Six runs each, turn about, showed it was real. finish() had been
+given the extra work of both cases; now it's as it was, and bloom has its own, keep(). The middle of six runs:
+
+| | Before bloom | Entry 40, off | Now, off |
+|---|---|---|---|
+| Starting room | 27.5 | 27.8 | 27.5 |
+| Shuttle dock | 30.3 | 30.6 | 30.3 |
+| Outdoors | 22.9 | 23.2 | 23.1 |
+
+Off, the picture is still what it was before bloom, pixel for pixel. On, it's the same with 1, 7 and 24 threads, moving or
+still, and the glow is as steady as before.
+
+> **Lesson:** find out whether it's thinking or waiting. Most of bloom's time was waiting for memory, so quicker sums
+> wouldn't have helped. Touching each pixel fewer times, while it's at hand, did.

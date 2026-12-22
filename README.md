@@ -64,7 +64,7 @@ The function keys are for the features:
 | F5 | Volumetric fog: x1, x2, x4, off |
 | F6 | Ray-traced reflections |
 | F7 | Soft shadows (area lights): lamp size 0 (hard), 1, 2, 4 |
-| F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`) |
+| F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`; `"bloom": 0.3` in a material makes that material glow less) |
 | F9 | Subsurface scattering: light soaks into marble (see "Marble, wax and skin" below) |
 | F10 | Diffuse transmission: light shines through leaves (see "Trees and leaves" below) |
 | F11 | Glossy reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |

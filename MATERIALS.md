@@ -1398,3 +1398,15 @@ Function keys are for what zRay shows off, and letters for the rest. Older entri
 
 New names on the same keys: F2 emissive materials, F3 global illumination (radiosity), F7 soft shadows (area lights), F9 subsurface scattering,
 F10 diffuse transmission, F11 glossy reflections. F10 isn't "transmittance": that's a number, the share of light that gets through. F12 is free.
+
+### 47. Bloom: gentler in the Cornell room (23 Dec 2026)
+
+**Before:** the Cornell room was hazy. Only 30% of its glow came from the ceiling light. The rest was the floor and walls under it, which are lit past white themselves.
+
+**After:** a material can say how much it glows, `"bloom"`: 1 is as usual, 0 is not at all. The room's light (`"glow panel"`) and its walls, floor, ceiling and blocks (`"Cornell matte"`) have 0.3.
+The haze is a third of what it was. The lamp, and the light it gives, are the same.
+
+Seen in a mirror, a thing glows as usual. Other rooms, and everything with bloom off, are the same to the pixel.
+
+> **Lesson:** run the picture tests from the zRay folder. From another one the textures and models aren't found, and stand-ins are drawn without a word: the first check of entry 45 was done
+> without the tree or David. Done again properly, it passed.

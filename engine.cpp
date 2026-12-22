@@ -197,6 +197,9 @@ static AfterCount g_after_count[AFTER_MOST];
 alignas(64) static std::atomic<int> gatm_tiles_left(0);
 float g_bloom = 0, gro_bloom = 0;		// how strong the glow round bright things is: world.json "bloom": { "strength" }; and this frame's, 0 = off
 bool g_option_bloom = true;
+bool g_soft_bloom = false;		// does any material glow more or less than usual ("bloom")? Then, for each tile that shows one, how much each of its pixels does:
+static std::vector<float> g_soft; static std::vector<uint8_t> g_soft_tile;
+thread_local const ZRay_Object* tl_eye_met = nullptr;		// what the last trace_eye() met
 static void after_plan();
 static void after_tile(int t, const AfterTile& T);
 // Steps are short, so look for a while before going to sleep.
@@ -710,7 +713,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		};
 
 		// The same, but kept for the after-stage. x and y are in the tile; `dist`: how far away what it shows is.
-		auto keep = [&](int x, int y, Colour<float>& pixel, Colour<float>& glow, float dist) {
+		auto keep = [&](int t, int x, int y, Colour<float>& pixel, Colour<float>& glow, float dist, const ZRay_Object* met) {
 			AfterPixel p; float mark = -1;
 			if (pixel.a < 0.01f) {
 				const float r = pixel.r + glow.r, g = pixel.g + glow.g, b = pixel.b + glow.b;
@@ -720,6 +723,11 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			}
 			else p = { std::min(pixel.r + glow.r * exposure, 1.0f), std::min(pixel.g + glow.g * exposure, 1.0f), std::min(pixel.b + glow.b * exposure, 1.0f), dist };
 			for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) { kept->p[v][u] = p; kept->mark[v][u] = mark; }
+			if (g_soft_bloom && met && met->material.bloom != 1) {
+				float* const soft = &g_soft[static_cast<size_t>(t) * TILE_SIZE * TILE_SIZE];
+				if (!g_soft_tile[t]) { g_soft_tile[t] = 1; std::fill(soft, soft + TILE_SIZE * TILE_SIZE, 1.0f); }
+				for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) soft[v * TILE_SIZE + u] = met->material.bloom;
+			}
 		};
 
 		for (;;) {
@@ -730,6 +738,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
 		start_tile(Xmin, Ymin, TILE);
+		if (g_soft_bloom) g_soft_tile[t] = 0;
 		tl_tile = t;
 		if (g_fog_sigma > 0) fog_start_tile(Xmin, Ymin, TILE);
 		grid->tile++; grid->x0 = static_cast<float>(Xmin); grid->y0 = static_cast<float>(Ymin);
@@ -799,7 +808,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					glow /= 5;
 				}
 
-				if (after) keep(at.x, at.y, pixel, glow, dist);
+				if (after) keep(t, at.x, at.y, pixel, glow, dist, tl_eye_met);
 				else finish(Xr, Yr, pixel, glow);
 			}
 
@@ -812,7 +821,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			far_leaves(fog_px, TILE);
 			if (gro_rough) rough_finish(t, exposure, fog_px);
-			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(x, y, p.pixel, p.glow, p.T); }
+			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(t, x, y, p.pixel, p.glow, p.T, p.hit); }
 			else for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
 		if (after) after_tile(t, *kept);
@@ -4811,6 +4820,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
+	tl_eye_met = MyFace;
 	if (MyFace == &g_dome_face) { if (hit) *hit = &g_dome_face;		// indoors, for the mist: not the sky
 	 const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
 	if (hit) *hit = MyFace;
@@ -7324,6 +7334,8 @@ void load_world(void)
 	}
 
 	g_bloom = world.hasKey("bloom") && world["bloom"].hasKey("strength") ? std::max(static_cast<float>(world["bloom"]["strength"].ToFloat() + world["bloom"]["strength"].ToInt()), 0.0f) : 0;		// 1 is as good as 1.0
+	g_soft_bloom = false; for (const auto& o : g_objects) g_soft_bloom |= o.material.bloom != 1;
+	if (g_soft_bloom) { g_soft.assign(static_cast<size_t>(TILES_X) * TILES_Y * TILE_SIZE * TILE_SIZE, 1.0f); g_soft_tile.assign(static_cast<size_t>(TILES_X) * TILES_Y, 0); }
 	if (world.hasKey("bounce")) {
 		g_bounce = static_cast<float>(world["bounce"]["strength"].ToFloat());
 		g_bounce_ambient = static_cast<float>(world["bounce"]["ambient"].ToFloat());

@@ -398,6 +398,7 @@ struct Material
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
 	float joints = 0;		// if the relief is worked out from the colours: how deep to sink thin pale lines (mortar)
 	float emit = 0;			// shines by itself, in its own colours: how brightly, 0 = not at all
+	float bloom = 1;		// how much it glows when it's brighter than white (see bloom.h): 0 = not at all, 1 = as everything does. Seen directly; in a mirror it glows as usual
 	float cast = 0;			// and how brightly it lights the things in front of it (flat surfaces only)
 	float reach = 300;		// how far that light goes
 	bool metal = false;		// a metal: what it reflects takes on its colour (gold, copper), as do its highlights
@@ -430,6 +431,7 @@ struct Material
 		backed = num("backed", backed);
 		emit = std::max(num("emit", emit), 0.0f);
 		cast = std::max(num("cast", cast), 0.0f);
+		bloom = std::max(num("bloom", bloom), 0.0f);
 		reach = std::max(num("reach", reach), 1.0f);
 		upright = num("upright", upright);
 		screen = static_cast<int>(num("screen", static_cast<float>(screen)));

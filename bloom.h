@@ -160,8 +160,19 @@ static bool bloom_bright(const AfterPixel* const p[2], const float* const mark[2
 	return some;
 }
 // A tile that's just been drawn: its piece of the three biggest sizes.
-static void bloom_tile(int t, const AfterTile& T)
+static void bloom_tile(int t, const AfterTile& tile)
 {
+	const AfterTile* from = &tile;
+	if (g_soft_bloom && g_soft_tile[t]) {		// something here glows less than usual, or more: go by a copy that's that much less past white
+		thread_local std::unique_ptr<AfterTile> copy; if (!copy) copy = std::make_unique<AfterTile>();
+		*copy = tile; from = copy.get(); const float* soft = &g_soft[static_cast<size_t>(t) * TILE_SIZE * TILE_SIZE];
+		for (int y = 0; y < TILE_SIZE; y++) for (int x = 0; x < TILE_SIZE; x++) {
+			const float k = soft[y * TILE_SIZE + x]; if (k == 1) continue;
+			AfterPixel& p = copy->p[y][x]; const float m = std::max(p.r, std::max(p.g, p.b)) * (tile.mark[y][x] < 0 ? BLOOM_LAMP : 1.0f);
+			if (m > BLOOM_FROM) { const float less = (BLOOM_FROM + (m - BLOOM_FROM) * k) / m; p.r *= less; p.g *= less; p.b *= less; }
+		}
+	}
+	const AfterTile& T = *from;
 	const int N = TILE_SIZE / 2, x0 = t % TILES_X * N, y0 = t / TILES_X * N;
 	float v[3][N][N + 4]; bool some = false;		// 8 at a time, so a little over
 	for (int y = 0; y < N; y++) {

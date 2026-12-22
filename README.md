@@ -35,7 +35,7 @@ example, neither of which I have really looked at much.
 
 # Sharing it #
 
-`tools\package.ps1` builds it and puts everything it needs in a folder and a zip (`..\share\zRay.zip`): the program, SDL and FFmpeg's DLLs, world.json, the textures and the dome's video. Unzip it anywhere and run zRay.exe; nothing to install. The textures and video aren't in this repository, so it has to be run where they are.
+`tools\package.ps1` builds it and puts everything it needs in a folder and a zip (`..\share\zRay.zip`): the program, SDL and FFmpeg's DLLs, world.json, the models, the textures and the dome's video. Unzip it anywhere and run zRay.exe; nothing to install. The textures and video aren't in this repository, so it has to be run where they are.
 
 # Controls #
 
@@ -72,6 +72,38 @@ example, neither of which I have really looked at much.
 | O / P | Focal distance |
 | R | Reset the best render time |
 
+
+# Adding your own models #
+
+1. In Blender, use File > Export > glTF 2.0 and keep the format as "glTF Binary (.glb)". `.gltf` and `.obj` files work too.
+2. Put the file in the `models` folder, next to `world.json`.
+3. Add a line to the `"models"` list in `world.json`, and start zray again:
+
+```json
+"models": [
+	{ "file": "plant.glb", "s": [ -3867, 100, 1377 ], "size": 115, "turn": 200 },
+	{ "file": "chair.glb", "s": [ 0, 100, 0 ], "size": 90 }
+],
+```
+
+| Setting | What it does |
+|---|---|
+| `file` | The file's name in `models` |
+| `s` | Where the middle of its underside goes. The second number is the height, and floors are at 100 |
+| `size` | Its longest side, whatever size it was made. Your eyes are 100 above the floor. 100 if left out |
+| `turn` | The way its front faces, in degrees: 0 is north, 180 south. 180 if left out |
+| `colour` | Tints it, as red, green and blue from 0 to 1: `[1, 0.6, 0.3]` is orange |
+| `material` | Gives it a finish from the list of materials, such as `"gold"`. It keeps its own colours |
+| `smooth` | Rounds off edges that turn less than this many degrees. Without it the model's own shading is used |
+| `shades` | `false` means it throws no shadow, which is faster |
+| `most` | The most triangles to accept: 200,000 if left out |
+
+Colours, pictures, cut-out holes and plain shiny or metal surfaces come across. Not yet: see-through glass (it's drawn
+solid), bump and shine pictures, painted corners, and movement. If a file can't be used, zray says why at the bottom of the
+screen and carries on without it. If a part looks much too dark, it's probably inside out: in Blender, select it all in Edit
+Mode and use Mesh > Normals > Recalculate Outside.
+
+The `models` folder isn't in this repository. `python tools/make_plant.py` makes the plant that stands in the shuttle dock.
 
 # Changes #
 

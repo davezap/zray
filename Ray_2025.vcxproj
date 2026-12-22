@@ -168,6 +168,7 @@
     <ClInclude Include="dome.h" />
     <ClInclude Include="fin.h" />
     <ClInclude Include="mesh.h" />
+    <ClInclude Include="model.h" />
     <ClInclude Include="geodesic.h" />
     <ClInclude Include="krill.h" />
     <ClInclude Include="physics.h" />
@@ -182,6 +183,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Main.cpp" />
+    <ClCompile Include="model.cpp" />
     <ClCompile Include="video.cpp" />
     <ClCompile Include="sound.cpp" />
     <ClCompile Include="engine.cpp" />

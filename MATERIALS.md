@@ -961,3 +961,33 @@ A ball outdoors was also still lit as if it were in the hill, so the sun hardly 
 
 handover\bench\sunball_t puts three balls on the lawn and compares the picture before and after they stop: 6,927 pixels
 differed, now 67.
+
+### 32. Models from files (22 Dec 2026)
+
+A .glb, .gltf or .obj file in `models` and a line in world.json's `"models"` list puts a model in the world. The README says
+how. The files are read by model.cpp, which needs no library. PNG pictures go through SDL and JPEGs through Windows.
+
+Each kind of surface in a model becomes one smooth mesh (entry 30). New for those:
+
+- **Pictures and colours** per triangle, with smaller copies for the distance, and holes where a picture is cut out.
+- **Thin sheets**, such as leaves, can be seen from both sides, and each side has its own light.
+- **Bounced light** comes from a coarse grid of spots around the model instead of every corner, so big models aren't slow.
+- **Walking into one** uses its tree of boxes too.
+
+The first model is a potted plant in the shuttle dock: 16,576 triangles, made by tools\make_plant.py.
+
+Milliseconds a frame, best of two runs each or more, desktop:
+
+| | Before | Now, no models | Now, with the plant |
+|---|---|---|---|
+| Starting room | 31.9 | 32.5 | |
+| Corridor | 32.8 | 33.7 | |
+| Close to an engine | 20.2 | 20.3 | |
+| Outdoors | 25.6 | 22.8 | |
+| Shuttle dock | 26.0 | 25.2 | 27.6 |
+| Looking at the plant | | 24.5 | 28.5 |
+| The plant filling the view | | 24.4 | 37.9 |
+
+A 194,400-triangle ring took half a second to load, and ran at about 30 ms a frame. A file that's damaged, too big, or
+squeezed with Draco is refused with a reason on screen. handover\bench\models_t tries 2,940 damaged files: none crashed it,
+and none took over 0.12 seconds.

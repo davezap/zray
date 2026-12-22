@@ -29,6 +29,7 @@ Copy-Item (Join-Path $repo "x64\Release\Ray_2025.exe") (Join-Path $dest "zRay.ex
 Copy-Item (Join-Path $repo "x64\Release\SDL3.dll") $dest
 foreach ($d in "avformat-63", "avcodec-63", "avutil-61", "swscale-10", "swresample-7") { Copy-Item (Join-Path $ffmpeg "bin\$d.dll") $dest }
 Copy-Item (Join-Path $repo "world.json") $dest
+if (Test-Path (Join-Path $repo "models")) { Copy-Item (Join-Path $repo "models") $dest -Recurse }
 
 # Textures, and the video, which the world file looks for in textures\. Not Windows' thumbnail caches.
 Copy-Item (Join-Path $repo "textures") $dest -Recurse

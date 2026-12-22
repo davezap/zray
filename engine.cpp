@@ -37,6 +37,7 @@
 #include "sound.h"
 #include "config.h"
 #include "engine.h"
+#include "model.h"
 #include "neon.h"
 
 
@@ -1681,7 +1682,11 @@ static void bake_ao()
 	for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
 	for (auto& th : pool) th.join();
 
+	const int FEW = 32;		// for a mesh of many small triangles: fewer rays from each corner
+	Dir few[FEW];
+	for (int k = 0; k < FEW; k++) { const float q = std::sqrt((k + 0.5f) / FEW), th = k * 2.399963f; few[k] = { q * std::cos(th), q * std::sin(th), std::sqrt(1 - q * q) }; }
 	for (auto& m : g_smooth) {		// the smooth meshes' own corners
+		const bool many = m->corners.size() > 20000; const Dir* const use = many ? few : &dirs[0]; const int rays = many ? FEW : RAYS;
 		std::vector<const ZRay_Object*> close; std::vector<const SmoothMesh*> curved;
 		const Vec3 size = m->hi - m->lo;
 		for (auto* q : walls) if (gap(m->lo, { size.x, 0, 0 }, q->s, q->dA, q->dB) <= AO_REACH + 1 + size.y + size.z) close.push_back(q);
@@ -1691,12 +1696,13 @@ static void bake_ao()
 			for (size_t n; (n = at.fetch_add(1)) < m->corners.size();) {
 				const Vec3 out = m->corners[n].out, p = m->corners[n].at + out * 0.3f, a = (std::fabs(out.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(out).unitary(), b = out.cross_product(a);
 				float blocked = 0; bool back = false;
-				for (const Dir& d : dirs) {
+				for (int k = 0; k < rays; k++) {
+					const Dir& d = use[k];
 					const Vec3 dir = a * d.a + b * d.b + out * d.n;
 					const float t = nearest_mesh(curved, p, dir, nearest(close, p, dir, nullptr, true, back));
 					if (t < AO_REACH) { const float f = 1 - t / AO_REACH; blocked += f * f; }
 				}
-				m->open[n] = 1 - blocked / RAYS;
+				m->open[n] = 1 - blocked / rays;
 			}
 		});
 		for (auto& th : pool) th.join();
@@ -2589,7 +2595,7 @@ static void bake_bounce()
 	}
 	const size_t on_walls = cells;
 	for (int m = 0; m < 2; m++) { g_bounce_mover[m] = cells; cells += 6; }
-	for (auto& m : g_smooth) { m->bounce = cells; m->bounced = true; cells += m->corners.size(); }		// lit by it, but not in its way
+	for (auto& m : g_smooth) { m->bounce = cells; m->bounced = true; cells += m->bounce_cells(); }		// lit by it, but not in its way
 
 	std::vector<BounceLamp>& lamps = g_bounce_from;
 	lamps.clear();
@@ -2625,7 +2631,8 @@ static void bake_bounce()
 	for (auto& m : g_smooth) {
 		next = 0;
 		everyone([&]() {
-			for (size_t n; (n = next.fetch_add(1)) < m->corners.size();) {
+			for (size_t n; (n = next.fetch_add(1)) < m->bounce_cells();) {
+				if (m->across[0]) { const size_t k = n % 6; bounce_look(walls, &sees[(m->bounce + n) * BOUNCE_RAYS], m->probe(n / 6), side[(k + 2) % 6], side[(k + 4) % 6], side[k], -1); continue; }
 				const Vec3 out = m->corners[n].out, a = (std::fabs(out.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(out).unitary();
 				bounce_look(walls, &sees[(m->bounce + n) * BOUNCE_RAYS], m->corners[n].at + out * 0.3f, a, out.cross_product(a), out, -1);
 			}
@@ -2879,6 +2886,19 @@ static inline bool bounced(const ZRay_Object* face, float u, float v, const Vec3
 		if (!M.bounced) return false;
 		const SmoothMesh::Spot s = M.spot(u, v);
 		out = Rgb4();
+		if (M.across[0]) {		// between the eight places round it, from the three sides it faces
+			const Vec3 p = M.corners[s.at[0]].at * s.w[0] + M.corners[s.at[1]].at * s.w[1] + M.corners[s.at[2]].at * s.w[2] - M.probe0;
+			const float at[3] = { p.x / M.probe_step.x, p.y / M.probe_step.y, p.z / M.probe_step.z }, q[3] = { -n.x, -n.y, -n.z };
+			int i[3]; float f[3];
+			for (int k = 0; k < 3; k++) { i[k] = std::min(std::max(static_cast<int>(at[k]), 0), M.across[k] - 2); f[k] = std::min(std::max(at[k] - i[k], 0.0f), 1.0f); }
+			for (int c = 0; c < 8; c++) {
+				const float w = (c & 1 ? f[0] : 1 - f[0]) * (c & 2 ? f[1] : 1 - f[1]) * (c & 4 ? f[2] : 1 - f[2]);
+				if (w <= 0) continue;
+				const Rgb4* six = &g_bounce_sum[M.bounce + 6 * (static_cast<size_t>((i[2] + (c >> 2)) * M.across[1] + i[1] + (c >> 1 & 1)) * M.across[0] + i[0] + (c & 1))];
+				for (int k = 0; k < 3; k++) { const Rgb4& b = six[k * 2 + (q[k] < 0)]; const float kw = w * q[k] * q[k]; for (int e = 0; e < 3; e++) out.c[e] += b.c[e] * kw; }
+			}
+			return true;
+		}
 		for (int k = 0; k < 3; k++) for (int c = 0; c < 4; c++) out.c[c] += g_bounce_sum[M.bounce + s.at[k]].c[c] * s.w[k];
 		return true;
 	}
@@ -3383,6 +3403,8 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;
 	const bool shiny = g_option_specular && mat.specular > 0, glass = mat.glass > 0 && MyFace->pType == 2;
+	const SmoothMesh::Skin* skin = MyFace->smooth >= 0 && !g_smooth[MyFace->smooth]->skins.empty() ? &g_smooth[MyFace->smooth]->skin_of(bestU) : nullptr;		// one from a file has its own colours
+	const Colour<float>& paint = skin ? skin->colour : MyFace->colour;
 	Colour<float> kept = { 0,0,0,0 };		// see Lit
 	Colour<float> focused = { 0,0,0,0 };	// light squeezed together by glass: added with the shine, or it would darken the room
 
@@ -3547,7 +3569,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		else if (!(faint && blend_reflection(*px, MyFace, g_mirror_views[v], depth - 1, weight * mat.reflect, seen, shine)))
 			trace_reflection(ii, r - n * (2 * r.dot(n)), v >= 0 ? &g_mirror_views[v] : nullptr, dist, depth - 1, weight * mat.reflect, seen, shine);
 		if (mat.metal) {		// gold reflects gold
-			const Colour<float>& m = MyFace->colour;
+			const Colour<float>& m = paint;
 			seen.r *= m.r; seen.g *= m.g; seen.b *= m.b; shine.r *= m.r; shine.g *= m.g; shine.b *= m.b;
 		}
 		// A reflected lamp (a = 1) is bright like a highlight, so it goes in with the shine.
@@ -3558,13 +3580,17 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		tpixel.r *= keep; tpixel.g *= keep; tpixel.b *= keep;
 	}
 
-	Colour<float> own = MyFace->colour;		// the surface's own colour here
+	Colour<float> own = paint;		// the surface's own colour here
 	BYTE texel_a = 255;						// and the texture's alpha there (a starship screen's blinkers)
-	if (MyFace->SurfaceTexture != -1 && g_option_textures)
+	if ((skin ? skin->picture != nullptr : MyFace->SurfaceTexture != -1) && g_option_textures)
 	{
-		Texture& T = *g_textures[MyFace->SurfaceTexture];
 		Colour<float> pXColor;
-		if (mat.blend && !T.colour_mips.empty()) {
+		if (skin) {
+			const float slant = std::max(std::fabs(r.dot(ball_normal(MyFace, ii, bestU, bestV))), 0.05f);
+			const Colour<BYTE> c = g_smooth[MyFace->smooth]->texel(bestU, bestV, dist / std::fabs(static_cast<float>(gro_eye)) / std::sqrt(slant));
+			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
+		}
+		else if (Texture& T = *g_textures[MyFace->SurfaceTexture]; mat.blend && !T.colour_mips.empty()) {
 			const Vec3 n = MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 			const float slant = std::max(std::fabs(r.dot(n)), 0.0005f);
 			pXColor = T.get_blended(bestU * MyFace->SurfaceMultW + MyFace->SurfaceStartW, bestV * MyFace->SurfaceMultH + MyFace->SurfaceStartH, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth * std::fabs(MyFace->SurfaceMultW) / MyFace->dA_len / std::sqrt(slant));
@@ -3578,28 +3604,29 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			texel_a = c.a;
 		}
 		const float k = 1.0f / 255;
-		pixel.r += tpixel.r * (pXColor.r * k * MyFace->colour.r);
-		pixel.g += tpixel.g * (pXColor.g * k * MyFace->colour.g);
-		pixel.b += tpixel.b * (pXColor.b * k * MyFace->colour.b);
+		pixel.r += tpixel.r * (pXColor.r * k * paint.r);
+		pixel.g += tpixel.g * (pXColor.g * k * paint.g);
+		pixel.b += tpixel.b * (pXColor.b * k * paint.b);
 		const float lit = k * (1 - mat.reflect);
-		glow.r += focused.r * pXColor.r * lit * MyFace->colour.r;
-		glow.g += focused.g * pXColor.g * lit * MyFace->colour.g;
-		glow.b += focused.b * pXColor.b * lit * MyFace->colour.b;
+		glow.r += focused.r * pXColor.r * lit * paint.r;
+		glow.g += focused.g * pXColor.g * lit * paint.g;
+		glow.b += focused.b * pXColor.b * lit * paint.b;
 		own.r *= pXColor.r * k; own.g *= pXColor.g * k; own.b *= pXColor.b * k;
 	}
 	else if (strut) {		// the frame: plain pale metal
 		pixel.r += tpixel.r * 0.8f; pixel.g += tpixel.g * 0.8f; pixel.b += tpixel.b * 0.82f;
 	}
 	else {
-		pixel.r += tpixel.r * MyFace->colour.r;
-		pixel.g += tpixel.g * MyFace->colour.g;
-		pixel.b += tpixel.b * MyFace->colour.b;
-		glow.r += focused.r * MyFace->colour.r;
-		glow.g += focused.g * MyFace->colour.g;
-		glow.b += focused.b * MyFace->colour.b;
+		pixel.r += tpixel.r * paint.r;
+		pixel.g += tpixel.g * paint.g;
+		pixel.b += tpixel.b * paint.b;
+		glow.r += focused.r * paint.r;
+		glow.g += focused.g * paint.g;
+		glow.b += focused.b * paint.b;
 	}
 	// Light of its own goes in with the shine, so it never shows pink.
 	const bool shining = g_option_glow && g_option_lighting;
+	if (shining && skin && skin->emit > 0) { glow.r += own.r * skin->emit; glow.g += own.g * skin->emit; glow.b += own.b * skin->emit; }
 	if (shining && mat.emit > 0) {
 		const float e = mat.screen == 1 ? mat.emit * ship::blink(texel_a, g_anim_t) : mat.emit;
 		glow.r += own.r * e; glow.g += own.g * e; glow.b += own.b * e;
@@ -4641,8 +4668,25 @@ static void render_settings_panel(SDL_Renderer* renderer)
 }
 
 static void render_aim_dot(SDL_Renderer* renderer);
+std::vector<std::string> g_problems;		// what went wrong while the world was loading, to show for a while
+
 void render_text_overlay(SDL_Renderer* renderer)
 {
+	static Uint64 since = 0;
+	if (!since) since = SDL_GetTicks();
+	if (!g_problems.empty() && SDL_GetTicks() - since < 30000) {
+		std::vector<std::string> lines;		// a long one goes on to the next line, broken at a space
+		const size_t wide = SCREEN_WIDTH / 8 - 2;
+		for (std::string s : g_problems) {
+			while (s.size() > wide) { size_t cut = s.rfind(' ', wide); if (cut == std::string::npos || cut < wide / 2) cut = wide; lines.push_back(s.substr(0, cut)); s = "    " + s.substr(s[cut] == ' ' ? cut + 1 : cut); }
+			lines.push_back(s);
+		}
+		const size_t most = std::min<size_t>(lines.size(), 10);
+		SDL_SetRenderDrawColor(renderer, 60, 20, 0, 210);
+		SDL_FRect box = { .x = 0, .y = SCREEN_HEIGHT - 10 - most * 14.0f, .w = SCREEN_WIDTH, .h = 10 + most * 14.0f };
+		SDL_RenderFillRect(renderer, &box);
+		for (size_t k = 0; k < most; k++) text(renderer, 8, box.y + 7 + k * 14, { 255, 210, 90, 255 }, lines[k]);
+	}
 	// FPS = frames presented over the last ~2 seconds. (The old low-pass filter mixed ms and ms*100,
 	// so it really showed 1000 / (0.95 * the last frame's time), which jumps around and reads ~5% high.)
 	static Uint64 fps_t0 = 0; static int fps_frames = 0; static float fps_avg = 0;
@@ -5082,13 +5126,13 @@ static void keep_out_of_walls(Vec3& now)
 				const SmoothMesh& M = *g_smooth[q.smooth];
 				if (now.x < M.lo.x - YOU || now.x > M.hi.x + YOU || now.z < M.lo.z - YOU || now.z > M.hi.z + YOU || M.lo.y > knees || M.hi.y < head) continue;
 				float best = 1e30f; x = z = 1e30f;
-				for (const auto& t : M.tris) {
+				M.near_spot(now.x, now.z, YOU, head, knees, [&](const std::array<int, 3>& t) {
 					const Vec3 c[3] = { M.corners[t[0]].at, M.corners[t[1]].at, M.corners[t[2]].at };
 					float nx = now.x, nz = now.z;
-					if (!nearest_of_face(c, 3, head, knees, nx, nz)) continue;
+					if (!nearest_of_face(c, 3, head, knees, nx, nz)) return;
 					const float d2 = (nx - now.x) * (nx - now.x) + (nz - now.z) * (nz - now.z);
 					if (d2 < best) { best = d2; x = nx; z = nz; }
-				}
+				});
 				if (best > 1e29f) continue;
 			}
 			else if (q.pType == 2) {
@@ -5976,6 +6020,145 @@ static void load_glow(json::JSON& world)
 	}
 }
 
+// ---- Models from files ----
+// world.json's "models": [ { "file": "plant.glb", "s": [ x, 100, z ], "size": 120, "turn": 90 } ]. The file is in models/.
+//   s       where it stands: the middle of its underside. The floors are at y = 100
+//   size    its longest side (100 if it doesn't say). You're about 100 tall, up to the eyes
+//   turn    which way it faces, in degrees, as in "places": 0 is north
+//   material, colour, smooth   if you don't like the file's own: a finish, a tint for all of it, and how sharp an edge must be, in degrees, to show
+//   most    more triangles than this and it isn't loaded (MODEL_MOST if it doesn't say)
+// See model.h for what's read from the file, and mesh.h for how it's drawn.
+const int MODEL_MOST = 200000;
+
+static float json_num(json::JSON& j, const char* key, float def) { return !j.hasKey(key) ? def : static_cast<float>(j[key].JSONType() == json::JSON::Class::Integral ? j[key].ToInt() : j[key].ToFloat()); }
+
+// Give every corner that has no direction one: the average of the faces round it that meet at less than `crease` degrees.
+static void round_off(Model& M, float crease)
+{
+	auto key = [](const Vec3& v) { return std::array<uint32_t, 3>{ std::bit_cast<uint32_t>(v.x + 0.0f), std::bit_cast<uint32_t>(v.y + 0.0f), std::bit_cast<uint32_t>(v.z + 0.0f) }; };
+	std::map<std::array<uint32_t, 3>, int> spots; std::vector<int> spot(M.corners.size());
+	for (size_t k = 0; k < M.corners.size(); k++) spot[k] = spots.try_emplace(key(M.corners[k].at), static_cast<int>(spots.size())).first->second;		// corners in the same place count as one
+	std::vector<Vec3> n(M.tris.size()); std::vector<std::vector<int>> round(spots.size()); std::vector<Vec3> all(spots.size(), Vec3{ 0,0,0 });
+	for (size_t t = 0; t < M.tris.size(); t++) {
+		const auto& q = M.tris[t]; const Vec3 a = M.corners[q[0]].at;
+		n[t] = Vec3(M.corners[q[1]].at - a).cross_product(M.corners[q[2]].at - a);
+		for (int c : q) { round[spot[c]].push_back(static_cast<int>(t)); all[spot[c]] = all[spot[c]] + n[t]; }
+	}
+	const float same = std::cos(crease * 0.0174533f); const std::vector<Model::Corner> was = std::move(M.corners);
+	std::vector<std::vector<int>> made(was.size()); M.corners.clear();
+	for (size_t t = 0; t < M.tris.size(); t++) for (int& c : M.tris[t]) {
+		const float mine = n[t].length(); const int s = spot[c]; Vec3 sum = { 0,0,0 };
+		if (round[s].size() > 300) sum = all[s];		// too many to go through for each
+		else for (int g : round[s]) if (n[g].dot(n[t]) >= same * mine * n[g].length()) sum = sum + n[g];
+		const float len = sum.length(); sum = len > 1e-20f ? sum * (1 / len) : Vec3{ 0,-1,0 };
+		int id = -1;
+		for (int q : made[c]) if (M.corners[q].out.dot(sum) > 0.9999f) id = q;
+		if (id < 0) { id = static_cast<int>(M.corners.size()); made[c].push_back(id); M.corners.push_back({ was[c].at, sum, was[c].uv }); }
+		c = id;
+	}
+}
+
+template<class F> static void add_models(json::JSON& world, F read_material)
+{
+	g_problems.clear();
+	if (!world.hasKey("models")) return;
+	std::map<std::string, std::vector<std::shared_ptr<Texture>>> pictures;		// a file that's used twice needs them once
+	for (auto& j : world["models"].ArrayRange()) {
+		const auto t0 = std::chrono::steady_clock::now();
+		const std::string file = j["file"].ToString();
+		auto problem = [&](const std::string& s) { g_problems.push_back("Model " + file + ": " + s); SDL_Log("%s", g_problems.back().c_str()); };
+		Model M; std::string why;
+		if (!load_model("models/" + file, static_cast<size_t>(std::max(json_num(j, "most", MODEL_MOST), 1.0f)), M, why)) { problem(why); continue; }
+
+		// To its size, its place, and the way it faces.
+		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+		for (const auto& t : M.tris) for (int c : t) { const Vec3& p = M.corners[c].at; lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) }; hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) }; }
+		const float longest = std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)), size = json_num(j, "size", 100);
+		if (!(longest > 0) || !(size > 0)) { problem("it has no size"); continue; }
+		Vec3 at = { 0, 100, 0 }; if (j.hasKey("s") && j["s"].length() >= 3) at.fromJSON(j["s"]);
+		const float turn = json_num(j, "turn", 180) * 0.0174533f, s = -std::sin(turn), c = -std::cos(turn), k = size / longest;
+		auto spin = [&](const Vec3& v) { return Vec3{ c * v.x + s * v.z, v.y, c * v.z - s * v.x }; };
+		const Vec3 foot = { (lo.x + hi.x) * 0.5f, hi.y, (lo.z + hi.z) * 0.5f };		// y points down
+		bool bare = j.hasKey("smooth");
+		for (auto& q : M.corners) { q.at = spin((q.at - foot) * k) + at; q.out = spin(q.out); }
+		for (const auto& t : M.tris) for (int q : t) bare |= M.corners[q].out.dot(M.corners[q].out) < 0.5f;
+		if (bare) round_off(M, json_num(j, "smooth", 40));
+
+		auto& pics = pictures[file];
+		if (pics.empty()) for (size_t p = 0; p < M.pictures.size(); p++) {
+			ModelPicture& P = M.pictures[p];
+			if (P.px.empty()) { pics.push_back(nullptr); continue; }
+			auto T = std::make_shared<Texture>();
+			T->bmWidth = static_cast<uint16_t>(P.w); T->bmHeight = static_cast<uint16_t>(P.h); T->filename = file; T->blinks = P.holes;		// so the smaller copies keep the holes
+			T->colour_mips.push_back({ P.w, P.h, std::move(P.px) });
+			build_colour_mips(*T);
+			pics.push_back(T);
+		}
+
+		// Which of its materials have edges with nothing on the other side: a leaf, a flag? You can see the back of those.
+		std::vector<bool> sheet(M.finishes.size());
+		{
+			std::map<std::array<float, 3>, int> spots; std::vector<int> spot(M.corners.size());
+			for (size_t q = 0; q < M.corners.size(); q++) { const Vec3& p = M.corners[q].at; spot[q] = spots.try_emplace({ p.x, p.y, p.z }, static_cast<int>(spots.size())).first->second; }
+			std::vector<std::pair<uint64_t, int>> edges;
+			for (size_t t = 0; t < M.tris.size(); t++) for (int n = 0; n < 3; n++) { const uint64_t a = spot[M.tris[t][n]], b = spot[M.tris[t][(n + 1) % 3]]; if (a != b) edges.push_back({ std::min(a, b) << 32 | std::max(a, b), M.finish[t] }); }
+			std::sort(edges.begin(), edges.end());
+			for (size_t e = 0; e < edges.size(); e++) if ((e == 0 || edges[e - 1].first != edges[e].first) && (e + 1 == edges.size() || edges[e + 1].first != edges[e].first)) sheet[edges[e].second] = true;
+		}
+
+		// One object for each kind of surface, whatever its colours: each is one more thing for every ray to look at.
+		Colour<float> tint = { 0,1,1,1 }; if (j.hasKey("colour") && j["colour"].length() >= 3) { if (j["colour"].length() == 3) j["colour"].append(0); tint.fromJSON(j["colour"]); }
+		const bool own = !j.hasKey("material"); const Material given = read_material(j, "material");
+		std::vector<SmoothMesh::Skin> skins; std::map<std::pair<bool, int>, std::vector<int>> kinds; std::vector<std::pair<bool, int>> kind;
+		for (const ModelFinish& f : M.finishes) {
+			SmoothMesh::Skin S;
+			S.colour = { 0, f.b * tint.b, f.g * tint.g, f.r * tint.r }; S.emit = f.emit;
+			if (f.picture >= 0) S.picture = pics[f.picture];
+			S.holes = f.holes && S.picture && S.picture->blinks;
+			S.sheet = sheet[skins.size()];
+			skins.push_back(S);
+			kind.push_back(own ? std::pair(f.metal, static_cast<int>(std::lround(std::min(std::max(f.rough, 0.0f), 1.0f) * 4))) : std::pair(false, 0));
+		}
+		if (skins.size() > 65000) { problem("it has too many materials"); continue; }
+		for (size_t t = 0; t < M.tris.size(); t++) kinds[kind[M.finish[t]]].push_back(static_cast<int>(t));
+		float area = 0; for (const auto& t : M.tris) area += 0.5f * Vec3(M.corners[t[1]].at - M.corners[t[0]].at).cross_product(M.corners[t[2]].at - M.corners[t[0]].at).length();
+		const float biggest = std::max(24.0f, std::sqrt(area / (0.43f * 20000)));		// cutting up big triangles for the light may add 20,000 or so, not millions
+		size_t drawn = 0;
+		for (const auto& [what, tris] : kinds) {
+			auto S = std::make_unique<SmoothMesh>();
+			std::vector<int> id(M.corners.size(), -1);
+			for (int t : tris) {
+				std::array<int, 3> q;
+				for (int n = 0; n < 3; n++) {
+					int& to = id[M.tris[t][n]];
+					if (to < 0) { const Model::Corner& g = M.corners[M.tris[t][n]]; to = static_cast<int>(S->corners.size()); S->corners.push_back({ g.at, g.out }); S->uv.push_back(g.uv); }
+					q[n] = to;
+				}
+				S->tris.push_back(q); S->skin.push_back(static_cast<uint16_t>(M.finish[t]));
+			}
+			S->skins = skins;
+			S->finish(biggest);
+			S->set_probes();
+			drawn += S->tris.size() - S->backs;
+			Material m = given;
+			if (own) {
+				const float rough = what.second / 4.0f, gloss = 1 - rough;
+				m.specular = what.first ? 0.3f + 0.7f * gloss : 0.8f * gloss * gloss; m.shininess = static_cast<int>(8 + 200 * gloss * gloss * gloss);
+				m.metal = what.first;
+				if (what.first && rough < 0.3f) m.reflect = rough > 0 ? 0.35f : 0.8f;		// only polished metal reflects: it costs a ray for every pixel
+			}
+			m.glass = 0; m.bump = 0;
+			const z_size_t a = create_sphere(S->middle(), S->radius(), tint, -1, UV{ 1, 1 });
+			g_objects[a].smooth = static_cast<int16_t>(g_smooth.size()); g_objects[a].material = m;
+			if (j.hasKey("shades") && !j["shades"].ToBool()) g_objects[a].shades = false;
+			g_object_desc.resize(g_objects_cnt); g_object_desc[a] = "model " + file;
+			g_smooth.push_back(std::move(S));
+		}
+		SDL_Log("model %s: %zu triangles (%zu drawn), %zu surfaces, %zu pictures, %.0f x %.0f x %.0f, %.0f ms", file.c_str(), M.tris.size(), drawn, kinds.size(), M.pictures.size(), (hi.x - lo.x) * k, (hi.y - lo.y) * k, (hi.z - lo.z) * k, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		for (const std::string& l : M.left_out) SDL_Log("model %s: left out %s", file.c_str(), l.c_str());
+	}
+}
+
 void load_world(void)
 {
 	z_size_t a = 0;
@@ -6244,6 +6427,7 @@ void load_world(void)
 		for (z_size_t k = first; k < g_objects_cnt; k++) if (g_objects[k].material.screen == 2) { g_objects[k].casts_shadows = false; g_objects[k].trim = false; }	// space: nothing to light, nothing it shades
 		if (t == 3 && j.hasKey("front_material")) g_objects[first].material = read_material(j, "front_material");
 	}
+	add_models(world, read_material);
 	// A tank sunk into flat ground: cut a hole in the ground for it, and line the pit with the ground's own picture.
 	for (size_t i = 0; i < g_tanks.size(); i++) {
 		const Tank& K = g_tanks[i];

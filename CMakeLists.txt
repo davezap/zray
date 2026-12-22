@@ -13,7 +13,7 @@ endif()
 find_package(SDL3 REQUIRED CONFIG)
 find_package(Threads REQUIRED)
 
-add_executable(zray Main.cpp engine.cpp)
+add_executable(zray Main.cpp engine.cpp model.cpp)
 target_link_libraries(zray PRIVATE SDL3::SDL3 Threads::Threads)
 if(MSVC)
   target_compile_options(zray PRIVATE /permissive-)

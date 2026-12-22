@@ -9,6 +9,7 @@ Ray_2025/
 .env
 zspace/
 textures/
+models/
 SDL3.dll
 SDL3.lib
 thumb.png

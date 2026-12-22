@@ -15,6 +15,14 @@ struct SmoothMesh
 	std::vector<std::array<int, 3>> tris;
 	TriangleTree tree;
 	Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+	// What it's painted with, for one read from a file (see add_model() in engine.cpp). Without skins it's its object's colour all over.
+	struct Skin { Colour<float> colour; std::shared_ptr<Texture> picture; float emit = 0; bool holes = false, sheet = false; };		// sheet: thin, so you can see its back
+	std::vector<Skin> skins;
+	std::vector<uint16_t> skin;				// which of them each triangle has
+	std::vector<UV> uv;						// per corner: where it is in the picture
+	std::vector<float> fine;				// per triangle: how many of the picture's texels to one unit of length
+	std::vector<int> back; size_t backs = 0;	// per triangle of a sheet: the one that's its other side, with corners of its own, as other light falls there. It isn't in the tree
+	bool holes = false;						// some skin has holes in it
 	std::vector<float> open;				// per corner: 1 = open to light from all round
 	size_t bounce = 0; bool bounced = false;	// where its corners start in g_bounce_sum
 	std::vector<uint8_t> clear;				// per active lamp, this frame: nothing that moves, and no glass ball, can come between it and the mesh; 2 = it's too far off to light the mesh at all
@@ -46,9 +54,15 @@ struct SmoothMesh
 			}
 			for (size_t k = 1; k + 1 < ids.size(); k++) tris.push_back({ ids[0], ids[k], ids[k + 1] });
 		}
+		finish(biggest);
+	}
+
+	// Once corners and tris are filled in (and for a model from a file: uv, skin and skins).
+	void finish(float biggest)
+	{
 		// Halve every edge that's too long, until none is. Two triangles agree about the edge they share, so no gaps open.
 		for (int pass = 0; pass < 8; pass++) {
-			std::map<std::pair<int, int>, int> halves; std::vector<std::array<int, 3>> next; bool any = false;
+			std::map<std::pair<int, int>, int> halves; std::vector<std::array<int, 3>> next; std::vector<uint16_t> next_skin; bool any = false;
 			auto half = [&](int a, int b) {
 				const Vec3 d = corners[a].at - corners[b].at;
 				if (d.length() <= biggest) return -1;
@@ -56,9 +70,12 @@ struct SmoothMesh
 				if (it != halves.end()) return it->second;
 				const Corner &p = corners[key.first], &q = corners[key.second], m = { (p.at + q.at) * 0.5f, (p.out + q.out).unitary() };
 				corners.push_back(m);
+				if (!uv.empty()) { const UV a = uv[key.first], b = uv[key.second]; UV c; c.u = (a.u + b.u) * 0.5f; c.v = (a.v + b.v) * 0.5f; uv.push_back(c); }
 				return halves[key] = static_cast<int>(corners.size()) - 1;
 			};
-			for (const auto& t : tris) {
+			for (size_t n = 0; n < tris.size(); n++) {
+				if (!skin.empty()) next_skin.resize(next.size(), n ? skin[n - 1] : 0);
+				const auto& t = tris[n];
 				const int m[3] = { half(t[0], t[1]), half(t[1], t[2]), half(t[2], t[0]) };
 				const int cut = (m[0] >= 0) + (m[1] >= 0) + (m[2] >= 0);
 				if (!cut) { next.push_back(t); continue; }
@@ -70,30 +87,77 @@ struct SmoothMesh
 				const int a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3], bc = m[(k + 1) % 3], ca = m[(k + 2) % 3];
 				next.push_back({ a, b, bc }); next.push_back({ a, bc, ca }); next.push_back({ ca, bc, c });
 			}
+			if (!skin.empty()) { next_skin.resize(next.size(), skin.back()); skin.swap(next_skin); }
 			tris.swap(next);
 			if (!any) break;
 		}
 		std::vector<Tri> all;
 		for (const auto& t : tris) all.push_back({ corners[t[0]].at, corners[t[1]].at, corners[t[2]].at });
-		while (!all.empty() && static_cast<int>(all.size()) <= TRI_LANES) { all.push_back(all.back()); tris.push_back(tris.back()); }		// the tree wants more than one block
+		while (!all.empty() && static_cast<int>(all.size()) <= TRI_LANES) { all.push_back(all.back()); tris.push_back(tris.back()); if (!skin.empty()) skin.push_back(skin.back()); }		// the tree wants more than one block
 		tree.build(all);
+		back.clear(); backs = 0;
+		if (std::any_of(skins.begin(), skins.end(), [](const Skin& k) { return k.sheet; })) {
+			const size_t n = tris.size(); back.assign(n, -1);
+			std::vector<int> other(corners.size(), -1);
+			for (size_t t = 0; t < n; t++) {
+				if (!skins[skin[t]].sheet) continue;
+				std::array<int, 3> q = { tris[t][0], tris[t][2], tris[t][1] };
+				for (int& k : q) { if (other[k] < 0) { other[k] = static_cast<int>(corners.size()); const Corner was = corners[k]; const UV at = uv[k]; corners.push_back({ was.at, was.out * -1 }); uv.push_back(at); } k = other[k]; }
+				back[t] = static_cast<int>(tris.size()); tris.push_back(q); skin.push_back(static_cast<uint16_t>(skin[t]));
+			}
+			backs = tris.size() - n;
+		}
 		for (const Corner& c : corners) {
 			lo = { std::min(lo.x, c.at.x), std::min(lo.y, c.at.y), std::min(lo.z, c.at.z) };
 			hi = { std::max(hi.x, c.at.x), std::max(hi.y, c.at.y), std::max(hi.z, c.at.z) };
 		}
 		open.assign(corners.size(), 1.0f);
+		holes = false;
+		for (const Skin& k : skins) holes |= k.holes;
+		if (skins.empty()) return;
+		fine.assign(tris.size(), 0.0f);
+		for (size_t n = 0; n < tris.size(); n++) if (const Texture* T = skins[skin[n]].picture.get()) {
+			const auto& t = tris[n]; const UV a = uv[t[0]], b = uv[t[1]], c = uv[t[2]];
+			const float area = Vec3(corners[t[1]].at - corners[t[0]].at).cross_product(corners[t[2]].at - corners[t[0]].at).length(), on = std::fabs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v)) * T->bmWidth * T->bmHeight;
+			fine[n] = std::sqrt(on / std::max(area, 1e-12f));
+		}
 	}
 	Vec3 middle() const { return (lo + hi) * 0.5f; }
 	float radius() const { float r2 = 0; for (const Corner& c : corners) { const Vec3 d = c.at - middle(); r2 = std::max(r2, d.dot(d)); } return std::sqrt(r2) + 0.01f; }
 
+	// Calls f with each triangle whose box, seen from above, comes within `wide` of (x, z), between heights `top` and `bottom`.
+	template<class F> void near_spot(float x, float z, float wide, float top, float bottom, F f, int node = 0) const
+	{
+		if (node < 0) { for (int l = 0; l < TRI_LANES; l++) if (const int t = tree.ids[static_cast<size_t>(~node) * TRI_LANES + l]; t >= 0) f(tris[t]); return; }
+		const TreeNode& N = tree.nodes[node];
+		for (int s = 0; s < 2; s++) if (N.lo[s][0] <= x + wide && N.hi[s][0] >= x - wide && N.lo[s][2] <= z + wide && N.hi[s][2] >= z - wide && N.lo[s][1] <= bottom && N.hi[s][1] >= top) near_spot(x, z, wide, top, bottom, f, N.kid[s]);
+	}
+
 	// How far along r the nearest triangle closer than R is, and which. 0 = none. (Not one closer than a hair: a ray that starts on it.)
 	float hit(const Vec3& o, const Vec3& r, float R, float& which) const
 	{
-		int block = -1;
-		const float t = tree.walk<false, true>(o, r, 0.02f, R, &block);
-		if (block < 0) return 0;
-		which = static_cast<float>(tree.which(block, o, r, t));
-		return t;
+		float from = 0.02f;
+		for (int tries = 0; tries < 16; tries++) {
+			int block = -1;
+			const float t = tree.walk<false, true>(o, r, from, R, &block);
+			if (block < 0) return 0;
+			int tri = tree.which(block, o, r, t);
+			if (!back.empty() && back[tri] >= 0) {
+				const auto& q = tris[tri]; const Vec3 a = corners[q[0]].at;
+				if (Vec3(corners[q[1]].at - a).cross_product(corners[q[2]].at - a).dot(r) > 0) tri = back[tri];
+			}
+			which = static_cast<float>(tri);
+			if (!holes || !hole_at(tri, o + r * t)) return t;
+			from = t + 0.01f;		// through a hole in it: on to what's behind
+		}
+		return 0;
+	}
+	bool hole_at(int tri, const Vec3& p) const
+	{
+		const Skin& K = skins[skin[tri]];
+		if (!K.holes || !K.picture) return false;
+		const UV at = uv_at(spot(static_cast<float>(tri), pack(tri, p)));
+		return K.picture->get_sized(at.u, at.v, 1).a < 128;
 	}
 	// Does it touch the line from o to o + r, give or take `wide`? Its box, that is.
 	bool near_line(const Vec3& o, const Vec3& r, float wide) const
@@ -136,6 +200,27 @@ struct SmoothMesh
 		const int q = static_cast<int>(v); const float b = (q >> 12) / 4095.0f, c = (q & 4095) / 4095.0f;
 		return { tris[static_cast<int>(u)].data(), { std::max(1 - b - c, 0.0f), b, c } };
 	}
+	UV uv_at(const Spot& s) const { UV r; for (int k = 0; k < 3; k++) { r.u += uv[s.at[k]].u * s.w[k]; r.v += uv[s.at[k]].v * s.w[k]; } return r; }
+	const Skin& skin_of(float u) const { return skins[skin[static_cast<int>(u)]]; }
+	// Its picture's colour there. `wide`: how much of the surface a pixel of the screen covers, across.
+	Colour<BYTE> texel(float u, float v, float wide) const { const UV at = uv_at(spot(u, v)); return skin_of(u).picture->get_sized(at.u, at.v, wide * fine[static_cast<int>(u)]); }
+
+	// Bounced light on a big mesh: for every corner it would take minutes, and it hardly changes from one to the next. So
+	// it's worked out at a few places in the box round the mesh, for light coming from each of the six sides, and blended.
+	int across[3] = { 0, 0, 0 }; Vec3 probe0 = { 0,0,0 }, probe_step = { 1,1,1 };		// how many places each way (0: every corner instead)
+	void set_probes()
+	{
+		const float L[3] = { lo.x, lo.y, lo.z }, H[3] = { hi.x, hi.y, hi.z }; float from[3], step[3];
+		for (int k = 0; k < 3; k++) {
+			const float in = std::min(3.0f, (H[k] - L[k]) / 4), size = H[k] - L[k] - 2 * in;		// a little inside it, so clear of the floor it stands on
+			across[k] = std::min(2 + static_cast<int>(size / 80), 6);
+			from[k] = L[k] + in; step[k] = std::max(size / (across[k] - 1), 1e-3f);
+		}
+		probe0 = { from[0], from[1], from[2] }; probe_step = { step[0], step[1], step[2] };
+	}
+	size_t probes() const { return static_cast<size_t>(across[0]) * across[1] * across[2]; }
+	Vec3 probe(size_t n) const { const int x = static_cast<int>(n % across[0]), y = static_cast<int>(n / across[0] % across[1]), z = static_cast<int>(n / across[0] / across[1]); return { probe0.x + x * probe_step.x, probe0.y + y * probe_step.y, probe0.z + z * probe_step.z }; }
+	size_t bounce_cells() const { return across[0] ? probes() * 6 : corners.size(); }
 	Vec3 inwards(float u, float v) const { const Spot s = spot(u, v); return (corners[s.at[0]].out * -s.w[0] - corners[s.at[1]].out * s.w[1] - corners[s.at[2]].out * s.w[2]).unitary(); }
 	float openness(float u, float v) const { const Spot s = spot(u, v); return open[s.at[0]] * s.w[0] + open[s.at[1]] * s.w[1] + open[s.at[2]] * s.w[2]; }
 	void forget(size_t lamp) { if (lamp < seen.size() && seen[lamp]) for (size_t k = 0; k < corners.size(); k++) seen[lamp][k].store(0, std::memory_order_relaxed); }

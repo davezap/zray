@@ -125,6 +125,9 @@
 		{ "wall": 12, "at": [ 0.5, 0.4 ], "width": 230, "cast": 0.35, "reach": 400, "text": "<  EXIT|    GALLERY  >", "colour": "red", "colour2": "pink" } ],
 	"lifts": [ { "name": "deck 7", "room": "lift deck 7", "at": [ -3580, 646 ], "turn": 0, "bands": "lift deck 7 band" },
 		{ "name": "shuttle dock", "room": "lift dock", "at": [ -3580, 872 ], "turn": 180, "bands": "lift dock band" } ],
+	"models": [
+		{ "file": "plant.glb", "s": [ -3867, 100, 1377 ], "size": 115, "turn": 200 }
+	],
 	"places": [
 		{ "name": "the starting room", "s": [ 0, 0, -300 ], "turn": 0, "tilt": 0 },
 		{ "name": "outdoors", "s": [ 930, 0, -4780 ], "turn": 335, "tilt": 3 },

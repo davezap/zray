@@ -138,10 +138,9 @@ struct SmoothMesh
 	{
 		float from = 0.02f;
 		for (int tries = 0; tries < 16; tries++) {
-			int block = -1;
-			const float t = tree.walk<false, true>(o, r, from, R, &block);
-			if (block < 0) return 0;
-			int tri = tree.which(block, o, r, t);
+			int tri = -1;
+			const float t = tree.walk<false, true>(o, r, from, R, &tri);
+			if (tri < 0) return 0;
 			if (!back.empty() && back[tri] >= 0) {
 				const auto& q = tris[tri]; const Vec3 a = corners[q[0]].at;
 				if (Vec3(corners[q[1]].at - a).cross_product(corners[q[2]].at - a).dot(r) > 0) tri = back[tri];

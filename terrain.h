@@ -19,8 +19,8 @@ struct TreeNode { float lo[2][3], hi[2][3]; int kid[2]; int spare[2]; };	// kid:
 struct WideNode { float x0[TRI_LANES], x1[TRI_LANES], y0[TRI_LANES], y1[TRI_LANES], z0[TRI_LANES], z1[TRI_LANES]; int kid[TRI_LANES]; };	// up to 8 boxes, to test all at once
 const float TRI_EDGE = 1e-4f;	// triangles overlap by this much, so no ray slips between two
 
-// Nearest of a block's triangles between tmin and R, or R if none. Both sides count. (Moller and Trumbore's test.)
-static inline float block_nearest(const TriBlock& B, const Vec3& o, const Vec3& r, float tmin, float R)
+// Nearest of a block's triangles between tmin and R, or R if none; `lane` gets which one. Both sides count. (Moller and Trumbore's test.)
+static inline float block_nearest(const TriBlock& B, const Vec3& o, const Vec3& r, float tmin, float R, int* lane = nullptr)
 {
 	for (int k = 0; k < TRI_LANES; k++) {
 		const float hx = r.y * B.bz[k] - r.z * B.by[k], hy = r.z * B.bx[k] - r.x * B.bz[k], hz = r.x * B.by[k] - r.y * B.bx[k];
@@ -33,13 +33,13 @@ static inline float block_nearest(const TriBlock& B, const Vec3& o, const Vec3& 
 		const float v = ((r.x * qx + r.y * qy) + r.z * qz) * inv;
 		if (!(v >= -TRI_EDGE) || !(u + v <= 1 + TRI_EDGE)) continue;
 		const float t = ((B.bx[k] * qx + B.by[k] * qy) + B.bz[k] * qz) * inv;
-		if (t > tmin && t < R) R = t;
+		if (t > tmin && t < R) { R = t; if (lane) *lane = k; }
 	}
 	return R;
 }
 
 #ifdef ZRAY_SIMD
-ZRAY_FN static inline float block_nearest_simd(const TriBlock& B, const Vec3& o, const Vec3& r, float tmin, float R)
+ZRAY_FN static inline float block_nearest_simd(const TriBlock& B, const Vec3& o, const Vec3& r, float tmin, float R, int* lane = nullptr)
 {
 	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ax = vld(B.ax), ay = vld(B.ay), az = vld(B.az), bx = vld(B.bx), by = vld(B.by), bz = vld(B.bz);
 	const vf hx = vsub(vmul(ry, bz), vmul(rz, by)), hy = vsub(vmul(rz, bx), vmul(rx, bz)), hz = vsub(vmul(rx, by), vmul(ry, bx));
@@ -55,7 +55,7 @@ ZRAY_FN static inline float block_nearest_simd(const TriBlock& B, const Vec3& o,
 	unsigned bits = vbits(m);
 	if (!bits) return R;
 	alignas(64) float T[ZRAY_SIMD]; vst(T, t);
-	for (; bits; bits &= bits - 1) R = std::min(R, T[std::countr_zero(bits)]);
+	for (; bits; bits &= bits - 1) if (const int k = std::countr_zero(bits); T[k] < R) { R = T[k]; if (lane) *lane = k; }
 	return R;
 }
 #endif
@@ -184,8 +184,8 @@ struct TriangleTree
 #endif
 
 	// Distance to the nearest triangle between tmin and R, or R if there's none. ANY: any of them will do.
-	// WHICH: also which block it's in (which() tells you the triangle).
-	template<bool ANY, bool WHICH = false> float walk(const Vec3& o, const Vec3& r, float tmin, float R, int* block = nullptr) const
+	// WHICH: also which triangle it is.
+	template<bool ANY, bool WHICH = false> float walk(const Vec3& o, const Vec3& r, float tmin, float R, int* triangle = nullptr) const
 	{
 		if (wide.empty()) return R;
 		auto flip = [](float x) { return 1 / (std::fabs(x) < 1e-20f ? 1e-20f : x); };
@@ -193,13 +193,14 @@ struct TriangleTree
 		struct Wait { int node; float in; } stack[256]; int depth = 0, at = 0;
 		for (;;) {
 			if (at < 0) {
+				int lane = 0;
 #ifdef ZRAY_SIMD
-				const float t = g_use_simd ? block_nearest_simd(blocks[~at], o, r, tmin, R) : block_nearest(blocks[~at], o, r, tmin, R);
+				const float t = g_use_simd ? block_nearest_simd(blocks[~at], o, r, tmin, R, WHICH ? &lane : nullptr) : block_nearest(blocks[~at], o, r, tmin, R, WHICH ? &lane : nullptr);
 #else
-				const float t = block_nearest(blocks[~at], o, r, tmin, R);
+				const float t = block_nearest(blocks[~at], o, r, tmin, R, WHICH ? &lane : nullptr);
 #endif
 				if (ANY && t < R) return t;
-				if constexpr (WHICH) if (t < R) *block = ~at;
+				if constexpr (WHICH) if (t < R) *triangle = ids[static_cast<size_t>(~at) * TRI_LANES + lane];
 				R = t;
 			}
 			else {
@@ -222,21 +223,6 @@ struct TriangleTree
 			do { if (!depth) return R; depth--; } while (stack[depth].in >= R);
 			at = stack[depth].node;
 		}
-	}
-
-	// The triangle in this block that the ray meets nearest to t along it.
-	int which(int block, const Vec3& o, const Vec3& r, float t) const
-	{
-		const TriBlock& B = blocks[block]; int best = -1; float off = 1e30f;
-		for (int k = 0; k < TRI_LANES; k++) {
-			const int id = ids[static_cast<size_t>(block) * TRI_LANES + k];
-			if (id < 0) continue;
-			TriBlock one = {};
-			one.px[0] = B.px[k]; one.py[0] = B.py[k]; one.pz[0] = B.pz[k]; one.ax[0] = B.ax[k]; one.ay[0] = B.ay[k]; one.az[0] = B.az[k]; one.bx[0] = B.bx[k]; one.by[0] = B.by[k]; one.bz[0] = B.bz[k];
-			const float s = block_nearest(one, o, r, 0, 1e30f);
-			if (std::fabs(s - t) < off || best < 0) { off = std::fabs(s - t); best = id; }
-		}
-		return best;
 	}
 };
 

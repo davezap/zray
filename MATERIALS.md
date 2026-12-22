@@ -991,3 +991,23 @@ Milliseconds a frame, best of two runs each or more, desktop:
 A 194,400-triangle ring took half a second to load, and ran at about 30 ms a frame. A file that's damaged, too big, or
 squeezed with Draco is refused with a reason on screen. handover\bench\models_t tries 2,940 damaged files: none crashed it,
 and none took over 0.12 seconds.
+
+### 33. Quicker curved meshes and models (22 Dec 2026)
+
+When a ray hit a smooth mesh, the tree of boxes gave the distance and which group of 8 triangles it was in. All 8 were then
+tested again, one at a time, to find which one. Now it's noted when it's found. The distances and triangles are the same on
+every ray that was recorded and compared, and in the pictures only the stars, the water and the consoles differ, which move.
+
+Milliseconds a frame, two runs each, turn about, desktop:
+
+| | Before | Now |
+|---|---|---|
+| Beside a shuttle engine | 25.4, 25.5 | 21.1, 21.0 |
+| An engine's front | 24.8, 24.8 | 24.0, 23.7 |
+| Shuttle dock | 26.9, 26.9 | 26.3, 26.2 |
+| The plant, close | 32.6, 32.6 | 28.9, 28.3 |
+| Outdoors | 23.2, 23.2 | 23.2, 23.1 |
+
+This came out of comparing zRay's tree with tinybvh (github.com/jbikker/tinybvh). Dave decided to keep zRay's own: tinybvh
+was about 1 ms a frame slower outdoors, and no quicker than this on meshes. It builds its tree far faster, which would only
+matter for models of around a million triangles.

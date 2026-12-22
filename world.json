@@ -129,7 +129,7 @@
 		{ "name": "the starting room", "s": [ 0, 0, -300 ], "turn": 0, "tilt": 0 },
 		{ "name": "outdoors", "s": [ 930, 0, -4780 ], "turn": 335, "tilt": 3 },
 		{ "name": "the Cornell room", "s": [ -600, 0, -1230 ], "turn": 180, "tilt": 0 },
-		{ "name": "the sphere room", "s": [ -760, 0, -700 ], "turn": 310, "tilt": -8 },
+		{ "name": "the sphere room", "s": [ -795, 0, -625 ], "turn": 310, "tilt": -8 },
 		{ "name": "the planetarium", "s": [ -2300, 0, -344 ], "turn": 270, "tilt": 10 },
 		{ "name": "the starship corridor", "s": [ -3590, 0, 330 ], "turn": 180, "tilt": 0 },
 		{ "name": "cargo bay 2", "s": [ -3330, 0, -1390 ], "turn": 195, "tilt": 6 },

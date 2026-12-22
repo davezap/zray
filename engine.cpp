@@ -161,8 +161,18 @@ std::atomic<bool> gatm_threads_exit_now(false);
 // std::atomic::wait/notify (C++20) map to WaitOnAddress/WakeByAddress on Windows (futex on Linux).
 std::atomic<uint32_t> gatm_frame_gen(0);
 std::atomic<int> gatm_threads_busy(0);
+const int TILE_SIZE = 40;				// pixels
 std::atomic<uint32_t> gatm_frame_done(0);
 std::atomic<int> gatm_next_tile(0);
+// Slowest tiles first. Each tile is timed, and the next frame hands them out in that order, so what's left at the end of a
+// frame is quick ones: nobody waits for one slow tile that started last.
+std::vector<int> g_tile_order;			// which tile is handed out when
+std::vector<uint32_t> g_tile_took;		// per tile: how long it took last time, in ticks of SDL_GetPerformanceCounter()
+static void order_tiles(size_t n)
+{
+	if (g_tile_order.size() != n) { g_tile_order.resize(n); for (size_t k = 0; k < n; k++) g_tile_order[k] = static_cast<int>(k); g_tile_took.assign(n, 0); return; }
+	std::sort(g_tile_order.begin(), g_tile_order.end(), [](int a, int b) { return g_tile_took[a] != g_tile_took[b] ? g_tile_took[a] > g_tile_took[b] : a < b; });
+}
 
 // Double buffering (OPT 7): threads render frame N+1 into one buffer while the caller of main_loop()
 // copies frame N (the other buffer) to the window, draws the overlay and presents.
@@ -420,6 +430,7 @@ void main_loop(ScreenPixel* src_pixels)
 
 	g_frame_kick_ticks = SDL_GetTicks();
 	// Start the frame: reset the tile counter and the busy count, then wake every thread at once.
+	order_tiles(static_cast<size_t>(SCREEN_WIDTH / TILE_SIZE) * (SCREEN_HEIGHT / TILE_SIZE));
 	gatm_next_tile.store(0);
 	gatm_frame_done.store(0);
 	gatm_threads_busy.store(static_cast<int>(g_threads_allocated));
@@ -588,7 +599,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		gtl_camera = g_camera;
 
 		const auto grid = std::make_unique<ReflGrid>();
-		const int TILE = 40, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
+		const int TILE = TILE_SIZE, tilesX = SCREEN_WIDTH / TILE, tilesY = SCREEN_HEIGHT / TILE;
 		const bool tiled = gro_screen_divisor == 1 && !g_option_antialias;	// light and fog a whole tile at once (otherwise trace() does it)
 		if (tiled) { fog_px.resize(static_cast<size_t>(TILE) * TILE); hits.resize(fog_px.size()); }
 
@@ -635,8 +646,10 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		};
 
 		for (;;) {
-		int t = gatm_next_tile.fetch_add(1, std::memory_order_relaxed);
-		if (t >= tilesX * tilesY) break;
+		const int turn = gatm_next_tile.fetch_add(1, std::memory_order_relaxed);
+		if (turn >= tilesX * tilesY) break;
+		const int t = g_tile_order[turn];
+		const Uint64 began = SDL_GetPerformanceCounter();
 		int Xmin = -(SCREEN_WIDTH / 2) + (t % tilesX) * TILE, Xmax = Xmin + TILE;
 		int Ymin = -(SCREEN_HEIGHT / 2) + (t / tilesX) * TILE, Ymax = Ymin + TILE;
 		start_tile(Xmin, Ymin, TILE);
@@ -720,6 +733,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
 		}
+		g_tile_took[t] = static_cast<uint32_t>(SDL_GetPerformanceCounter() - began);
 		} // OPT tile loop
 		
 		for (int i = 0; i < EXPO_BINS; i++) if (meter[i]) g_meter[i].fetch_add(meter[i], std::memory_order_relaxed);

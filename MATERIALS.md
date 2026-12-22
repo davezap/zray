@@ -1081,3 +1081,30 @@ Milliseconds a frame, two runs each, turn about, desktop:
 | In the lift, door open on the whale | 16.0, 16.0 | 15.6, 15.9 |
 | In the lift, door open on the dock | 17.4, 17.8 | 17.2, 17.4 |
 | The corridor | 34.2, 33.6 | 34.2, 34.6 |
+
+### 37. Slowest tiles first (22 Dec 2026)
+
+The screen is cut into 576 tiles, and each thread takes the next one when it's free. They went out from the top left to the
+bottom right, so a slow one could start last, with every other thread waiting for it. Dave's idea: time every tile, and hand
+them out slowest first on the next frame. What's left at the end is quick ones. See `order_tiles()`.
+
+A typical tile takes about 1 ms indoors and 0.4 to 0.7 outdoors. The slowest one takes 2 to 15 ms, up to 44% of a frame, but
+it starts early now, so it fits and there's no need to split it. With a lot of sky, one of the slowest tiles was the last
+to finish in every frame, as the ground is at the bottom.
+
+Milliseconds, desktop, old and new turn about in one run (quarter of frames were quicker than this). "Wait" is how long a
+thread sits idle at the end of a frame, on average:
+
+| | Frame before | Now | Wait before | Now |
+|---|---|---|---|---|
+| Starting room | 35.3 | 35.2 | 0.45 | 0.29 |
+| Outdoors | 22.4 | 22.4 | 0.28 | 0.18 |
+| Outdoors, mostly sky | 15.4 | 14.7 | 1.02 | 0.17 |
+| The same, turning | 15.0 | 14.3 | 0.89 | 0.13 |
+| Sphere room | 33.3 | 32.8 | 0.81 | 0.20 |
+| Planetarium | 11.1 | 10.6 | 0.78 | 0.12 |
+| Planetarium, turning | 11.4 | 10.8 | 0.85 | 0.12 |
+| Corridor | 31.7 | 30.7 | 1.35 | 0.05 |
+| Cargo bay 2 (half of frames quicker) | 27.6 | 26.8 | 1.31 | 0.22 |
+
+The picture is the same, pixel for pixel, with the clock held still.

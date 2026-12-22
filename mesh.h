@@ -190,6 +190,14 @@ struct SmoothMesh
 		const int RAYS = 24;
 		const Vec3 p = o + r, way = r * (1 / r_len), a = (std::fabs(way.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(way).unitary(), b = way.cross_product(a);
 		int hidden = 0;
+#ifdef ZRAY_SIMD
+		if (g_use_simd) {
+			static const auto turn = [] { std::array<std::array<float, 2>, RAYS> t; for (int k = 0; k < RAYS; k++) { const float q = std::sqrt((k + 0.5f) / RAYS), th = k * 2.399963f; t[k] = { q * std::cos(th), q * std::sin(th) }; } return t; }();
+			TriangleTree::Beam B; B.n = RAYS;
+			for (int k = 0; k < RAYS; k++) { const Vec3 d = o + a * (lamp * turn[k][0]) + b * (lamp * turn[k][1]) - p; B.x[k] = d.x; B.y[k] = d.y; B.z[k] = d.z; }
+			return static_cast<float>(tree.hidden(p, B, 1e-6f)) / RAYS;
+		}
+#endif
 		for (int k = 0; k < RAYS; k++) {
 			const float q = lamp * std::sqrt((k + 0.5f) / RAYS), th = k * 2.399963f;
 			hidden += tree.walk<true>(p, o + a * (q * std::cos(th)) + b * (q * std::sin(th)) - p, 1e-6f, 1.0f) < 1.0f;

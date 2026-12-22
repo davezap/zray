@@ -1243,7 +1243,13 @@ struct ShadowMask {
 	std::vector<const Tube*> tubes;		// the ones that shade any of this. Empty = none, or more than 64: then they're tested like the rest
 	std::vector<uint64_t> tubes_at;		// per 8 x 8 cells: a bit for each of `tubes`
 	std::vector<uint64_t> tubes_only;	// 1 bit per cell: nothing but cylinders (and smooth meshes) hides any of the lamp from here
+	// For the sun, which moves and shines on big things, it's filled in a patch at a time, as each is first seen.
+	static const int PATCH = 16;		// cells, each way
+	int patches = 0;					// across. 0 = all of it was done at once
+	std::vector<std::atomic<uint8_t>> done;		// per patch: 0 = not yet, 1 = somebody's at it, 2 = yes
 	void clear() {
+		if (state.load() == 0) return;
+		if (patches) { state.store(0); return; }		// it'll be wanted again next frame, so keep the memory. ready_mask() wipes it
 		state.store(0); exact = false; lit.clear(); lit.shrink_to_fit(); edge.clear(); edge.shrink_to_fit(); curved.clear(); curved.shrink_to_fit();
 		tubes.clear(); tubes.shrink_to_fit(); tubes_at.clear(); tubes_at.shrink_to_fit(); tubes_only.clear(); tubes_only.shrink_to_fit();
 	}
@@ -1535,12 +1541,105 @@ static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const
 	gatm_bake_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// 1 = lit, 0 = shadowed (by static casters), -1 = near an edge: trace it. u, v are in [0, 1].
+// The sun's: nothing is worked out yet, only made ready for it.
+static void ready_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face)
+{
+	M.resU = std::max(1, static_cast<int>(std::ceil(face->dA_len / g_shadow_texel)));
+	M.resV = std::max(1, static_cast<int>(std::ceil(face->dB_len / g_shadow_texel)));
+	const size_t cells = static_cast<size_t>(M.resU) * M.resV;
+	M.lit.assign((cells + 63) / 64, 0); M.edge.assign(M.lit.size(), 0);
+	bool bent = false;
+	if (g_light_shadowers[li].lamp > 0) for (auto* sp : g_light_shadowers[li].st_spheres) bent |= sp->smooth >= 0;
+	if (bent) M.curved.assign(cells, 0); else M.curved.clear();
+	M.exact = bent && scatter_live(*face);		// (as in bake_mask)
+	M.patches = (M.resU + ShadowMask::PATCH - 1) / ShadowMask::PATCH;
+	const size_t n = static_cast<size_t>(M.patches) * ((M.resV + ShadowMask::PATCH - 1) / ShadowMask::PATCH);
+	if (M.done.size() != n) M.done = std::vector<std::atomic<uint8_t>>(n);
+	for (auto& d : M.done) d.store(0, std::memory_order_relaxed);
+}
+static void bake_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos, int pi, int pj)
+{
+	const int P = ShadowMask::PATCH, i0 = pi * P, j0 = pj * P, i1 = std::min(i0 + P, M.resU), j1 = std::min(j0 + P, M.resV);
+	const float lamp = g_light_shadowers[li].lamp;
+	BYTE state[(P + 2) * (P + 2)];		// with the cells next to it all round, as they say where the edges are
+	auto at = [&](int i, int j) -> BYTE& { return state[(j - j0 + 1) * (P + 2) + i - i0 + 1]; };
+	const int a0 = std::max(i0 - 1, 0), a1 = std::min(i1 + 1, M.resU), b0 = std::max(j0 - 1, 0), b1 = std::min(j1 + 1, M.resV);
+	auto spot = [&](float i, float j) { const float u = i / M.resU, v = j / M.resV; return face->tube >= 0 ? g_tubes[face->tube].point(u, v) : face->s + face->dA * u + face->dB * v; };
+	// Which things could come between the lamp and any of it? Mostly none, or very few.
+	const LightLists& L = g_light_shadowers[li];
+	thread_local std::vector<const ShadowPlane*> planes; thread_local std::vector<const ZRay_Object*> balls;
+	planes.clear(); balls.clear();
+	const bool few = lamp > 0 && face->tube < 0;
+	if (few) {
+		const Vec3 mid = spot((a0 + a1) * 0.5f, (b0 + b1) * 0.5f), to = lpos - mid; const float wide = Vec3(spot(static_cast<float>(a0), static_cast<float>(b0)) - mid).length() + Vec3(spot(static_cast<float>(a1), static_cast<float>(b0)) - mid).length(), far_ = to.length(), spread = (lamp + wide) / far_ * 1.01f;
+		const Vec3 way = to * (1 / far_);
+		auto near_it = [&](const Vec3& c, float R) {
+			const Vec3 d = c - mid; const float t = d.dot(way), all = R + wide + 1;
+			if (t < -all) return false;
+			const float reach = all + (t + all) * spread; const Vec3 off = d - way * t;
+			return off.dot(off) <= reach * reach;
+		};
+		for (const ShadowPlane& P : L.st_planes) if (P.obj != face && near_it(P.obj->s + P.obj->dA * 0.5f + P.obj->dB * 0.5f, (P.obj->dA.length() + P.obj->dB.length()) * 0.5f)) planes.push_back(&P);
+		for (auto* sp : L.st_spheres_for(face)) if (sp != face && near_it(sp->s, std::sqrt(sp->radius_squared))) balls.push_back(sp);
+	}
+	else for (auto* sp : L.st_spheres) if (sp->smooth >= 0) balls.push_back(sp);
+	bool hill = few && L.hill && !face->indoors;		// could the hills be in the way?
+	if (hill) {
+		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+		for (int c = 0; c < 4; c++) { const Vec3 p = spot(static_cast<float>(c & 1 ? a1 : a0), static_cast<float>(c & 2 ? b1 : b0)); lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) }; hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) }; }
+		hill = g_ground.tree.near_way((lo + hi) * 0.5f - Vec3{ 0, 1.5f, 0 }, (hi - lo) * 0.5f + Vec3{ 0.1f, 0.1f, 0.1f }, g_sun);
+		if (!hill && planes.empty() && balls.empty()) {		// in the sun, all of it. The usual thing
+			for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) { const size_t b = static_cast<size_t>(j) * M.resU + i; std::atomic_ref<uint64_t>(M.lit[b >> 6]).fetch_or(1ull << (b & 63), std::memory_order_relaxed); }
+			return;
+		}
+	}
+	auto cover = [&](const Vec3& r, float len) {		// as static_cover(), but only of those
+		const Vec3 p = lpos + r;
+		if (L.hill) {
+			if (face->indoors) { if (sun_shut_out(p, lamp / len)) return 1.0f; }
+			else if (planes.empty() && balls.empty() || !g_ground.behind_things(p, g_sun, lamp / len)) return hill && sun_behind_hill(p) ? 1.0f : 0.0f;
+		}
+		float sum = 0;
+		for (const ShadowPlane* P : planes) if ((sum += plane_cover(*P, r, lamp)) >= 1) return 1.0f;
+		for (const ZRay_Object* sp : balls) if (sp->smooth < 0) sum += sphere_cover(sp, lpos, r, len, lamp);
+		return hill && sum < 1 && sun_behind_hill(p) ? 1.0f : std::min(sum, 1.0f);
+	};
+	for (int j = b0; j < b1; j++) for (int i = a0; i < a1; i++) {
+		const Vec3 r = spot(i + 0.5f, j + 0.5f) - lpos; const float len = r.length();
+		float bent = 0;
+		if (!M.curved.empty()) {
+			for (auto* sp : balls) if (sp->smooth >= 0) bent += sphere_cover(sp, lpos, r, len, lamp);
+			std::atomic_ref<BYTE>(M.curved[static_cast<size_t>(j) * M.resU + i]).store(static_cast<BYTE>(std::lround(255 * std::min(bent, 1.0f))), std::memory_order_relaxed);
+		}
+		const float hidden = few ? cover(r, len) + bent : lamp > 0 ? static_cover(li, lpos, r, len, face, false) + bent : static_blocked(li, lpos, r, len, face);
+		at(i, j) = hidden <= 0 ? 0 : hidden >= 1 ? 1 : 2;
+	}
+	for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) {
+		const BYTE c = at(i, j); bool e = c == 2;
+		for (int y = std::max(j - 1, b0); y <= std::min(j + 1, b1 - 1) && !e; y++) for (int x = std::max(i - 1, a0); x <= std::min(i + 1, a1 - 1); x++) e |= at(x, y) != c;
+		const size_t b = static_cast<size_t>(j) * M.resU + i; const uint64_t bit = 1ull << (b & 63);
+		if (c != 1) std::atomic_ref<uint64_t>(M.lit[b >> 6]).fetch_or(bit, std::memory_order_relaxed);
+		if (e) std::atomic_ref<uint64_t>(M.edge[b >> 6]).fetch_or(bit, std::memory_order_relaxed);
+	}
+}
+// Which patch a spot is in.
+static inline size_t mask_patch(const ShadowMask& M, float u, float v) { return static_cast<size_t>(std::min(static_cast<int>(v * M.resV), M.resV - 1) / ShadowMask::PATCH) * M.patches + std::min(static_cast<int>(u * M.resU), M.resU - 1) / ShadowMask::PATCH; }
+static void need_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos, float u, float v)
+{
+	const size_t n = mask_patch(M, u, v);
+	if (M.done[n].load(std::memory_order_acquire) == 2) return;
+	uint8_t expect = 0;
+	if (M.done[n].compare_exchange_strong(expect, 1)) { bake_patch(M, li, face, lpos, static_cast<int>(n % M.patches), static_cast<int>(n / M.patches)); M.done[n].store(2, std::memory_order_release); }
+	else while (M.done[n].load(std::memory_order_acquire) != 2) std::this_thread::yield();		// it takes less time than doing it as well
+}
+
+// 1 = lit, 0 = shadowed (by static casters), -1 = near an edge, or not worked out yet: trace it. u, v are in [0, 1].
 static inline int mask_lookup(const ShadowMask& M, float u, float v)
 {
 	int i = std::min(static_cast<int>(u * M.resU), M.resU - 1), j = std::min(static_cast<int>(v * M.resV), M.resV - 1);
 	size_t b = static_cast<size_t>(j) * M.resU + i;
 	uint64_t bit = 1ull << (b & 63);
+	if (M.patches && M.done[mask_patch(M, u, v)].load(std::memory_order_acquire) != 2) return -1;
 	if (M.edge[b >> 6] & bit) return -1;
 	return (M.lit[b >> 6] & bit) ? 1 : 0;
 }
@@ -1651,7 +1750,7 @@ static inline float mesh_visible(const Light* MyLS, z_size_t li, const Vec3& r, 
 		return soft ? 1 - static_cover(li, MyLS->s, d, l, o) : static_blocked(li, MyLS->s, d, l, o) ? 0.0f : 1.0f;
 	};
 	float vis = 0;
-	if (g_option_shadow_cache && lamp != 0 && g_mask_wait[lamp] == 0 && lamp < M.seen.size()) {
+	if (g_option_shadow_cache && lamp != 0 && (g_mask_wait[lamp] == 0 || MyLS->Type == 3) && lamp < M.seen.size()) {		// (at its corners for the sun even while it moves: many pixels share them, and it looks the same as when it stops)
 		const SmoothMesh::Spot s = M.spot(u, v);
 		for (int k = 0; k < 3; k++) {
 			if (s.w[k] <= 0) continue;
@@ -1680,18 +1779,20 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 #ifdef ZRAY_SOFT_REFERENCE
 	if (soft && g_soft_samples) return reference_visible(MyLS, g_light_shadowers[li].lamp, r, len, MyFace);
 #endif
-	if (g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && (MyFace->pType == 1 || MyFace->tube >= 0) && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace) && !MyFace->moving) {
+	if (g_option_shadow_cache && Lidx != 0 && (g_mask_wait[Lidx] == 0 || MyLS->Type == 3) && (MyFace->pType == 1 || MyFace->tube >= 0) && MyFace->dA_len < BIG_PLANE && MyFace->dB_len < BIG_PLANE && !is_dynamic_object(MyFace) && !MyFace->moving) {
 		ShadowMask& M = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(MyFace)];
 		int st = M.state.load(std::memory_order_acquire);
 		if (st == 0) {
 			int expect = 0;
 			if (M.state.compare_exchange_strong(expect, 1)) {
-				bake_mask(M, li, MyFace, MyLS->s);
+				if (MyLS->Type == 3) ready_mask(M, li, MyFace); else bake_mask(M, li, MyFace, MyLS->s);
 				M.state.store(2, std::memory_order_release);
 				st = 2;
 			}
 		}
+		if (st != 2 && MyLS->Type == 3) while ((st = M.state.load(std::memory_order_acquire)) != 2) std::this_thread::yield();		// (it's quick)
 		if (st == 2) {
+			if (M.patches) need_patch(M, li, MyFace, MyLS->s, u, v);
 			int m = mask_lookup(M, u, v);
 			if (soft) {
 				float vis = m < 0 && M.exact ? 1 - static_cover(li, MyLS->s, r, len, MyFace) : m < 0 ? 1 - (M.tubes.empty() ? static_cover(li, MyLS->s, r, len, MyFace, false) : masked_cover(M, li, MyLS->s, r, len, MyFace, u, v)) - M.curved_at(u, v) : static_cast<float>(m);
@@ -4012,7 +4113,7 @@ ZRAY_FN static void light_wide(ZRay_Object* face, int n, EyeHit* const* h, Lit* 
 			unsigned lit = vbits(vgt(vld(f.v), zero)) & ((1u << n) - 1), near_it = 0;
 			const int Lidx = static_cast<int>(L - g_lights.data());
 			const ShadowMask* M = nullptr;
-			if (Q.lamp > 0 && g_option_shadow_cache && Lidx != 0 && g_mask_wait[Lidx] == 0 && face->dA_len < BIG_PLANE && face->dB_len < BIG_PLANE && !is_dynamic_object(face) && !face->moving) {
+			if (Q.lamp > 0 && g_option_shadow_cache && Lidx != 0 && (g_mask_wait[Lidx] == 0 || L->Type == 3) && face->dA_len < BIG_PLANE && face->dB_len < BIG_PLANE && !is_dynamic_object(face) && !face->moving) {
 				const ShadowMask& m = *g_masks[static_cast<size_t>(Lidx) * g_objects.size() + obj_id(face)];
 				if (m.state.load(std::memory_order_acquire) == 2) M = &m;
 			}

@@ -1337,3 +1337,25 @@ look the same, to within 1 step of 255. Every view is the same with 1, 7 and 24 
 Balls stop at the trunk, and you slide round it.
 
 > **Lesson:** measure before guessing. It looked like too many leaves, but a big part was old code asking about the tree where its shadow could never fall.
+
+### 44. Changing the time of day without the lag (23 Dec 2026)
+
+Holding , or . used to throw away every shadow of the sun's each frame. It was all traced again for each pixel, and when you let go,
+everything was worked out in one go. Now it's only ever worked out where somebody looks, moving or settled:
+
+- **Leaves:** at the triangles' corners even while the sun moves, not 24 rays for every pixel.
+- **The hills' shade:** a corner of the land is worked out when a pixel first asks for it. It was all of the land, each frame, even indoors.
+- **Shadow grids of the sun:** filled in 16 x 16 cells at a time, by whichever thread first needs them. The lawn has 442,400 cells, and one thread did them all while you waited.
+- **Per patch, first:** which things could be in the way at all? Mostly none, and then it's all lit.
+- **A model's shadow:** its 24 rays to the lamp go through the tree of boxes together (`TriangleTree::hidden`). Same answers.
+
+| ms a frame | settled | changing, before | changing, now | worst after letting go, before | now |
+|---|---|---|---|---|---|
+| under the tree | 21.1 | 148 | 24 | 143 | 24 |
+| outdoor stop | 24.7 | 40 | 30 to 34 | 369 | 32 |
+| across the lawn | 21.8 | 39 to 47 | 29 to 32 | 368 | 30 |
+| start room | 28.1 | 32.5 | 28.9 | 29 | 30 |
+
+Settled pictures are the same as before, to the pixel, but for 50 pixels in the shuttle dock that differ by 1 step of 255.
+
+> **Lesson:** a test that holds a key must also move the clock. The first timings looked perfect, because the sun never moved.

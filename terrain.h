@@ -225,6 +225,82 @@ struct TriangleTree
 		}
 	}
 
+	// Could a line this way from anywhere in a box (its middle, and half its size) meet a triangle? No means no; yes means maybe.
+	bool near_way(const Vec3& mid, const Vec3& half, const Vec3& way) const
+	{
+		if (wide.empty()) return false;
+		auto flip = [](float x) { return 1 / (std::fabs(x) < 1e-20f ? 1e-20f : x); };
+		const Vec3 inv = { flip(way.x), flip(way.y), flip(way.z) };
+		int stack[256], depth = 0; stack[depth++] = 0;
+		while (depth) {
+			const WideNode& N = wide[stack[--depth]];
+			for (int k = 0; k < TRI_LANES; k++) {
+				if (N.x0[k] > 1e29f) continue;
+				const float x0 = (N.x0[k] - half.x - mid.x) * inv.x, x1 = (N.x1[k] + half.x - mid.x) * inv.x, y0 = (N.y0[k] - half.y - mid.y) * inv.y, y1 = (N.y1[k] + half.y - mid.y) * inv.y, z0 = (N.z0[k] - half.z - mid.z) * inv.z, z1 = (N.z1[k] + half.z - mid.z) * inv.z;
+				const float in = std::max(std::max(std::min(x0, x1), std::min(y0, y1)), std::max(std::min(z0, z1), 0.0f)), out = std::min(std::min(std::max(x0, x1), std::max(y0, y1)), std::max(z0, z1));
+				if (in > out * 1.00001f) continue;
+				if (N.kid[k] < 0) return true;
+				stack[depth++] = N.kid[k];
+			}
+		}
+		return false;
+	}
+#ifdef ZRAY_SIMD
+	// How many of n rays (32 at most) from one place meet a triangle between tmin and 1. They all go much the same way, as to a
+	// lamp, so they go through the tree together: a box is opened if any of them could meet it. The answer's the same as with walk().
+	struct Beam { alignas(64) float x[32], y[32], z[32]; int n = 0; };
+	ZRAY_FN int hidden(const Vec3& o, Beam& B, float tmin) const
+	{
+		if (wide.empty()) return 0;
+		auto flip = [](float x) { return 1 / (std::fabs(x) < 1e-20f ? 1e-20f : x); };
+		alignas(64) float ix[32], iy[32], iz[32];
+		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+		for (int k = 0; k < 32; k++) {
+			if (k >= B.n) { B.x[k] = B.x[0]; B.y[k] = B.y[0]; B.z[k] = B.z[0]; }
+			ix[k] = flip(B.x[k]); iy[k] = flip(B.y[k]); iz[k] = flip(B.z[k]);
+			lo = { std::min(lo.x, B.x[k]), std::min(lo.y, B.y[k]), std::min(lo.z, B.z[k]) }; hi = { std::max(hi.x, B.x[k]), std::max(hi.y, B.y[k]), std::max(hi.z, B.z[k]) };
+		}
+		// Along an axis they all go the same way on: the first that any gets in, and the last that any gets out. Along any other: do they spread wide enough by then?
+		const bool same[3] = { lo.x > 0 || hi.x < 0, lo.y > 0 || hi.y < 0, lo.z > 0 || hi.z < 0 };
+		const float L[3] = { lo.x, lo.y, lo.z }, H[3] = { hi.x, hi.y, hi.z }, O[3] = { o.x, o.y, o.z };
+		unsigned left = B.n >= 32 ? ~0u : (1u << B.n) - 1; int count = 0;
+		int stack[256], depth = 0; stack[depth++] = 0;
+		while (depth) {
+			const WideNode& N = wide[stack[--depth]];
+			const float* at0[3] = { N.x0, N.y0, N.z0 }, * at1[3] = { N.x1, N.y1, N.z1 };
+			vf from = vset(0.0f), to = vset(1.00001f);
+			for (int k = 0; k < 3; k++) if (same[k]) {
+				const vf a = vsub(vld(at0[k]), vset(O[k])), b = vsub(vld(at1[k]), vset(O[k])), p = vset(1 / L[k]), q = vset(1 / H[k]), ap = vmul(a, p), aq = vmul(a, q), bp = vmul(b, p), bq = vmul(b, q);
+				from = vmax(from, vmin(vmin(ap, aq), vmin(bp, bq))); to = vmin(to, vmax(vmax(ap, aq), vmax(bp, bq)));
+			}
+			to = vmul(to, vset(1.00001f));
+			vm on = vle(from, to);
+			for (int k = 0; k < 3; k++) if (!same[k]) {
+				const vf a = vsub(vld(at0[k]), vset(O[k] + 0.001f)), b = vsub(vld(at1[k]), vset(O[k] - 0.001f));
+				on = vand(on, vand(vle(a, vmul(vset(H[k]), to)), vge(b, vmul(vset(L[k]), to))));
+			}
+			for (unsigned bits = vbits(on); bits; bits &= bits - 1) {
+				const int k = std::countr_zero(bits);
+				if (N.x0[k] > 1e29f) continue;
+				if (N.kid[k] >= 0) { stack[depth++] = N.kid[k]; continue; }
+				unsigned meet = 0;		// the rays that go through this box
+				for (int r = 0; r < B.n; r += ZRAY_SIMD) {
+					const vf x = vld(ix + r), y = vld(iy + r), z = vld(iz + r);
+					const vf x0 = vmul(vset(N.x0[k] - o.x), x), x1 = vmul(vset(N.x1[k] - o.x), x), y0 = vmul(vset(N.y0[k] - o.y), y), y1 = vmul(vset(N.y1[k] - o.y), y), z0 = vmul(vset(N.z0[k] - o.z), z), z1 = vmul(vset(N.z1[k] - o.z), z);
+					const vf in = vmax(vmax(vmin(x0, x1), vmin(y0, y1)), vmax(vmin(z0, z1), vset(0.0f))), out = vmin(vmin(vmax(x0, x1), vmax(y0, y1)), vmin(vmax(z0, z1), vset(1.0f)));
+					meet |= vbits(vle(in, vmul(out, vset(1.00001f)))) << r;
+				}
+				for (meet &= left; meet; meet &= meet - 1) {
+					const int r = std::countr_zero(meet);
+					if (block_nearest_simd(blocks[~N.kid[k]], o, { B.x[r], B.y[r], B.z[r] }, tmin, 1.0f) < 1.0f) { left &= ~(1u << r); count++; }
+				}
+				if (!left) return count;
+			}
+		}
+		return count;
+	}
+#endif
+
 	// Rays from the eye through a small block of the screen all meet much the same triangles. So find once which groups of
 	// triangles any of them could meet, nearest first, and let each ray look through that short list, not the whole tree.
 	struct Near { std::vector<WideNode> boxes; std::vector<float> from; };		// from: nothing in these boxes, or any after them, is nearer than this
@@ -413,30 +489,30 @@ struct Ground
 		return { a, a + xs.size(), std::min(std::max((x - xs[i]) / (xs[i + 1] - xs[i]), 0.0f), 1.0f), std::min(std::max((z - zs[j]) / (zs[j + 1] - zs[j]), 0.0f), 1.0f) };
 	}
 	float y_at(float x, float z) const { const Spot s = spot(x, z); return (s.a[0].y * (1 - s.fx) + s.a[1].y * s.fx) * (1 - s.fz) + (s.b[0].y * (1 - s.fx) + s.b[1].y * s.fx) * s.fz; }
-	// The hills' own shadows, worked out at the grid corners and blended between them. Done when the sun moves.
+	// The hills' own shadows, worked out at the grid corners and blended between them. Each is worked out the first time it's
+	// asked for after the sun moves, by whichever thread wants it: there are a lot of corners, and only some are ever seen.
+	Vec3 sun_way = { 0,-1,0 }, sun_side = { 1,0,0 }, sun_top = { 0,0,1 }; float sun_wide = 0;
 	void shade_hills(const Vec3& to_sun, float sun_angle)
 	{
-		Vec3 sun = to_sun, side = Vec3{ -to_sun.z, 0, to_sun.x }.unitary(), top = side.cross_product(sun);
-		std::atomic<int> next(0);
-		const int W = static_cast<int>(xs.size()), H = static_cast<int>(zs.size());
-		auto work = [&]() {
-			for (int j; (j = next.fetch_add(1)) < H;) for (int i = 0; i < W; i++) {
-				Corner& c = corners[static_cast<size_t>(j) * W + i];
-				const Vec3 p = Vec3{ xs[i], c.y, zs[j] } + c.up * 4.0f;
-				int open = 0;
-				for (int k = 0; k < 4; k++) {	// four spots on the sun's disc
-					const float a = k * 1.5707963f + 0.6f;
-					open += tree.walk<true>(p, (to_sun + side * (std::cos(a) * sun_angle * 0.7f) + top * (std::sin(a) * sun_angle * 0.7f)).unitary(), 0.01f, 1e30f) == 1e30f;
-				}
-				c.sun = open * 0.25f;
-			}
-		};
-		std::vector<std::thread> pool;
-		for (unsigned k = 1; k < std::min(16u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
-		work();
-		for (auto& t : pool) t.join();
+		sun_way = to_sun; sun_side = Vec3{ -to_sun.z, 0, to_sun.x }.unitary(); sun_top = sun_side.cross_product(to_sun); sun_wide = sun_angle * 0.7f;
+		for (Corner& c : corners) c.sun = -1;
 	}
-	float sun_at(float x, float z) const { const Spot s = spot(x, z); return (s.a[0].sun * (1 - s.fx) + s.a[1].sun * s.fx) * (1 - s.fz) + (s.b[0].sun * (1 - s.fx) + s.b[1].sun * s.fx) * s.fz; }
+	float corner_sun(const Corner& k) const
+	{
+		std::atomic_ref<float> kept(const_cast<float&>(k.sun));
+		float s = kept.load(std::memory_order_relaxed);
+		if (s >= 0) return s;
+		const size_t n = static_cast<size_t>(&k - corners.data());
+		const Vec3 p = Vec3{ xs[n % xs.size()], k.y, zs[n / xs.size()] } + k.up * 4.0f;
+		int open = 0;
+		for (int q = 0; q < 4; q++) {	// four spots on the sun's disc
+			const float a = q * 1.5707963f + 0.6f;
+			open += tree.walk<true>(p, (sun_way + sun_side * (std::cos(a) * sun_wide) + sun_top * (std::sin(a) * sun_wide)).unitary(), 0.01f, 1e30f) == 1e30f;
+		}
+		s = open * 0.25f; kept.store(s, std::memory_order_relaxed);		// two threads may both work it out: they get the same answer
+		return s;
+	}
+	float sun_at(float x, float z) const { const Spot s = spot(x, z); return (corner_sun(s.a[0]) * (1 - s.fx) + corner_sun(s.a[1]) * s.fx) * (1 - s.fz) + (corner_sun(s.b[0]) * (1 - s.fx) + corner_sun(s.b[1]) * s.fx) * s.fz; }
 
 	// The box round everything outside that casts a shadow. Most of the land isn't behind any of it.
 	float things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };		// low x, y, z, high x, y, z

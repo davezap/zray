@@ -619,6 +619,11 @@ struct Ground
 		for (const auto& b : rooms_in) if (p.x > b[0] && p.x < b[3] && p.y > b[1] && p.y < b[4] && p.z > b[2] && p.z < b[5]) return true;
 		return false;
 	}
+	bool one_room(const Vec3& lo, const Vec3& hi) const		// is all of this box in one room?
+	{
+		for (const auto& b : rooms_in) if (lo.x > b[0] && hi.x < b[3] && lo.y > b[1] && hi.y < b[4] && lo.z > b[2] && hi.z < b[5]) return true;
+		return false;
+	}
 	bool inside(const Vec3& p) const { return on && p.z > mouth_z && (cliff.on ? p.z > cliff.z_at(p.x, p.y) || in_a_room(p) : p.y > y_at(p.x, p.z) || in_a_room(p)); }
 
 	// The mouth is the only way between inside and outside. Does a ray from p, inside, leave through it?

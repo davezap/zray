@@ -71,6 +71,13 @@ struct Optic {
 		if (edge2 > 0) { const Vec3 q = p - axis * p.dot(axis); if (const float g = std::fabs(q.length() - std::sqrt(edge2)); g < best) n = q.unitary(); }
 		return n;
 	}
+	// The narrow ground strip along each edge between two flat faces: 1 in the middle of it, 0 from `wide` away
+	float bevel(const Vec3& at, float wide) const
+	{
+		const Vec3 p = at - middle; float a = 1e30f, b = 1e30f;
+		for (int k = 0; k < n_flats; k++) { const float g = std::fabs(flats[k].d - flats[k].n.dot(p)); if (g < a) { b = a; a = g; } else if (g < b) b = g; }
+		return std::max(1 - b / wide, 0.0f);
+	}
 	static bool bend(const Vec3& I, const Vec3& N, float eta, Vec3& T)		// Snell's law. N against I; false = it's all reflected
 	{
 		const float c = -I.dot(N), k = 1 - eta * eta * (1 - c * c);

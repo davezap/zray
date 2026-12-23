@@ -394,6 +394,7 @@ struct Material
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
 	float dispersion = 0;	// how much more it bends blue than red: the difference in `glass`. 0.01 window glass, 0.03 heavy flint, more for show; 0 = no colours
+	float edge = 0;			// a prism's edges are ground, and catch the light: how bright they look
 	int screen = 0;			// 1 = a starship's screen: what's lit on it blinks (see starship.h); 2 = a window onto space at warp
 	float upright = 0;		// 0 = a flat sheet, 1 = covered in upright blades, like grass: they catch a low sun that skims a flat sheet
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
@@ -423,6 +424,7 @@ struct Material
 		bump = num("bump", bump);
 		joints = num("joints", joints);
 		glass = num("glass", glass);
+		edge = std::max(num("edge", edge), 0.0f);
 		dispersion = std::max(num("dispersion", dispersion), 0.0f);
 		blend = num("blend", 0) != 0;
 		metal = num("metal", 0) != 0;

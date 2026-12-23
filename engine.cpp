@@ -1086,7 +1086,7 @@ struct AnyPlanesSoA {	// plain geometry, for rays that start anywhere (reflectio
 AnyPlanesSoA g_asoa;
 // The few things a bundle of rays could meet: rays from close together that go much the same way, such as those one patch of
 // the screen sends through a piece of glass. Kept in the same order as the full lists, so the answer is the same (see make_bundle).
-struct RayBundle { AnyPlanesSoA planes; ViewTubes tubes; std::vector<ZRay_Object*> balls; std::vector<Vec3> ways; };
+struct RayBundle { AnyPlanesSoA planes; ViewTubes tubes; std::vector<ZRay_Object*> balls; std::vector<Vec3> ways; bool in = false; };		// in: they all start in one room
 thread_local RayBundle gtl_bundle; thread_local bool gtl_bundled = false;
 std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
 std::vector<ShadowPlanesSoA> g_lsoa_static;	// per active light, static casters only (OPT 10)
@@ -1759,8 +1759,8 @@ std::vector<Optic> g_optics;		// prisms and lenses (see optic.h)
 // green and blue. The shares add up to 1, so white stays white. A ray that's already one band isn't split again.
 bool g_option_dispersion = true;		// 1
 const int BANDS_MOST = 16;
-int g_bands = 8;
-struct Band { float off; Colour<float> share; } g_band[BANDS_MOST];		// off: where between red (-0.5) and violet (0.5) its index is
+int g_bands = 6;
+struct Band { float off; Colour<float> share, near_; } g_band[BANDS_MOST];		// off: where between red (-0.5) and violet (0.5) its index is. near_: how much a colour right at it counts for (see band_edges)
 thread_local int tl_band = -1;		// the band this thread is following now; -1 = white light
 void set_bands(int n)
 {
@@ -1768,15 +1768,16 @@ void set_bands(int n)
 	float sum[3] = { 0,0,0 };
 	for (int k = 0; k < g_bands; k++) {
 		Band& B = g_band[k];
-		if (g_bands == 3) { B.off = (k - 1) * 0.5f; B.share = { 0, k == 2 ? 1.0f : 0.0f, k == 1 ? 1.0f : 0.0f, k == 0 ? 1.0f : 0.0f }; continue; }
-		B.off = (k + 0.5f) / g_bands - 0.5f;
+		B.off = static_cast<float>(k) / (g_bands - 1) - 0.5f;
 		// The index goes up with 1 / wavelength squared (Cauchy's formula), and each colour of the screen sees a hump of wavelengths
-		const float red = 1 / (660.0f * 660), violet = 1 / (425.0f * 425), nm = 1 / std::sqrt(red + (violet - red) * (B.off + 0.5f));
+		const float red = 1 / (660.0f * 660), violet = 1 / (425.0f * 425), nm = 1 / std::sqrt(red + (violet - red) * (B.off + 0.5f)), w = k == 0 || k == g_bands - 1 ? 0.5f : 1;		// from the first to the last, so those two have only half a stretch each
 		auto hump = [&](float at, float wide) { const float q = (nm - at) / wide; return std::exp(-q * q); };
-		B.share = { 0, hump(455, 30), hump(540, 38), hump(620, 45) + 0.25f * hump(425, 18) };
+		B.near_ = { 0, hump(455, 30), hump(540, 38), hump(620, 45) + 0.25f * hump(425, 18) };
+		if (g_bands == 3) B.near_ = { 0, k == 2 ? 1.0f : 0.0f, k == 1 ? 1.0f : 0.0f, k == 0 ? 1.0f : 0.0f };
+		B.share = { 0, B.near_.b * w, B.near_.g * w, B.near_.r * w };
 		sum[0] += B.share.r; sum[1] += B.share.g; sum[2] += B.share.b;
 	}
-	if (g_bands > 3) for (int k = 0; k < g_bands; k++) { Colour<float>& c = g_band[k].share; c.r /= sum[0]; c.g /= sum[1]; c.b /= sum[2]; }
+	for (int k = 0; k < g_bands; k++) for (Colour<float>* c : { &g_band[k].share, &g_band[k].near_ }) { c->r /= sum[0]; c->g /= sum[1]; c->b /= sum[2]; }
 }
 static inline int bands_of(const Material& m) { return m.dispersion > 0 && g_option_dispersion && tl_band < 0 ? g_bands : 1; }
 static inline float index_of(const Material& m) { return m.dispersion > 0 && g_option_dispersion && tl_band >= 0 ? m.glass + m.dispersion * g_band[tl_band].off : m.glass; }
@@ -2293,7 +2294,7 @@ static inline FogSpan clear_out(const Vec3& o, const Vec3& r, FogSpan s)
 	if (s.b < s.a) s.b = s.a;
 	return s;
 }
-static inline FogWay fog_way(const Vec3& o, const Vec3& r, float T, bool starts_in, const ZRay_Object* hit)
+static inline FogWay fog_way(const Vec3& o, const Vec3& r, float T, bool starts_in, const ZRay_Object* hit, bool clear = true)		// clear: it may meet a room with clear air
 {
 	FogWay w;
 	if (!g_ground.on) w = g_fog_sun ? FogWay{ { 0,0 }, { 0,T } } : FogWay{ { 0,T }, { 0,0 } };
@@ -2302,7 +2303,7 @@ static inline FogWay fog_way(const Vec3& o, const Vec3& r, float T, bool starts_
 		if (starts_in == ends_in) w = starts_in ? FogWay{ { 0,T }, { 0,0 } } : FogWay{ { 0,0 }, { 0,T } };
 		else { const float t = std::min(std::max((g_ground.mouth_z - o.z) / r.z, 0.0f), T); w = starts_in ? FogWay{ { 0,t }, { t,T } } : FogWay{ { t,T }, { 0,t } }; }
 	}
-	if (!g_clear_rooms.empty() && w.in.b > w.in.a) w.in = clear_out(o, r, w.in);
+	if (clear && !g_clear_rooms.empty() && w.in.b > w.in.a) w.in = clear_out(o, r, w.in);
 	return w;
 }
 
@@ -2583,6 +2584,7 @@ static const std::vector<FogLight>& fog_near(const PlaneView* mirror, float far_
 // second pixel and blended in between, except where the pixels show different things.
 const float FOG_AGREE = 0.1f;		// the four may differ by this share and still be blended
 static ZRay_Object NOTHING;				// for pixels that need no fog
+thread_local bool tl_fog_loose = false;		// through a prism or a lens: things as far off as each other, to 1%, count as the same thing
 template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int H, const Exact& exact)
 {
 	// Fog is smooth nearly everywhere, so work it out at every 8th pixel and then halve the gaps. A pixel in a gap gets
@@ -2594,6 +2596,8 @@ template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int
 	auto on = [](int x, int size, int step) { return x % step == 0 || x == size - 1; };
 	for (int y = 0; y < H; y++) if (on(y, H, FIRST)) for (int x = 0; x < W; x++) if (on(x, W, FIRST)) exact(x, y);
 	auto spread = [](float q, float r, float s, float t) { const float hi = std::max(std::max(q, r), std::max(s, t)); return hi - std::min(std::min(q, r), std::min(s, t)) > FOG_AGREE * hi; };
+	const bool loose = tl_fog_loose;
+	auto other = [loose](const FogPixel& a, const FogPixel& b) { return a.hit != b.hit && !(loose && a.hit != &NOTHING && b.hit != &NOTHING && std::fabs(a.T - b.T) < 0.01f * a.T); };
 	auto differ = [&](const FogPixel& a, const FogPixel& b, const FogPixel& c, const FogPixel& d) {
 		return spread(a.caught.r, b.caught.r, c.caught.r, d.caught.r) || spread(a.caught.b, b.caught.b, c.caught.b, d.caught.b) || spread(a.caught.a, b.caught.a, c.caught.a, d.caught.a);
 	};
@@ -2601,7 +2605,7 @@ template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int
 		const int X1 = std::min(X0 + FIRST, W - 1), Y1 = std::min(Y0 + FIRST, H - 1);
 		const FogPixel& A = px[Y0 * W + X0], & B = px[Y0 * W + X1], & C = px[Y1 * W + X0], & D = px[Y1 * W + X1];
 		bool one = !differ(A, B, C, D);
-		for (int y = Y0; y <= Y1 && one; y++) for (int x = X0; x <= X1; x++) if (px[y * W + x].hit != A.hit) { one = false; break; }
+		for (int y = Y0; y <= Y1 && one; y++) for (int x = X0; x <= X1; x++) if (other(A, px[y * W + x])) { one = false; break; }
 		if (one) {
 			if (A.hit == &NOTHING) continue;
 			const float du = 1.0f / (X1 - X0), dv = 1.0f / (Y1 - Y0);
@@ -2630,7 +2634,7 @@ template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int
 					FogPixel& p = px[y * W + x];
 					if (p.hit == &NOTHING) continue;
 					const FogPixel& a = px[y0 * W + x0], & b = px[y0 * W + x1], & c = px[y1 * W + x0], & d = px[y1 * W + x1];
-					if (a.hit != p.hit || b.hit != p.hit || c.hit != p.hit || d.hit != p.hit) { exact(x, y); continue; }
+					if (other(p, a) || other(p, b) || other(p, c) || other(p, d)) { exact(x, y); continue; }
 					if (step > 2 && differ(a, b, c, d)) { exact(x, y); continue; }
 					const float u = x1 > x0 ? static_cast<float>(x - x0) / (x1 - x0) : 0, v = y1 > y0 ? static_cast<float>(y - y0) / (y1 - y0) : 0;
 					auto mix = [&](float q, float r, float s, float t) { const float up = q + (r - q) * u, down = s + (t - s) * u; return up + (down - up) * v; };
@@ -2641,6 +2645,19 @@ template<class Exact> static void fill_fog(std::vector<FogPixel>& px, int W, int
 	}
 }
 // put_fog() for a whole tile. Most pixels see only mist, none of the haze outside, and those have a short way of their own.
+static inline void fog_on(FogPixel& p, const FogWay& w)
+{
+	const float sigma = g_fog_sigma, lit = g_fog_light * g_fog_sigma, all = g_option_ambient ? 0.25f : 0;
+	const Colour<float> F = g_fog_colour, A = { 0, g_ambient_above.b + g_ambient_below.b, g_ambient_above.g + g_ambient_below.g, g_ambient_above.r + g_ambient_below.r };
+	if (w.out.b > w.out.a || (g_sky_on && w.in.b >= 1e6f)) { put_fog(p.caught, p.r, w, p.pixel, p.glow); return; }
+	const float T = std::min(w.in.b, FOG_FAR) - w.in.a;
+	if (T <= 0) return;
+	const float clear = std::exp(-sigma * T), in = lit * (1 - clear) / (sigma * T), amb = all * (1 - clear);
+	p.pixel.r *= clear; p.pixel.g *= clear; p.pixel.b *= clear;
+	p.glow.r = p.glow.r * clear + F.r * (p.caught.r * in + amb * A.r);
+	p.glow.g = p.glow.g * clear + F.g * (p.caught.g * in + amb * A.g);
+	p.glow.b = p.glow.b * clear + F.b * (p.caught.b * in + amb * A.b);
+}
 template<class Way> static void apply_fog(std::vector<FogPixel>& px, const Way& way_of)
 {
 	static thread_local std::vector<FogWay> ways;
@@ -2690,10 +2707,25 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H)
 	apply_fog(px, [&](const FogPixel& p) { return fog_way(o, p.r, p.T, g_eye_in, p.hit); });
 }
 // The same for what's seen in a mirror (see mirror_layer). `at` says where on the mirror each pixel is.
+// Two things every ray through the mist asks, and often one answer does for a whole layer of them: are they all inside the hill
+// (they start in one room), and can none of them meet a room with clear air?
+struct LayerAir { bool in, clear; };
+static bool all_in_one_room(const Vec3& lo, const Vec3& hi) { return g_ground.on && lo.z > g_ground.mouth_z && g_ground.one_room(lo, hi); }
+static LayerAir layer_air(const std::vector<FogPixel>& px, const std::vector<EyeHit>& at)
+{
+	Vec3 lo = { 1e30f,1e30f,1e30f }, hi = { -1e30f,-1e30f,-1e30f }, l2 = lo, h2 = hi;
+	auto grow = [](Vec3& a, Vec3& b, const Vec3& c) { a = { std::min(a.x, c.x), std::min(a.y, c.y), std::min(a.z, c.z) }; b = { std::max(b.x, c.x), std::max(b.y, c.y), std::max(b.z, c.z) }; };
+	for (size_t k = 0; k < px.size(); k++) if (px[k].hit != &NOTHING) { grow(lo, hi, at[k].p); grow(l2, h2, at[k].p + px[k].r * px[k].T); }
+	LayerAir a = { lo.x <= hi.x && all_in_one_room(lo, hi), false };
+	grow(l2, h2, lo); grow(l2, h2, hi);
+	for (const Room* R : g_clear_rooms) if (R->lo.x <= h2.x + 1 && R->hi.x >= l2.x - 1 && R->lo.y <= h2.y + 1 && R->hi.y >= l2.y - 1 && R->lo.z <= h2.z + 1 && R->hi.z >= l2.z - 1) a.clear = true;
+	return a;
+}
 static void fog_layer(std::vector<FogPixel>& px, const std::vector<EyeHit>& at, int W, const PlaneView* view)
 {
+	const LayerAir air = layer_air(px, at);
 	const std::vector<FogLight>& near_here = view ? fog_near(view, FOG_FAR) : g_fog_lights;
-	auto way = [&](int k) { return fog_way(at[k].p, px[k].r, px[k].T, g_ground.inside(at[k].p), px[k].hit); };
+	auto way = [&](int k) { return fog_way(at[k].p, px[k].r, px[k].T, air.in || g_ground.inside(at[k].p), px[k].hit, air.clear); };
 	fill_fog(px, W, static_cast<int>(px.size()) / W, [&](int x, int y) {
 		const int k = y * W + x; FogPixel& p = px[k];
 		if (p.hit != &NOTHING) p.caught = fog_light(near_here, at[k].p, p.r, p.T, false, way(k));
@@ -3828,6 +3860,7 @@ static void optic_shade(const Vec3& r, const Vec3& ii, const ZRay_Object* o, flo
 			add_seen(seen, shine, clear, o->colour, pixel, glow);
 		}
 	}
+	if (mat.edge > 0) if (const float b = S.bevel(ii, 0.35f) * mat.edge; b > 0) { pixel.r += b; pixel.g += b; pixel.b += b * 1.1f; }
 	if (lit && lit->mirrored) add_seen(lit->mirrored->pixel, lit->mirrored->glow, mirror, { 0,1,1,1 }, pixel, glow);
 	else if (depth > 0 && weight * mirror >= g_reflect_cutoff) {
 		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
@@ -4553,6 +4586,7 @@ template<class Way> static bool make_bundle(const Way& way, const std::vector<in
 		const float a = wide + std::asin(all / d);
 		return a >= 3.1415f || v.dot(axis) >= d * std::cos(a) - 1e-4f * d;
 	};
+	B.in = shift == 0 && all_in_one_room(lo, hi);
 	const AnyPlanesSoA& S = g_asoa; AnyPlanesSoA& P = B.planes;
 	P.obj.clear(); for (auto* v : { &P.nx, &P.ny, &P.nz, &P.sx, &P.sy, &P.sz, &P.ax, &P.ay, &P.az, &P.bx, &P.by, &P.bz, &P.cut }) v->clear();
 	for (int k = 0; k < S.n; k++) {
@@ -4600,7 +4634,7 @@ template<class Way> static void see_find(const Way& way, const std::vector<int>&
 	}
 	gtl_bundled = false;
 }
-static void see_light(std::vector<EyeHit>& far_, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, int W, const PlaneView* view, int depth, float weight)
+static void see_light(std::vector<EyeHit>& far_, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, int W, const PlaneView* view, int depth, float weight, bool fog = true)
 {
 	static thread_local std::vector<TileWall> walls;
 	sort_by_wall(far_, walls);
@@ -4612,7 +4646,7 @@ static void see_light(std::vector<EyeHit>& far_, const std::vector<EyeHit>& at, 
 		if (faint) faint_layer(q, far_, again, W, depth - 1, weight * m.reflect);
 		light_wall(q, far_, seen, W, nullptr, depth, weight, faint ? &again : nullptr);
 	}
-	if (g_fog_sigma > 0) fog_layer(seen, at, W, view);
+	if (fog && g_fog_sigma > 0) fog_layer(seen, at, W, view);
 }
 template<class Way> static void see_in(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, std::vector<const ZRay_Object*>* what, int W, const PlaneView* view, int depth, float weight)
 {
@@ -4738,10 +4772,10 @@ static bool satin_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 // however thin a bright thing is, it's never missed. But where bands next to each other land on the same plain wall they're so close
 // together that only the first and last of them are lit (and the middle one of many, if those two differ); the rest are blended.
 // And if everything is one plain wall, with nothing at all in front of it, the bands to be blended needn't even be followed.
-struct BandView { std::vector<EyeHit> from, far_; std::vector<FogPixel> seen; std::vector<signed char> lo, hi; std::vector<int> path; bool skip; };	// lo, hi: the two bands to blend, if it isn't lit itself
+struct BandView { std::vector<EyeHit> from, far_; std::vector<FogPixel> seen; std::vector<signed char> lo, hi; std::vector<int> path; std::vector<const ZRay_Object*> what; bool skip; };	// lo, hi: the two bands to blend, if it isn't lit itself
 static bool plain(const ZRay_Object* f) { return (f->SurfaceTexture == -1 || !g_option_textures) && f->material.screen == 0; }
 // Do the first, middle and last bands see only one wall, with nothing before it that a band between them might meet?
-static bool one_wall(const std::vector<int>& on, const BandView& A, const BandView& M, const BandView& Z)
+static bool one_wall(const ZRay_Object* self, const std::vector<int>& on, const BandView& A, const BandView& M, const BandView& Z)
 {
 	const ZRay_Object* F = A.far_[on[0]].face;
 	if (!F || F->pType != 1 || !F->indoors || !plain(F)) return false;
@@ -4751,21 +4785,77 @@ static bool one_wall(const std::vector<int>& on, const BandView& A, const BandVi
 		least = std::min(least, A.from[k].r.dot(Z.from[k].r)); shift = std::max(shift, (A.from[k].p - Z.from[k].p).length());
 	}
 	if (least < 0.9f || !make_bundle([&](int k) { return M.from[k].r; }, on, M.from, std::acos(least), shift)) return false;
-	// A box round every ray, from the glass to the wall. What it's all on one side of can't be in the way.
-	Vec3 lo = A.from[on[0]].p, hi = lo;
-	for (const BandView* B : { &A, &M, &Z }) for (int k : on) for (const Vec3& c : { B->from[k].p, B->far_[k].p }) {
-		lo = { std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z) }; hi = { std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z) };
-	}
-	const Vec3 middle = (lo + hi) * 0.5f, size = (hi - lo) * 0.5f;
+	// Is anything in the way? Where the rays cross a surface's plane, the crossings are inside a box on it: if that misses the
+	// surface, so do they all, and those of the bands between. For a round thing, how near any ray comes, allowing for the gaps between bands.
+	const float gap = std::sqrt([&] { float g = 0; for (int k : on) { const Vec3 d = A.far_[k].p - Z.far_[k].p; g = std::max(g, d.dot(d)); } return g; }()) * 0.5f + 0.1f;
 	for (int k = 0; k < gtl_bundle.planes.n; k++) {
 		const ZRay_Object* o = gtl_bundle.planes.obj[k];
-		if (o == F || std::fabs((middle - o->s).dot(o->nu)) >= std::fabs(o->nu.x) * size.x + std::fabs(o->nu.y) * size.y + std::fabs(o->nu.z) * size.z) continue;
-		for (const Vec3& c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) if ((c - F->s).dot(F->nu) < -0.01f) return false;
+		if (o == F) continue;
+		bool behind = true; for (const Vec3& c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) behind &= (c - F->s).dot(F->nu) >= -0.01f;
+		if (behind) continue;
+		float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+		const Vec3 a = o->dA * (1 / o->dA.dot(o->dA)), b = o->dB * (1 / o->dB.dot(o->dB));		// (its sides are taken to be square: a slanted one only looks bigger or smaller by its slant)
+		if (std::fabs(o->dA.dot(o->dB)) > 1e-3f * std::sqrt(o->dA.dot(o->dA) * o->dB.dot(o->dB))) return false;
+		for (const BandView* B : { &A, &M, &Z }) for (int q : on) {
+			const Vec3& p = B->from[q].p, & h = B->far_[q].p;
+			const float x = (p - o->s).dot(o->nu), y = (h - o->s).dot(o->nu);
+			if ((x > 0.05f && y > 0.05f) || (x < -0.05f && y < -0.05f)) continue;
+			const float w = std::fabs(x - y) < 1e-4f ? 0 : std::min(std::max(x / (x - y), 0.0f), 1.0f);
+			const Vec3 at = p + (h - p) * w - o->s; const float u = at.dot(a), v = at.dot(b);
+			u0 = std::min(u0, u); u1 = std::max(u1, u); v0 = std::min(v0, v); v1 = std::max(v1, v);
+		}
+		const float mu = 0.3f / o->dA_len, mv = 0.3f / o->dB_len;
+		if (u1 > -mu && u0 < 1 + mu && v1 > -mv && v0 < 1 + mv) return false;
 	}
-	for (auto* list : { &gtl_bundle.balls, &gtl_bundle.tubes.obj }) for (auto* o : *list) if ((o->s - F->s).dot(F->nu) < std::sqrt(o->radius_squared)) return false;
+	for (auto* list : { &gtl_bundle.balls, &gtl_bundle.tubes.obj }) for (auto* o : *list) {
+		if (o == self || (o->s - F->s).dot(F->nu) >= std::sqrt(o->radius_squared)) continue;		// (they've just left the glass, and it bulges outwards all over)
+		const float all = std::sqrt(o->radius_squared) + gap;
+		for (const BandView* B : { &A, &M, &Z }) for (int q : on) {
+			const Vec3 v = o->s - B->from[q].p; const float along = std::min(std::max(v.dot(B->from[q].r), 0.0f), B->far_[q].R);
+			const Vec3 d = v - B->from[q].r * along; if (d.dot(d) < all * all) return false;
+		}
+	}
 	return true;
 }
-template<class Pass> static void see_bands(const Pass& pass, const Material& mat, const std::vector<int>& on, std::vector<EyeHit>& exits, std::vector<FogPixel>& through, int W)
+// Two bands next to each other see different things: how far from the first to the second (0 to 1) does it change? If one of the
+// two is flat, that's where the ray, as it swings from one to the other, passes its edge.
+static float band_edge(const BandView& A, const BandView& B, int k)
+{
+	auto leaves = [&](const BandView& S, const BandView& O) {		// from what S sees, going towards O
+		const ZRay_Object* f = S.what[k];
+		if (!f || f->pType != 1) return -1.0f;
+		const float D = O.from[k].r.dot(f->nu); if (std::fabs(D) < 1e-5f) return -1.0f;
+		const Vec3 a = S.from[k].p + S.from[k].r * S.seen[k].T - f->s, b = O.from[k].p + O.from[k].r * ((f->s - O.from[k].p).dot(f->nu) / D) - f->s;
+		const float aa = f->dA.dot(f->dA), bb = f->dB.dot(f->dB), u0 = a.dot(f->dA) / aa, u1 = b.dot(f->dA) / aa, v0 = a.dot(f->dB) / bb, v1 = b.dot(f->dB) / bb;
+		float t = 2;
+		if (u1 < 0) t = std::min(t, u0 / (u0 - u1)); if (u1 > 1) t = std::min(t, (1 - u0) / (u1 - u0));
+		if (v1 < 0) t = std::min(t, v0 / (v0 - v1)); if (v1 > 1) t = std::min(t, (1 - v0) / (v1 - v0));
+		return t > 1 ? -1.0f : std::max(t, 0.0f);
+	};
+	if (const float t = leaves(A, B); t >= 0) return t;
+	if (const float t = leaves(B, A); t >= 0) return 1 - t;
+	return 0.5f;
+}
+// As the ray swings from one band to the next, does it pass right over a flat thing that neither sees? From lo to hi, if so.
+static bool band_passes(const ZRay_Object* o, const BandView& A, const BandView& B, int k, float& lo, float& hi, float more = 0)		// more: count it as passed if it nearly is
+{
+	const EyeHit& a = A.from[k], & b = B.from[k];
+	const float da = a.r.dot(o->nu), db = b.r.dot(o->nu); if (da < 1e-5f || db < 1e-5f) return false;
+	const float ta = (o->s - a.p).dot(o->nu) / da, tb = (o->s - b.p).dot(o->nu) / db;
+	if (ta <= 0 || tb <= 0 || (more == 0 && (ta >= A.seen[k].T || tb >= B.seen[k].T))) return false;
+	const Vec3 p = a.p + a.r * ta - o->s, q = b.p + b.r * tb - o->s;
+	lo = 0; hi = 1;
+	for (const Vec3* d : { &o->dA, &o->dB }) {
+		const float s = 1 / d->dot(*d), x = p.dot(*d) * s, y = q.dot(*d) * s;
+		const float pad = more * std::fabs(q.x - p.x + q.y - p.y + q.z - p.z) * std::sqrt(s) + more * std::fabs(y - x);
+		if (std::fabs(y - x) < 1e-7f) { if (x < -pad || x > 1 + pad) return false; continue; }
+		const float m = (-pad - x) / (y - x), n = (1 + pad - x) / (y - x);
+		lo = std::max(lo, std::min(m, n)); hi = std::min(hi, std::max(m, n));
+		if (lo >= hi) return false;
+	}
+	return true;
+}
+template<class Pass> static void see_bands(const Pass& pass, const ZRay_Object* self, const Material& mat, const std::vector<int>& on, std::vector<EyeHit>& exits, std::vector<FogPixel>& through, int W)
 {
 	static thread_local BandView one[BANDS_MOST];
 	struct Middle { int k, a, b, z; ZRay_Object* face; };		// a middle band that may not need lighting
@@ -4774,8 +4864,9 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 	through.resize(exits.size());
 	for (auto& p : through) p.done = false;
 	if (on.empty()) return;
+	bool every = true;		// were they all followed?
 	auto follow = [&](int b) {
-		BandView& B = one[b]; B.from.resize(exits.size()); B.path.resize(exits.size()); B.skip = false;
+		BandView& B = one[b]; B.from.resize(exits.size()); B.path.resize(exits.size()); B.what.resize(exits.size()); B.skip = false;
 		tl_band = b;
 		const bool between = b != 0 && b != half && b != N - 1;
 		// Its way out of the glass, if the first, middle and last band all met the same faces, is on a smooth curve through theirs
@@ -4788,7 +4879,7 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 			}
 			else B.path[k] = pass(k, index_of(mat), B.from[k]);
 		}
-		see_find([&](int k) { return B.from[k].r; }, on, B.from, B.far_, B.seen, nullptr, nullptr, g_reflect_depth, BAND_WEIGHT);
+		see_find([&](int k) { return B.from[k].r; }, on, B.from, B.far_, B.seen, &B.what, nullptr, g_reflect_depth, BAND_WEIGHT);
 	};
 	middles.clear();
 	for (int b = 0; b < N; b++) { one[b].lo.assign(exits.size(), -1); one[b].hi.resize(exits.size()); }
@@ -4798,8 +4889,31 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 		if (mid < z) { one[mid].hi[k] = static_cast<signed char>(z); middles.push_back({ k, a, mid, z, one[mid].far_[k].face }); }
 	};
 	follow(0); follow(half); follow(N - 1);
-	if (N > 3 && one_wall(on, one[0], one[half], one[N - 1])) {
+	// The mist's light is worked out for the middle band, and serves for the others wherever they end on the same thing, or go as far
+	static thread_local std::vector<Colour<float>> mist; static thread_local std::vector<float> met; static thread_local std::vector<const ZRay_Object*> on_what;
+	const bool foggy = g_fog_sigma > 0;
+	LayerAir air = { false, true };
+	if (foggy) {
+		std::vector<FogPixel>& px = one[half].seen; const std::vector<EyeHit>& at = one[half].from;
+		air = layer_air(px, at); air.clear = true;
+		fill_fog(px, W, static_cast<int>(px.size()) / W, [&](int x, int y) {
+			const int k = y * W + x; FogPixel& p = px[k];
+			if (p.hit != &NOTHING) p.caught = fog_light(g_fog_lights, at[k].p, p.r, p.T, false, fog_way(at[k].p, p.r, p.T, air.in || g_ground.inside(at[k].p), p.hit, air.clear));
+		});
+		mist.resize(px.size()); met.resize(px.size()); on_what.resize(px.size());
+		for (int k : on) { mist[k] = px[k].caught; met[k] = px[k].T; on_what[k] = px[k].hit; }
+	}
+	auto add_mist = [&](BandView& B) {
+		if (foggy) for (int k : on) {
+			FogPixel& p = B.seen[k]; if (p.hit == &NOTHING) continue;
+			const Vec3& o = B.from[k].p; const FogWay way = fog_way(o, p.r, p.T, air.in || g_ground.inside(o), p.hit, air.clear);
+			p.caught = p.hit == on_what[k] || std::fabs(p.T - met[k]) < 0.01f * p.T ? mist[k] : fog_light(g_fog_lights, o, p.r, p.T, false, way);
+			fog_on(p, way);
+		}
+	};
+	if (N > 3 && one_wall(self, on, one[0], one[half], one[N - 1])) {
 		for (int b = 1; b < N - 1; b++) one[b].skip = b != half;
+		every = false;
 		for (int k : on) blend(k, 0, N - 1);
 	}
 	else {
@@ -4814,11 +4928,11 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 	for (int b = 0; b < N; b++) {
 		BandView& B = one[b]; if (B.skip) continue;
 		for (int k : on) if (B.lo[k] >= 0) { B.far_[k].face = nullptr; B.seen[k].hit = &NOTHING; }
-		tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT);
+		tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT, false); add_mist(B);
 	}
 	// Now the middle ones, where the ends differ
 	auto level = [](const FogPixel& p) { return Colour<float>{ 0, p.pixel.b + p.glow.b, p.pixel.g + p.glow.g, p.pixel.r + p.glow.r }; };
-	const float SAME = 0.004f;
+	const float SAME = 0.01f;
 	for (int b = 1; b < N - 1; b++) {
 		BandView& B = one[b]; bool any = false;
 		for (const Middle& m : middles) {
@@ -4829,9 +4943,18 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 			if (!same) { B.far_[m.k].face = m.face; B.seen[m.k].hit = m.face; B.lo[m.k] = -1; }
 			else for (int q = m.a + 1; q < m.z; q++) { one[q].lo[m.k] = static_cast<signed char>(m.a); one[q].hi[m.k] = static_cast<signed char>(m.z); }
 		}
-		if (any) { tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT); }
+		if (any) { tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT, false); add_mist(B); }
 	}
 	tl_band = -1;
+	static thread_local std::vector<const ZRay_Object*> bright, passed;		// flat things that shine, and may be so thin that they fall between two bands
+	bright.clear();
+	if (every) {
+		float least = 1, shift = 0;
+		for (int k : on) { least = std::min(least, one[0].from[k].r.dot(one[N - 1].from[k].r)); shift = std::max(shift, (one[0].from[k].p - one[N - 1].from[k].p).length()); }
+		const bool some = make_bundle([&](int k) { return one[half].from[k].r; }, on, one[half].from, std::acos(std::min(std::max(least, 0.0f), 1.0f)), shift);
+		const std::vector<ZRay_Object*>& all = some ? gtl_bundle.planes.obj : g_asoa.obj;
+		for (const ZRay_Object* o : all) if (o && o->material.emit > 0) bright.push_back(o);
+	}
 	for (int k : on) {
 		FogPixel& p = through[k]; p.pixel = p.glow = { 0,0,0,0 }; p.done = true;
 		for (int b = 0; b < N; b++) {
@@ -4840,6 +4963,32 @@ template<class Pass> static void see_bands(const Pass& pass, const Material& mat
 			const float t = static_cast<float>(b - B.lo[k]) / (B.hi[k] - B.lo[k]);
 			const FogPixel& x = one[B.lo[k]].seen[k], & y = one[B.hi[k]].seen[k];
 			add_seen(x.pixel, x.glow, 1 - t, c, p.pixel, p.glow); add_seen(y.pixel, y.glow, t, c, p.pixel, p.glow);
+		}
+		// So far each band counts for halfway to the next. Where those two see different things, move that to where it really changes:
+		// then a bright thing's edge fades from pixel to pixel instead of going in steps.
+		passed.clear();
+		if (every) { float lo, hi; for (const ZRay_Object* o : bright) if (band_passes(o, one[0], one[N - 1], k, lo, hi, 0.2f)) passed.push_back(o); }		// only these few can matter to this pixel
+		if (every) for (int b = 0; b < N - 1; b++) {
+			const BandView& B = one[b], & C = one[b + 1];
+			if (B.what[k] == C.what[k]) {		// a thin bright thing may be between them all the same
+				float lo, hi;
+				for (const ZRay_Object* o : passed) if (o != B.what[k] && band_passes(o, B, C, k, lo, hi)) {
+					const float m = (lo + hi) * 0.5f, w = hi - lo; const Colour<float>& c = g_band[b].near_, & d = g_band[b + 1].near_;
+					const Colour<float> part = { 0, w * (c.b + (d.b - c.b) * m), w * (c.g + (d.g - c.g) * m), w * (c.r + (d.r - c.r) * m) }, back = { 0, -part.b, -part.g, -part.r };
+					Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+					tl_band = b; trace_reflection(B.from[k].p + (C.from[k].p - B.from[k].p) * m, (B.from[k].r * (1 - m) + C.from[k].r * m).unitary(), nullptr, B.from[k].dist, 0, BAND_WEIGHT, seen, shine); tl_band = -1;
+					add_seen(seen, shine, 1, part, p.pixel, p.glow);
+					const FogPixel& wall = B.lo[k] >= 0 ? one[B.lo[k]].seen[k] : B.seen[k];
+					add_seen(wall.pixel, wall.glow, 1, back, p.pixel, p.glow);
+				}
+				continue;
+			}
+			const float t = band_edge(B, C, k), t2 = t * t * 0.5f;
+			const Colour<float>& c = g_band[b].near_, & d = g_band[b + 1].near_;
+			auto more = [&](float x, float y) { return x * (t - t2 - 0.5f) + y * t2; };			// the first one's part, of what a colour on a straight line from c to d counts for, less the half it has
+			auto less = [&](float x, float y) { return x * (0.5f - t + t2) - y * t2; };
+			add_seen(B.seen[k].pixel, B.seen[k].glow, 1, { 0, more(c.b, d.b), more(c.g, d.g), more(c.r, d.r) }, p.pixel, p.glow);
+			add_seen(C.seen[k].pixel, C.seen[k].glow, 1, { 0, less(c.b, d.b), less(c.g, d.g), less(c.r, d.r) }, p.pixel, p.glow);
 		}
 	}
 }
@@ -4867,7 +5016,7 @@ static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::
 	see_in([&](int k) { const Vec3 n = ball->tube >= 0 ? g_tubes[ball->tube].inwards(hits[k].p) : (ball->s - hits[k].p).unitary(); return hits[k].r - n * (2 * hits[k].r.dot(n)); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, glass ? 0.2f : mat.reflect);
 	if (!glass) return;
 	if (bands_of(mat) == 1) { see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f); return; }
-	see_bands([&](int k, float n, EyeHit& x) { const EyeHit& e = hits[k]; x.dist = e.dist + through_glass(e.r, (e.p - ball->s).unitary(), std::sqrt(ball->radius_squared), n, ball, e.p, x.p, x.r); return 0; }, mat, on, exits, through, W);
+	see_bands([&](int k, float n, EyeHit& x) { const EyeHit& e = hits[k]; x.dist = e.dist + through_glass(e.r, (e.p - ball->s).unitary(), std::sqrt(ball->radius_squared), n, ball, e.p, x.p, x.r); return 0; }, ball, mat, on, exits, through, W);
 }
 // A prism or a lens, the same way.
 static void optic_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, std::vector<FogPixel>& through, int W)
@@ -4876,6 +5025,7 @@ static void optic_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 	static thread_local std::vector<EyeHit> exits;
 	static thread_local std::vector<Vec3> outs;
 	const Optic& S = g_optics[w.face->optic]; const Material& mat = w.face->material;
+	struct Loose { Loose() { tl_fog_loose = true; } ~Loose() { tl_fog_loose = false; } } loose;
 	back.clear(); on.clear(); exits.resize(hits.size()); outs.resize(hits.size());
 	for (int k = w.first; k >= 0; k = hits[k].next) {
 		const EyeHit& e = hits[k];
@@ -4884,9 +5034,34 @@ static void optic_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		if (g_reflect_depth > 0 && mirror >= g_reflect_cutoff) back.push_back(k);
 		if ((1 - mirror) * 0.97f >= g_reflect_cutoff) on.push_back(k);
 	}
-	see_in([&](int k) { return hits[k].r - outs[k] * (2 * hits[k].r.dot(outs[k])); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, 0.2f);
+	// What it reflects is faint, so it's traced for every second pixel each way. The ones between take the average of the four round
+	// them, if those are on the same side of the glass and show the same thing; the rest are done too.
+	auto shine = [&](const EyeHit& e, const Vec3& out) { return e.r - out * (2 * e.r.dot(out)); };
+	static thread_local std::vector<int> some, rest; static thread_local std::vector<const ZRay_Object*> what; static thread_local std::vector<FogPixel> half, more;
+	static thread_local std::vector<EyeHit> at; static thread_local std::vector<Vec3> turned;
+	const int H = static_cast<int>(hits.size()) / W, G = (W + 1) / 2;
+	some.clear(); rest.clear(); at.resize(static_cast<size_t>(G) * ((H + 1) / 2)); what.assign(at.size(), nullptr); turned.resize(at.size()); seen.resize(hits.size());
+	for (auto& p : seen) p.done = false;
+	auto small = [&](int x, int y) { return (y >> 1) * G + (x >> 1); };
+	for (int k : back) if (!(k % W & 1) && !(k / W & 1)) { const int s = small(k % W, k / W); at[s] = hits[k]; turned[s] = outs[k]; some.push_back(s); }
+	see_in([&](int s) { return shine(at[s], turned[s]); }, some, at, half, &what, G, nullptr, g_reflect_depth - 1, 0.2f);
+	for (int k : back) {
+		const int x = k % W, y = k / W, dx = x & 1, dy = y & 1;
+		if (!dx && !dy) { seen[k] = half[small(x, y)]; continue; }
+		bool same = x + dx < W && y + dy < H;
+		const int c[4] = { small(x - dx, y - dy), same ? small(x + dx, y - dy) : 0, same ? small(x - dx, y + dy) : 0, same ? small(x + dx, y + dy) : 0 };
+		for (int q = 0; q < 4 && same; q++) same = half[c[q]].done && what[c[q]] == what[c[0]] && turned[c[q]].dot(outs[k]) > 0.99f;
+		if (!same) { rest.push_back(k); continue; }
+		FogPixel& p = seen[k]; p.pixel = p.glow = { 0,0,0,0 }; p.done = true;
+		for (int q : c) {
+			const FogPixel& f = half[q];
+			p.pixel.r += f.pixel.r * 0.25f; p.pixel.g += f.pixel.g * 0.25f; p.pixel.b += f.pixel.b * 0.25f; p.glow.r += f.glow.r * 0.25f; p.glow.g += f.glow.g * 0.25f; p.glow.b += f.glow.b * 0.25f;
+		}
+		p.pixel.a = half[c[0]].pixel.a;
+	}
+	if (!rest.empty()) { see_in([&](int k) { return shine(hits[k], outs[k]); }, rest, hits, more, nullptr, W, nullptr, g_reflect_depth - 1, 0.2f); for (int k : rest) seen[k] = more[k]; }
 	auto pass = [&](int k, float n, EyeHit& x) { x.dist = hits[k].dist; return S.through(hits[k].r, hits[k].p, outs[k], n, x.p, x.r); };
-	if (bands_of(mat) > 1) { see_bands(pass, mat, on, exits, through, W); return; }
+	if (bands_of(mat) > 1) { see_bands(pass, w.face, mat, on, exits, through, W); return; }
 	for (int k : on) pass(k, index_of(mat), exits[k]);
 	see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f);
 }
@@ -5101,7 +5276,11 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
+#ifdef ZRAY_SIMD
+	const bool in = (few && gtl_bundle.in) || g_ground.inside(o);
+#else
 	const bool in = g_ground.inside(o);
+#endif
 	const bool crack = meet_ground(o, r, in, R, MyFace, []() -> const TriangleTree::Near* { return nullptr; });
 	struct Report { float& to; const float& R; ~Report() { to = R; } } report{ tl_hit, R };	// on the way out, after any rays it led to
 	if (MyFace == &g_dome_face) { const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return nullptr; }

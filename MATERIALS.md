@@ -1493,3 +1493,25 @@ Milliseconds a frame, desktop, 24 threads:
 - No light is thrown on a wall: that has to be followed from the lamp, not the eye. Prisms and lenses cast no shadow. Lenses that curve inwards aren't there yet.
 
 > **Lesson:** tracing only red and blue and blending between them would be quicker, but both can land on black wall with the slit between them.
+
+### 53. The prism and lens: smoother, clearer and faster (23 Dec 2026)
+
+- **Smooth colours.** Where two bands next to each other see different things, it's worked out exactly how far between them the edge is, and each counts for its side of it. So the rainbow fades instead of going in steps. A thin bright thing that falls right between two bands is found from its shape, and one more ray gives its colour. With that, 6 bands look like 16, so it's 6 now, not 8.
+- **Edges you can see.** `"edge"` on a prism's material: how bright its ground edges look. It's a fixed brightness, not worked out from the lamps.
+- **Fog once, not once for each band.** It's worked out for the middle band and serves for the others where they hit the same thing or go as far. And whether rays start inside the hill, or can meet a room with clear air, is asked once for a whole layer. That helps every reflection.
+- **The faint reflection** on a prism or lens is traced for every second pixel each way.
+- **The shortcut for plain walls** never ran: the slit counted as in the way of the whole wall, and so did the prism the rays had just left. Now it goes by where the rays cross each thing.
+
+Milliseconds a frame:
+
+| | Plain glass, before | now | Colours, before | now |
+|---|---|---|---|---|
+| Prism, from its stop | 25.2 | 23.5 | 38.6 | 32.8 |
+| Lens, from its stop | 27.9 | 27.0 | 43.1 | 36.8 |
+| Prism filling the screen | 59.1 | 46.2 | 148.3 | 93.0 |
+| Lens filling the screen | 57.2 | 50.7 | 142.2 | 114.7 |
+
+It stays under 45 from about 65 units from the prism's middle and 60 from the lens's. Beside the glass ball: 35.0 in main, 31.5 here. Start room 29.8 and 29.9, outdoors 30.2 and 30.6.
+Twelve views without the exhibit are still the same to the pixel, and 1 thread gives the same as 24.
+
+> **Lesson:** count how often a shortcut is taken. This one was in, tested and right, and never once used.

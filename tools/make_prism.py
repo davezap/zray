@@ -13,7 +13,7 @@ for n, d in zip(('prism', 'slit', 'lens'), D): a.add_argument('--' + n, nargs=3,
 a.add_argument('--dispersion', type=float, default=0.05); a.add_argument('--no-places', action='store_true')
 a = a.parse_args()
 w = json.load(open(a.world, encoding='utf-8-sig')); M = w['materials']
-M['prism glass'] = {"glass": 1.62, "dispersion": a.dispersion}; M['lens glass'] = {"glass": 1.52, "dispersion": a.dispersion}
+M['prism glass'] = {"glass": 1.62, "dispersion": a.dispersion, "edge": 0.12}; M['lens glass'] = {"glass": 1.52, "dispersion": a.dispersion}
 M['light slit'] = {"emit": 1.6}; M['chart line'] = {"emit": 0.9}; M['lens brass'] = {"specular": 0.7, "shininess": 60, "reflect": 0.12, "metal": True}
 OLD = ('prism', 'light slit', 'lens', 'optics chart')
 w['objects'] = [o for o in w['objects'] if not str(o.get('desc', '')).startswith(OLD)]

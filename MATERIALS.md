@@ -1468,10 +1468,35 @@ A model never sets that, so the answer was whatever was in memory, and sometimes
 **After:** everything in `ZRay_Object` starts at a set value. The same picture came out of 18 starts out of 18, in both views tried; before, 9 starts gave two different ones.
 Other views are the same to the pixel, except the shuttle dock, which varies by one brightness step from start to start and did so before the cliffs as well. Ms a frame, before and after: F1 "outdoors" 30.0 and 30.2, West Hall 30.1 and 30.1, beside those rocks 32.4 and 33.5.
 
-### 52. Prisms, lenses, and light split into colours (23 Dec 2026)
+### 52. A longer West Hall, with a plaque by each room (23 Dec 2026)
+
+**Before:** the West Hall had two rooms on one side and the sphere room's doorway straight across from David's. Cargo bay 2 stood where the hall needed to grow.
+
+**After:**
+- Cargo bay 2 is turned half way round and stands to the right of the shuttle dock. Every one of its parts went through the same half turn, with the doors, buttons, krill, flippers and the lift's stop.
+- The hall is 1,700 long. The Cornell room, David, then a third room for splitting light, each 520 from the last. The third is empty and roped off.
+- The sphere room and everything past it moved 920 west, so its doorway is on the right after the third room, facing no other.
+- A plaque before each room says what it shows and which keys to press (`plaque.h`: drawn by the program, letters and all).
+
+Outdoors, the Cornell room and David are the same to the pixel. Cargo bay 2 differs a little, as the light through the water depends on where in the world it falls.
+
+| ms a frame, best of three | Before | After |
+|---|---|---|
+| Starting room | 28.7 | 28.7 |
+| Cornell room | 16.0 | 14.0 |
+| David | 22.4 | 19.7 |
+| West Hall, looking down it | 23.0 | 22.6 |
+| Sphere room | 35.4 | 35.6 |
+| Cargo bay 2 | 27.7 | 27.5 |
+| Shuttle dock | 32.0 | 31.7 |
+| At the rope | | 24.3 |
+
+> **Lesson:** what's in a room's box is kept ready by every room that can see it. The rope first counted as part of the hall, and that alone made the starting room 1.4 ms slower; as part of its own room it costs nothing there.
+
+### 53. Prisms, lenses, and light split into colours (23 Dec 2026)
 
 Glass can have a `"dispersion"`, and there are two new shapes (`"type": 8`, see `optic.h`): `"prism"` and `"lens"`. Key 1 turns the colours off.
-`tools/make_prism.py` puts a prism, a glowing slit and a lens with a chart into a world, each where you say. They aren't in `world.json` yet.
+`tools/make_prism.py` puts a prism, a glowing slit and a lens with a chart into a world, each where you say. They have a room of their own (entry 55).
 
 - **Exact shapes.** A prism is where five flat faces' insides overlap, a lens where two big balls and a cylinder do. No triangles, so a lens has a true focus. Rays that meet a face too slantwise bounce back in.
 - **Bands.** A ray into glass with a dispersion is followed as 8, each with its own index, and each counts for its own share of red, green and blue. The shares add up to 1, so white stays white. With 3 the slit shows as three separate stripes. A ray that's already one band isn't split again.
@@ -1494,7 +1519,7 @@ Milliseconds a frame, desktop, 24 threads:
 
 > **Lesson:** tracing only red and blue and blending between them would be quicker, but both can land on black wall with the slit between them.
 
-### 53. The prism and lens: smoother, clearer and faster (23 Dec 2026)
+### 54. The prism and lens: smoother, clearer and faster (23 Dec 2026)
 
 - **Smooth colours.** Where two bands next to each other see different things, it's worked out exactly how far between them the edge is, and each counts for its side of it. So the rainbow fades instead of going in steps. A thin bright thing that falls right between two bands is found from its shape, and one more ray gives its colour. With that, 6 bands look like 16, so it's 6 now, not 8.
 - **Edges you can see.** `"edge"` on a prism's material: how bright its ground edges look. It's a fixed brightness, not worked out from the lamps.

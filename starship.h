@@ -225,6 +225,24 @@ inline void draw_dock_floor(Canvas& C)
 	for (float s : { -1.0f, 1.0f }) C.box(cx + s * 58 - 2.5f, 6, cx + s * 58 + 2.5f, 290, 1, YELLOW, 0, 255, 0.95f);		// the lane
 }
 
+// What has been drawn, as a texture.
+template <class Texture, class Pixel>
+inline void to_texture(Texture& T, const Canvas& C, Pixel)
+{
+	const int W = C.W, H = C.H;
+	T = Texture();
+	T.colour_mips.push_back({ W, H, std::vector<Pixel>(size_t(W) * H) });
+	T.bmWidth = W; T.bmHeight = H;
+	T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmWidthBytes = W * 4;
+	for (size_t i = 0; i < size_t(W) * H; i++) {
+		Pixel& p = T.colour_mips[0].c[i];
+		p.r = static_cast<uint8_t>(std::min(std::max(C.r[i], 0.0f), 255.0f));
+		p.g = static_cast<uint8_t>(std::min(std::max(C.g[i], 0.0f), 255.0f));
+		p.b = static_cast<uint8_t>(std::min(std::max(C.b[i], 0.0f), 255.0f));
+		p.a = C.a[i];
+	}
+}
+
 template <class Texture, class Pixel>
 inline bool make_texture(Texture& T, const std::string& name, Pixel)
 {
@@ -300,18 +318,8 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 		draw_sign(C, 0, 256, 1024, 128, "07-0344", "OBSERVATION GALLERY", PALE, VIOLET);
 		draw_sign(C, 0, 384, 1024, 128, "SEALED", "AUTHORISED CREW ONLY", RED, CORAL);
 	}
-	T = Texture();
-	T.colour_mips.push_back({ W, H, std::vector<Pixel>(size_t(W) * H) });
+	to_texture(T, C, Pixel{});
 	T.filename = name;
-	T.bmWidth = W; T.bmHeight = H;
-	T.bmBytesPixel = 4; T.bmBitsPixel = 32; T.bmWidthBytes = W * 4;
-	for (size_t i = 0; i < size_t(W) * H; i++) {
-		Pixel& p = T.colour_mips[0].c[i];
-		p.r = static_cast<uint8_t>(std::min(std::max(C.r[i], 0.0f), 255.0f));
-		p.g = static_cast<uint8_t>(std::min(std::max(C.g[i], 0.0f), 255.0f));
-		p.b = static_cast<uint8_t>(std::min(std::max(C.b[i], 0.0f), 255.0f));
-		p.a = C.a[i];
-	}
 	return true;
 }
 

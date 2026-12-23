@@ -183,6 +183,7 @@
     <ClInclude Include="terrain.h" />
     <ClInclude Include="neon.h" />
     <ClInclude Include="sound.h" />
+    <ClInclude Include="plaque.h" />
     <ClInclude Include="starship.h" />
   </ItemGroup>
   <ItemGroup>

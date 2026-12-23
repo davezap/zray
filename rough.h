@@ -148,7 +148,7 @@ ZRAY_HALF static void rough_add(int t)
 		}
 		for (int x = 0; x < N; x++) { kept->p[y][x] = { was[0][x], was[1][x], was[2][x], 0 }; kept->mark[y][x] = was[3][x]; }
 	}
-	bloom_tile(t, *kept);
+	after_done(t, *kept);
 }
 static void rough_plan()		// before bloom's steps
 {

@@ -68,6 +68,7 @@ The function keys are for the features:
 | F9 | Subsurface scattering: light soaks into marble (see "Marble, wax and skin" below) |
 | F10 | Diffuse transmission: light shines through leaves (see "Trees and leaves" below) |
 | F11 | Glossy reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
+| F12 | Depth of field: off, 0.2, 0.4 and off again. Sharp where you look, soft nearer and further. - and = change the strength while it's on. `"focus"` in `world.json`: `"apertures"` are the strengths (half the lens's opening), `"most"` the widest blur in pixels |
 
 Letters are for everything else:
 

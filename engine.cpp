@@ -1052,6 +1052,7 @@ ZRAY_FN static inline vf vpick(vm m, vf a, vf b) { return _mm256_blendv_ps(b, a,
 
 #include "bloom.h"
 #include "rough.h"
+#include "focus.h"
 static bool rough_has(int t) { return rg_tile[t] != 0; }
 static bool rough_seen()
 {
@@ -5341,6 +5342,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F9", "Subsurface scattering", g_option_scatter),
 		flag("F10", "Diffuse transmission (leaves)", g_option_through),
 		flag("F11", "Glossy reflections (off: sharp)", g_option_rough),
+		num("F12", "Depth of field (- / = fine)", g_option_focus ? std::format("{:.3g}", std::round(g_focus_aperture * 100) / 100) : "off", g_option_focus),
 		{ "", "LIGHTING" },
 		flag("L", "Lighting", g_option_lighting),
 		flag("Q", "Shadows", g_option_shadows),
@@ -6461,7 +6463,7 @@ void process_inputs(void)
 	doors_move(dt);
 	if (!g_phys.bodies.empty() && dt > 0) { you_are_here(); g_phys.step(dt); place_bodies(); }		// rolling on, and slowing down
 
-	// F-keys are for what zRay shows off, and letters for the rest. F12 is free.
+	// F-keys are for what zRay shows off, and letters for the rest.
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_ao = !g_option_ao;
 	if (key_get_clear(SDL_SCANCODE_F5)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
@@ -6487,6 +6489,9 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
 	if (key_get_clear(SDL_SCANCODE_F10)) g_option_through = !g_option_through;
 	if (key_get_clear(SDL_SCANCODE_F11)) g_option_rough = !g_option_rough;
+	if (key_get_clear(SDL_SCANCODE_F12)) focus_next();
+	if (key_get_clear(SDL_SCANCODE_MINUS) && g_option_focus) g_focus_aperture = std::max(g_focus_aperture / 1.25f, 0.05f);
+	if (key_get_clear(SDL_SCANCODE_EQUALS) && g_option_focus) g_focus_aperture = std::min(g_focus_aperture * 1.25f, 4.0f);
 	if (key_get_clear(SDL_SCANCODE_G)) g_option_specular = !g_option_specular;
 	if (key_get_clear(SDL_SCANCODE_C)) g_option_shadow_cache = !g_option_shadow_cache;
 	if (key_get_clear(SDL_SCANCODE_Z) && g_screen_divisor > 1) g_screen_divisor--;
@@ -7481,6 +7486,11 @@ void load_world(void)
 	}
 
 	g_bloom = world.hasKey("bloom") && world["bloom"].hasKey("strength") ? std::max(static_cast<float>(world["bloom"]["strength"].ToFloat() + world["bloom"]["strength"].ToInt()), 0.0f) : 0;		// 1 is as good as 1.0
+	if (world.hasKey("focus")) {
+		auto num = [&](const char* key, float& to) { if (world["focus"].hasKey(key)) to = std::max(static_cast<float>(world["focus"][key].ToFloat() + world["focus"][key].ToInt()), 0.0f); };
+		num("most", g_focus_most);
+		if (world["focus"].hasKey("apertures")) { g_focus_steps.clear(); for (auto& a : world["focus"]["apertures"].ArrayRange()) if (const float f = static_cast<float>(a.ToFloat() + a.ToInt()); f > 0) g_focus_steps.push_back(f); }
+	}
 	g_soft_bloom = false; for (const auto& o : g_objects) g_soft_bloom |= o.material.bloom != 1;
 	if (g_soft_bloom) { g_soft.assign(static_cast<size_t>(TILES_X) * TILES_Y * TILE_SIZE * TILE_SIZE, 1.0f); g_soft_tile.assign(static_cast<size_t>(TILES_X) * TILES_Y, 0); }
 	if (world.hasKey("bounce")) {

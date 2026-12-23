@@ -110,6 +110,7 @@
 		"below": [ 0.16, 0.135, 0.11, 0.0 ]
 	},
 	"bloom": { "strength": 1.0 },
+	"focus": { "apertures": [ 0.2, 0.4 ], "most": 12 },
 	"bounce": { "strength": 1.0, "ambient": 0.65, "rooms": [ "cornell", "west hall", "gallery" ] },
 	"sky": {
 		"time": 14.0,

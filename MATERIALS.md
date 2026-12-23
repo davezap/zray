@@ -1398,7 +1398,7 @@ Function keys are for what zRay shows off, and letters for the rest. Older entri
 | Shadows | F6 | Q |
 
 New names on the same keys: F2 emissive materials, F3 global illumination (radiosity), F7 soft shadows (area lights), F9 subsurface scattering,
-F10 diffuse transmission, F11 glossy reflections. F10 isn't "transmittance": that's a number, the share of light that gets through. F12 is free.
+F10 diffuse transmission, F11 glossy reflections. F10 isn't "transmittance": that's a number, the share of light that gets through. F12 is depth of field (entry 50).
 
 ### 47. Bloom: gentler in the Cornell room (23 Dec 2026)
 
@@ -1438,3 +1438,24 @@ In `world.json`, `"hill"` has `"cliff"`: `high`; `flat`, where the rock is flat 
 It began at about 60 looking up. What helped: the rock's colour and relief kept together in memory, keeping each tile's list of nearby triangles, a short path for rock that only the sun and sky light, and working out every other pixel of rock from the four round it, except where they differ.
 
 > **Lesson:** switching a step off shows what it costs only if nothing else goes with it. Without the relief the light changed too, and for a while the texture got the blame for the sunlight's cost.
+
+### 50. Depth of field (23 Dec 2026)
+
+**Before:** everything was equally sharp, however near or far.
+
+**After:** F12 goes from off to 0.2, 0.4 and off again: what's in the middle of the view is sharp, and nearer and further things go soft (`focus.h`). It's done on the finished picture, before bloom: each pixel spreads by the lens's opening x how big things look x the difference in 1 / distance, as in a real lens. What's further only takes from what's at least as far out of focus, so nothing sharp leaks out; what's nearer spreads over what's behind it. Only the distance in focus changes over time: it slides there in about a quarter of a second. `"focus"` in `world.json`: `"apertures"` are the steps of F12, each half the lens's opening (- and = change it as you go, until the next F12), `"most"` the widest blur in pixels.
+
+| ms a frame, best of three runs | Off | On (0.4) |
+|---|---|---|
+| F1 "outdoors" | 30.3 | 31.8 |
+| Facing the Khazneh, by a pillar | 30.9 | 31.6 |
+| Looking up at the cliffs | 24.7 | 25.2 |
+| Close to a pillar | 29.0 | 30.0 |
+| Under the tree | 25.0 | 26.4 |
+| Start room | 30.0 | 30.9 |
+
+- The first try had an aperture of 1.5. By the height of your eyes that's a lens nearly 5 cm wide, and it made everything look like a model of a tiny world. 0.4 is about 13 mm, as in a photo.
+- It focuses on the middle one of the distances in a small patch, not on one point, so leaves going past don't make it jump; and never on an average, which is where nothing is.
+- Mirrors and glass are in focus where their surface is, not what they show.
+
+> **Lesson:** a lens is in focus on a flat plane. Measured along each ray instead, the edges of a wall you're facing go soft, and that looks like a miniature too.

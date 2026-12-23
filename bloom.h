@@ -284,7 +284,7 @@ static void bloom_step_small(int job)		// the four smallest, which one thread do
 static inline void after_put(ScreenPixel& to, const AfterPixel& p, float mark, float r, float g, float b)
 {
 	Colour<float> c = { 0, p.b, p.g, p.r };
-	if (mark >= 0) { c.r += r; c.g += g; c.b += b; tone_over(c, mark); }
+	if (mark > -1) { const float k = 1 + std::min(mark, 0.0f); c.r += r * k; c.g += g * k; c.b += b * k; tone_over(c, std::max(mark, 0.0f)); }		// (between -1 and 0: a lamp that's out of focus, see focus.h)
 	to.fromFloatC(c);
 }
 #ifdef ZRAY_X86
@@ -293,9 +293,9 @@ ZRAY_HALF static void after_show_8(const AfterEight* p, const float* const glow[
 	const __m256 zero = _mm256_setzero_ps(), knee = _mm256_set1_ps(TONE_KNEE), k = _mm256_set1_ps(255.0f); const __m256i byte = _mm256_set1_epi32(255);
 	for (int x = 0; x < n; x += 8, p++) {
 		auto get = [&](const uint16_t* h) ZRAY_HALF { return _mm256_cvtph_ps(_mm_load_si128(reinterpret_cast<const __m128i*>(h))); };
-		__m256 r = get(p->r), g = get(p->g), b = get(p->b); const __m256 mark = get(p->mark), plain = _mm256_cmp_ps(mark, zero, _CMP_GE_OQ);
+		__m256 r = get(p->r), g = get(p->g), b = get(p->b); const __m256 mark = get(p->mark), plain = _mm256_cmp_ps(mark, _mm256_set1_ps(-1), _CMP_GT_OQ); const __m256 share = _mm256_and_ps(plain, _mm256_add_ps(_mm256_set1_ps(1), _mm256_min_ps(mark, zero)));
 		const __m256 r0 = r, g0 = g, b0 = b;
-		r = _mm256_add_ps(r, _mm256_and_ps(_mm256_loadu_ps(glow[0] + x), plain)); g = _mm256_add_ps(g, _mm256_and_ps(_mm256_loadu_ps(glow[1] + x), plain)); b = _mm256_add_ps(b, _mm256_and_ps(_mm256_loadu_ps(glow[2] + x), plain));
+		r = _mm256_add_ps(r, _mm256_mul_ps(_mm256_loadu_ps(glow[0] + x), share)); g = _mm256_add_ps(g, _mm256_mul_ps(_mm256_loadu_ps(glow[1] + x), share)); b = _mm256_add_ps(b, _mm256_mul_ps(_mm256_loadu_ps(glow[2] + x), share));
 		auto whole = [&](__m256 v) ZRAY_FN { return _mm256_and_si256(_mm256_cvttps_epi32(_mm256_mul_ps(v, k)), byte); };
 		_mm256_storeu_si256(reinterpret_cast<__m256i*>(to + x), _mm256_or_si256(_mm256_or_si256(whole(b), _mm256_slli_epi32(whole(g), 8)), _mm256_or_si256(_mm256_slli_epi32(whole(r), 16), _mm256_set1_epi32(static_cast<int>(0xFF000000u)))));
 		// The few that are nearly white, or past it, are rolled off one at a time.
@@ -355,6 +355,8 @@ ZRAY_HALF static void after_store_8(const AfterPixel* p, const float* mark, Afte
 }
 #endif
 extern bool gro_rough; static bool rough_has(int t);
+extern bool gro_focus; static void focus_note(int t, const AfterTile& T); static void focus_take(int t, const AfterTile& T); static void focus_tile(int t); static void focus_plan();		// see focus.h
+static void after_done(int t, const AfterTile& T) { if (gro_focus) focus_take(t, T); else bloom_tile(t, T); }		// a tile's colours are final
 static void after_tile(int t, const AfterTile& T)
 {
 	for (int y = 0; y < TILE_SIZE; y++) {
@@ -364,18 +366,21 @@ static void after_tile(int t, const AfterTile& T)
 #endif
 		for (int x = 0; x < TILE_SIZE; x++) { const AfterPixel& p = T.p[y][x]; AfterEight& e = to[x >> 3]; const int i = x & 7; e.r[i] = to_half(p.r); e.g[i] = to_half(p.g); e.b[i] = to_half(p.b); e.mark[i] = to_half(T.mark[y][x]); }
 	}
-	if (!gro_rough || !rough_has(t)) bloom_tile(t, T);		// (else once its reflections are in)
+	if (gro_focus) focus_note(t, T);
+	if (!gro_rough || !rough_has(t)) after_done(t, T);		// (else once its reflections are in)
 }
 
 // Set up this frame's steps. Called between frames.
-static bool rough_seen(); static void rough_plan(); extern bool gro_rough;		// see rough.h
+static bool rough_seen(); static void rough_plan(); extern bool gro_rough, g_option_focus; extern float g_focus_aperture;		// see rough.h
 static void after_plan()
 {
 	g_after_steps.clear();
 	gro_rough = rough_seen();
-	if (gro_bloom <= 0 && !gro_rough) return;		// nothing to do afterwards: the tiles go straight to the screen
+	gro_focus = g_option_focus && g_focus_aperture > 0 && g_use_simd && g_option_lighting;
+	if (gro_bloom <= 0 && !gro_rough && !gro_focus) return;		// nothing to do afterwards: the tiles go straight to the screen
 	if (g_after.empty()) g_after.resize(gro_screen_len / 8);
 	bloom_setup();
 	if (gro_rough) rough_plan();
+	if (gro_focus) { focus_plan(); g_after_steps.push_back({ TILES_X * TILES_Y, focus_tile }); }
 	for (const AfterStep& s : { AfterStep{ 1 + (bl_size[1].H + BLOOM_SECOND - 1) / BLOOM_SECOND, bloom_step_small }, { (bl_size[0].H + BLOOM_BAND - 1) / BLOOM_BAND, after_step_show } }) g_after_steps.push_back(s);
 }

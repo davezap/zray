@@ -1275,14 +1275,14 @@ struct ShadowMask {
 	int resU = 0, resV = 0;
 	std::vector<uint64_t> lit;		// 1 bit per cell: 1 = lit (no static caster in the way), 0 = shadowed
 	std::vector<uint64_t> edge;		// 1 bit per cell: some neighbouring cell disagrees, so trace exactly here
-	bool exact = false;				// trace the smooth meshes' shadows here after all: see the end of bake_mask()
+	bool exact = false;				// trace the smooth meshes' shadows here after all: see ready_mask()
 	std::vector<BYTE> curved;		// 255 * how much of the lamp the smooth meshes hide from each cell. Empty = none of it. That takes many rays to find out, so it's kept, not traced
 	// Cylinders are thin and there may be many, so most of what they shade is half-shadow, and in half-shadow everything that
 	// might be in the way gets tested. So it's noted which of them shade each 8 x 8 cells, and where nothing else does.
 	std::vector<const Tube*> tubes;		// the ones that shade any of this. Empty = none, or more than 64: then they're tested like the rest
 	std::vector<uint64_t> tubes_at;		// per 8 x 8 cells: a bit for each of `tubes`
 	std::vector<uint64_t> tubes_only;	// 1 bit per cell: nothing but cylinders (and smooth meshes) hides any of the lamp from here
-	// For the sun, which moves and shines on big things, it's filled in a patch at a time, as each is first seen.
+	// It's filled in a patch at a time, as each is first seen.
 	static const int PATCH = 16;		// cells, each way
 	int patches = 0;					// across. 0 = all of it was done at once
 	std::vector<std::atomic<uint8_t>> done;		// per patch: 0 = not yet, 1 = somebody's at it, 2 = yes
@@ -1509,78 +1509,8 @@ static inline float dynamic_visible(z_size_t li, const Vec3& o, const Vec3& r, f
 }
 
 static bool scatter_live(const ZRay_Object& q);
-static void bake_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos)
-{
-	auto t0 = std::chrono::steady_clock::now();
-	M.resU = std::max(1, static_cast<int>(std::ceil(face->dA_len / g_shadow_texel)));
-	M.resV = std::max(1, static_cast<int>(std::ceil(face->dB_len / g_shadow_texel)));
-	std::vector<BYTE> state(static_cast<size_t>(M.resU) * M.resV);	// 0 = lit, 1 = dark, 2 = partly
-	M.lit.assign((static_cast<size_t>(M.resU) * M.resV + 63) / 64, ~0ull);
-	const float lamp = g_light_shadowers[li].lamp;
-	if (lamp > 0 && !g_tubes.empty()) {
-		for (auto* sp : g_light_shadowers[li].st_spheres) if (sp->tube >= 0 && sp != face) M.tubes.push_back(&g_tubes[sp->tube]);
-		if (M.tubes.size() > 64) M.tubes.clear();
-	}
-	const int blocks = (M.resU + 7) / 8; uint64_t used = 0;
-	std::vector<BYTE> other;		// 1 = something besides a cylinder hides some of the lamp
-	if (!M.tubes.empty()) { other.assign(state.size(), 0); M.tubes_at.assign(static_cast<size_t>(blocks) * ((M.resV + 7) / 8), 0); }
-	for (int j = 0; j < M.resV; j++) {
-		float v = (j + 0.5f) / M.resV;
-		for (int i = 0; i < M.resU; i++) {
-			float u = (i + 0.5f) / M.resU;
-			Vec3 p = face->tube >= 0 ? g_tubes[face->tube].point(u, v) : face->s + face->dA * u + face->dB * v;
-			Vec3 r = p - lpos;
-			float bent = 0;
-			if (g_light_shadowers[li].lamp > 0 && !g_smooth.empty()) for (auto* sp : g_light_shadowers[li].st_spheres) if (sp->smooth >= 0) bent += sphere_cover(sp, lpos, r, r.length(), g_light_shadowers[li].lamp);
-			if (bent > 0) { if (M.curved.empty()) M.curved.assign(state.size(), 0); M.curved[static_cast<size_t>(j) * M.resU + i] = static_cast<BYTE>(std::lround(255 * std::min(bent, 1.0f))); }
-			float hidden = lamp > 0 ? (M.tubes.empty() ? static_cover(li, lpos, r, r.length(), face, false) : static_cover<false>(li, lpos, r, r.length(), face, false)) + bent : static_blocked(li, lpos, r, r.length(), face);
-			size_t bit = static_cast<size_t>(j) * M.resU + i;
-			if (!M.tubes.empty()) {
-				other[bit] = hidden - bent > 0;
-				const float len = r.length(); const Vec3 to = r * (-1.0f / len); uint64_t by = 0;
-				for (size_t k = 0; k < M.tubes.size(); k++) if (const float c = M.tubes[k]->cover(p, to, len, lamp, disc_inside); c > 0) { hidden += c; by |= 1ull << k; }
-				if (by) {		// it may reach into the cells next to this one
-					used |= by;
-					for (int y = std::max(j - 1, 0) / 8; y <= std::min(j + 1, M.resV - 1) / 8; y++) for (int x = std::max(i - 1, 0) / 8; x <= std::min(i + 1, M.resU - 1) / 8; x++) M.tubes_at[static_cast<size_t>(y) * blocks + x] |= by;
-				}
-			}
-			state[bit] = hidden <= 0 ? 0 : hidden >= 1 ? 1 : 2;
-			if (hidden >= 1) {
-				M.lit[bit >> 6] &= ~(1ull << (bit & 63));
-			}
-		}
-	}
-	M.edge.assign(M.lit.size(), 0);
-	auto state_at = [&](int i, int j) {
-		i = std::min(std::max(i, 0), M.resU - 1); j = std::min(std::max(j, 0), M.resV - 1);
-		return state[static_cast<size_t>(j) * M.resU + i];
-	};
-	for (int j = 0; j < M.resV; j++)
-		for (int i = 0; i < M.resU; i++) {
-			auto c = state_at(i, j);
-			bool e = c == 2;
-			for (int dj = -1; dj <= 1 && !e; dj++)
-				for (int di = -1; di <= 1; di++) if (state_at(i + di, j + dj) != c) { e = true; break; }
-			if (e) { size_t b = static_cast<size_t>(j) * M.resU + i; M.edge[b >> 6] |= 1ull << (b & 63); }
-		}
-	// Something you can push had a smooth mesh's shadow traced exactly while it moved. So it is at rest too, near the shadow's edges, or they'd change as it stops.
-	if (!M.curved.empty() && scatter_live(*face)) M.exact = true;
-	if (!M.tubes.empty()) {
-		if (!used) {		// none of them comes near: as if there were none, but don't test them again
-			M.tubes_at.clear(); M.tubes_at.shrink_to_fit();
-		}
-		M.tubes_only.assign(M.lit.size(), 0);
-		for (int j = 0; j < M.resV; j++) for (int i = 0; i < M.resU; i++) {
-			bool any = false;
-			for (int y = std::max(j - 1, 0); y <= std::min(j + 1, M.resV - 1); y++) for (int x = std::max(i - 1, 0); x <= std::min(i + 1, M.resU - 1); x++) any |= other[static_cast<size_t>(y) * M.resU + x] != 0;
-			if (!any) { const size_t b = static_cast<size_t>(j) * M.resU + i; M.tubes_only[b >> 6] |= 1ull << (b & 63); }
-		}
-	}
-	gatm_bake_cells += static_cast<long long>(M.resU) * M.resV;
-	gatm_bake_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-}
-
-// The sun's: nothing is worked out yet, only made ready for it.
+// A mask is filled in a patch at a time, as each is first seen, by whichever thread sees it. (It was a whole wall at once, by one thread, while the
+// frame waited: when a ball came to rest, or you turned to a wall for the first time, that was up to 0.18 s.) Here nothing is worked out yet, only made ready.
 static void ready_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face)
 {
 	M.resU = std::max(1, static_cast<int>(std::ceil(face->dA_len / g_shadow_texel)));
@@ -1590,11 +1520,55 @@ static void ready_mask(ShadowMask& M, z_size_t li, const ZRay_Object* face)
 	bool bent = false;
 	if (g_light_shadowers[li].lamp > 0) for (auto* sp : g_light_shadowers[li].st_spheres) bent |= sp->smooth >= 0;
 	if (bent) M.curved.assign(cells, 0); else M.curved.clear();
-	M.exact = bent && scatter_live(*face);		// (as in bake_mask)
+	// Something you can push had a smooth mesh's shadow traced exactly while it moved. So it is at rest too, near the shadow's edges, or they'd change as it stops.
+	M.exact = bent && scatter_live(*face);
+	M.tubes.clear(); M.tubes_at.clear(); M.tubes_only.clear();
+	if (g_light_shadowers[li].lamp > 0 && g_lights_active[li]->Type != 3 && !g_tubes.empty()) {
+		for (auto* sp : g_light_shadowers[li].st_spheres) if (sp->tube >= 0 && sp != face) M.tubes.push_back(&g_tubes[sp->tube]);
+		if (M.tubes.size() > 64) M.tubes.clear();
+	}
+	if (!M.tubes.empty()) { M.tubes_at.assign(static_cast<size_t>((M.resU + 7) / 8) * ((M.resV + 7) / 8), 0); M.tubes_only.assign(M.lit.size(), 0); }
 	M.patches = (M.resU + ShadowMask::PATCH - 1) / ShadowMask::PATCH;
 	const size_t n = static_cast<size_t>(M.patches) * ((M.resV + ShadowMask::PATCH - 1) / ShadowMask::PATCH);
 	if (M.done.size() != n) M.done = std::vector<std::atomic<uint8_t>>(n);
 	for (auto& d : M.done) d.store(0, std::memory_order_relaxed);
+}
+// Could something, held by a ball at c of radius R, come between the lamp and any of a patch? (For flat things.)
+struct PatchWay {
+	Vec3 mid, way; float wide, spread;
+	PatchWay(const ShadowMask& M, const ZRay_Object* face, const Vec3& lpos, float lamp, int pi, int pj)
+	{
+		const int P = ShadowMask::PATCH, a0 = std::max(pi * P - 1, 0), a1 = std::min(pi * P + P + 1, M.resU), b0 = std::max(pj * P - 1, 0), b1 = std::min(pj * P + P + 1, M.resV);
+		auto spot = [&](float i, float j) { return face->s + face->dA * (i / M.resU) + face->dB * (j / M.resV); };
+		mid = spot((a0 + a1) * 0.5f, (b0 + b1) * 0.5f); const Vec3 to = lpos - mid; const float far_ = to.length();
+		wide = Vec3(spot(static_cast<float>(a0), static_cast<float>(b0)) - mid).length() + Vec3(spot(static_cast<float>(a1), static_cast<float>(b0)) - mid).length();
+		spread = (lamp + wide) / far_ * 1.01f; way = to * (1 / far_);
+	}
+	bool operator()(const Vec3& c, float R) const
+	{
+		const Vec3 d = c - mid; const float t = d.dot(way), all = R + wide + 1;
+		if (t < -all) return false;
+		const float reach = all + (t + all) * spread; const Vec3 off = d - way * t;
+		return off.dot(off) <= reach * reach;
+	}
+};
+// Something still has woken, or something moving has come to rest, at c: only the patches it could shade are out of date. Between frames.
+static void forget_near(ShadowMask& M, const Light& L, const ZRay_Object* face, const Vec3& c, float R)
+{
+	if (M.state.load() == 0) return;
+	const float lamp = L.size * g_soft_shadows;
+	if (lamp <= 0 || face->tube >= 0 || !M.patches) { M.clear(); return; }
+	const int P = ShadowMask::PATCH;
+	for (size_t n = 0; n < M.done.size(); n++) {
+		const int pi = static_cast<int>(n % M.patches), pj = static_cast<int>(n / M.patches);
+		if (!M.done[n].load(std::memory_order_relaxed) || !PatchWay(M, face, L.s, lamp, pi, pj)(c, R)) continue;
+		M.done[n].store(0, std::memory_order_relaxed);
+		for (int j = pj * P; j < std::min(pj * P + P, M.resV); j++) for (int i = pi * P; i < std::min(pi * P + P, M.resU); i++) {
+			const size_t b = static_cast<size_t>(j) * M.resU + i; const uint64_t keep = ~(1ull << (b & 63));
+			M.lit[b >> 6] &= keep; M.edge[b >> 6] &= keep;
+			if (!M.tubes.empty()) { M.tubes_only[b >> 6] &= keep; M.tubes_at[static_cast<size_t>(j / 8) * ((M.resU + 7) / 8) + i / 8] = 0; }
+		}
+	}
 }
 static void bake_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, const Vec3& lpos, int pi, int pj)
 {
@@ -1607,21 +1581,24 @@ static void bake_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, cons
 	// Which things could come between the lamp and any of it? Mostly none, or very few.
 	const LightLists& L = g_light_shadowers[li];
 	thread_local std::vector<const ShadowPlane*> planes; thread_local std::vector<const ZRay_Object*> balls;
+	thread_local std::vector<int> tubes; tubes.clear();		// of M.tubes. If there are any, `balls` has no cylinders
 	planes.clear(); balls.clear();
 	const bool few = lamp > 0 && face->tube < 0;
 	if (few) {
-		const Vec3 mid = spot((a0 + a1) * 0.5f, (b0 + b1) * 0.5f), to = lpos - mid; const float wide = Vec3(spot(static_cast<float>(a0), static_cast<float>(b0)) - mid).length() + Vec3(spot(static_cast<float>(a1), static_cast<float>(b0)) - mid).length(), far_ = to.length(), spread = (lamp + wide) / far_ * 1.01f;
-		const Vec3 way = to * (1 / far_);
-		auto near_it = [&](const Vec3& c, float R) {
-			const Vec3 d = c - mid; const float t = d.dot(way), all = R + wide + 1;
-			if (t < -all) return false;
-			const float reach = all + (t + all) * spread; const Vec3 off = d - way * t;
-			return off.dot(off) <= reach * reach;
-		};
+		const PatchWay near_it(M, face, lpos, lamp, pi, pj);
 		for (const ShadowPlane& P : L.st_planes) if (P.obj != face && near_it(P.obj->s + P.obj->dA * 0.5f + P.obj->dB * 0.5f, (P.obj->dA.length() + P.obj->dB.length()) * 0.5f)) planes.push_back(&P);
-		for (auto* sp : L.st_spheres_for(face)) if (sp != face && near_it(sp->s, std::sqrt(sp->radius_squared))) balls.push_back(sp);
+		for (auto* sp : L.st_spheres_for(face)) if (sp != face && (sp->tube < 0 || M.tubes.empty()) && near_it(sp->s, std::sqrt(sp->radius_squared))) balls.push_back(sp);
+		for (size_t k = 0; k < M.tubes.size(); k++) if (near_it(M.tubes[k]->middle(), M.tubes[k]->radius())) tubes.push_back(static_cast<int>(k));
+		if (!L.hill && planes.empty() && balls.empty() && tubes.empty()) {		// nothing in the way of any of it
+			for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) { const size_t b = static_cast<size_t>(j) * M.resU + i; std::atomic_ref<uint64_t>(M.lit[b >> 6]).fetch_or(1ull << (b & 63), std::memory_order_relaxed); }
+			return;
+		}
 	}
-	else for (auto* sp : L.st_spheres) if (sp->smooth >= 0) balls.push_back(sp);
+	else {
+		for (auto* sp : L.st_spheres) if (sp->smooth >= 0) balls.push_back(sp);
+		for (size_t k = 0; k < M.tubes.size(); k++) tubes.push_back(static_cast<int>(k));
+	}
+	BYTE other[(P + 2) * (P + 2)]; uint64_t by[(P + 2) * (P + 2)];		// if there are cylinders: does something else hide some of the lamp, and which of them do?
 	bool hill = few && L.hill && !face->indoors;		// could the hills be in the way?
 	if (hill) {
 		Vec3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
@@ -1650,7 +1627,12 @@ static void bake_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, cons
 			for (auto* sp : balls) if (sp->smooth >= 0) bent += sphere_cover(sp, lpos, r, len, lamp);
 			std::atomic_ref<BYTE>(M.curved[static_cast<size_t>(j) * M.resU + i]).store(static_cast<BYTE>(std::lround(255 * std::min(bent, 1.0f))), std::memory_order_relaxed);
 		}
-		const float hidden = few ? cover(r, len) + bent : lamp > 0 ? static_cover(li, lpos, r, len, face, false) + bent : static_blocked(li, lpos, r, len, face);
+		float hidden = few ? cover(r, len) + bent : lamp > 0 ? (M.tubes.empty() ? static_cover(li, lpos, r, len, face, false) : static_cover<false>(li, lpos, r, len, face, false)) + bent : static_blocked(li, lpos, r, len, face);
+		if (!M.tubes.empty()) {
+			const size_t c = &at(i, j) - state; other[c] = hidden - bent > 0; by[c] = 0;
+			const Vec3 p = lpos + r, to = r * (-1.0f / len);
+			for (int k : tubes) if (const float q = M.tubes[k]->cover(p, to, len, lamp, disc_inside); q > 0) { hidden += q; by[c] |= 1ull << k; }
+		}
 		at(i, j) = hidden <= 0 ? 0 : hidden >= 1 ? 1 : 2;
 	}
 	for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) {
@@ -1659,6 +1641,12 @@ static void bake_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, cons
 		const size_t b = static_cast<size_t>(j) * M.resU + i; const uint64_t bit = 1ull << (b & 63);
 		if (c != 1) std::atomic_ref<uint64_t>(M.lit[b >> 6]).fetch_or(bit, std::memory_order_relaxed);
 		if (e) std::atomic_ref<uint64_t>(M.edge[b >> 6]).fetch_or(bit, std::memory_order_relaxed);
+		if (!M.tubes.empty()) {		// (what's true of a cell next to it may be true of part of this one)
+			bool any = false; uint64_t near_ = 0;
+			for (int y = std::max(j - 1, b0); y <= std::min(j + 1, b1 - 1); y++) for (int x = std::max(i - 1, a0); x <= std::min(i + 1, a1 - 1); x++) { const size_t c = &at(x, y) - state; any |= other[c] != 0; near_ |= by[c]; }
+			if (!any) std::atomic_ref<uint64_t>(M.tubes_only[b >> 6]).fetch_or(bit, std::memory_order_relaxed);
+			if (near_) std::atomic_ref<uint64_t>(M.tubes_at[static_cast<size_t>(j / 8) * ((M.resU + 7) / 8) + i / 8]).fetch_or(near_, std::memory_order_relaxed);
+		}
 	}
 }
 // Which patch a spot is in.
@@ -1668,7 +1656,11 @@ static void need_patch(ShadowMask& M, z_size_t li, const ZRay_Object* face, cons
 	const size_t n = mask_patch(M, u, v);
 	if (M.done[n].load(std::memory_order_acquire) == 2) return;
 	uint8_t expect = 0;
-	if (M.done[n].compare_exchange_strong(expect, 1)) { bake_patch(M, li, face, lpos, static_cast<int>(n % M.patches), static_cast<int>(n / M.patches)); M.done[n].store(2, std::memory_order_release); }
+	if (M.done[n].compare_exchange_strong(expect, 1)) {
+		const auto t0 = std::chrono::steady_clock::now();
+		bake_patch(M, li, face, lpos, static_cast<int>(n % M.patches), static_cast<int>(n / M.patches)); M.done[n].store(2, std::memory_order_release);
+		gatm_bake_cells += ShadowMask::PATCH * ShadowMask::PATCH; gatm_bake_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+	}
 	else while (M.done[n].load(std::memory_order_acquire) != 2) std::this_thread::yield();		// it takes less time than doing it as well
 }
 
@@ -1853,12 +1845,12 @@ static inline float solid_visible(const Light* MyLS, z_size_t li, const Vec3& r,
 		if (st == 0) {
 			int expect = 0;
 			if (M.state.compare_exchange_strong(expect, 1)) {
-				if (MyLS->Type == 3) ready_mask(M, li, MyFace); else bake_mask(M, li, MyFace, MyLS->s);
+				ready_mask(M, li, MyFace);
 				M.state.store(2, std::memory_order_release);
 				st = 2;
 			}
 		}
-		if (st != 2 && MyLS->Type == 3) while ((st = M.state.load(std::memory_order_acquire)) != 2) std::this_thread::yield();		// (it's quick)
+		if (st != 2) while ((st = M.state.load(std::memory_order_acquire)) != 2) std::this_thread::yield();		// (it's quick)
 		if (st == 2) {
 			if (M.patches) need_patch(M, li, MyFace, MyLS->s, u, v);
 			int m = mask_lookup(M, u, v);
@@ -6332,6 +6324,7 @@ static void place_bodies()
 			settled = true;
 			bounce_block(body);
 			const Vec3 at = { B.c.x, (B.top + B.bottom) / 2, B.c.z };
+			const float up = (B.bottom - B.top) / 2, across = B.ball ? B.r + 1 : std::sqrt(B.half.x * B.half.x + B.half.z * B.half.z + up * up) + 1;
 			if (first.material.glass <= 0) for (size_t l = 0; l < g_lights.size() && l < g_mask_light_pos.size(); l++) {		// (glass is never in them)
 				const Light& L = g_lights[l];
 				const float reach = L.reach > 0 ? L.reach : 2000;
@@ -6339,8 +6332,7 @@ static void place_bodies()
 				for (auto& M : g_smooth) if (!M->trunk) M->forget(l);
 				for (size_t k = 0; k < g_objects.size(); k++) {
 					ShadowMask& M = *g_masks[l * g_objects.size() + k];
-					if (M.state.load() == 0) continue;
-					M.clear();
+					forget_near(M, L, &g_objects[k], at, across);
 				}
 			}
 		}

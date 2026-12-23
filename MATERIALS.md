@@ -1621,3 +1621,20 @@ The plaques listed keys out of order, and some twice. Now each room carries on f
 
 F1 and F10 to F12 are as they were. Ray-traced reflections on and off went from F6 to 1; V still sets how many bounces. Older entries here give the keys as they were then.
 Tested: every key on a plaque changes the picture in its room, and pressing it round again brings the same picture back.
+
+### 60. No lag when a ball starts or stops (23 Dec 2026)
+
+A ball that woke or came to rest threw away every kept lamp shadow within reach. Each was then redone a whole wall at a time by one thread while the
+frame waited. Brushing a ball as you walked up was enough, and the stall when it stopped often came as you turned. The rope barrier's 27 cylinders made it worse.
+
+- **All kept shadows are filled in 16 x 16 cells at a time**, as they're seen, as the sun's already were (entry 44). Now that goes for the lamps, and for cylinders too, so the whole-wall version is gone.
+- **A ball or block clears only the patches it could shade** (`forget_near`), by the same test that picks what could be in a patch's way.
+
+| Beside the silver ball, ms | Before | After |
+|---|---|---|
+| Usual frame | 58 | 59 |
+| Slowest frames as it starts and stops | 103, 99 | 67, 64 |
+| Slowest frame turning to a wall not seen yet | 77 | 63 |
+
+Of 16 views, 11 are the same to the pixel and 5 differ by 1 step of 255. What's kept after a ball stops matches working it all out afresh, to 1 step.
+Steady speed is the same but for noise. Not changed: right beside a big mirror ball a frame takes about 55 ms, against 19 looking away.

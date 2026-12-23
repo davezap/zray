@@ -69,6 +69,7 @@ The function keys are for the features:
 | F10 | Diffuse transmission: light shines through leaves (see "Trees and leaves" below) |
 | F11 | Glossy reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
 | F12 | Depth of field: off, 0.2, 0.4 and off again. Sharp where you look, soft nearer and further. - and = change the strength while it's on. `"focus"` in `world.json`: `"apertures"` are the strengths (half the lens's opening), `"most"` the widest blur in pixels |
+| 1 | Chromatic dispersion: glass with a `"dispersion"` splits light into colours, 8 bands from red to violet. It's how much more the glass bends blue than red: 0.01 is window glass, 0.03 to 0.05 heavy flint |
 
 Letters are for everything else:
 

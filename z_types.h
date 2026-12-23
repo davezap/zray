@@ -393,6 +393,7 @@ struct Material
 	float rough = 0;		// how blurred its reflection is: 0 = a mirror, 0.3 = satin, 0.5 = very soft (see rough.h)
 	float bump = 0;			// surface relief from the texture's normal map, 0 = flat, negative = inside out
 	float glass = 0;		// balls only: 0 = solid, else see-through. How strongly it bends light: 1.33 water, 1.5 glass, 2.4 diamond
+	float dispersion = 0;	// how much more it bends blue than red: the difference in `glass`. 0.01 window glass, 0.03 heavy flint, more for show; 0 = no colours
 	int screen = 0;			// 1 = a starship's screen: what's lit on it blinks (see starship.h); 2 = a window onto space at warp
 	float upright = 0;		// 0 = a flat sheet, 1 = covered in upright blades, like grass: they catch a low sun that skims a flat sheet
 	bool blend = false;		// smooth the texture where it's far away, so it doesn't sparkle
@@ -422,6 +423,7 @@ struct Material
 		bump = num("bump", bump);
 		joints = num("joints", joints);
 		glass = num("glass", glass);
+		dispersion = std::max(num("dispersion", dispersion), 0.0f);
 		blend = num("blend", 0) != 0;
 		metal = num("metal", 0) != 0;
 		scatter = std::max(num("scatter", scatter), 0.0f);
@@ -488,6 +490,7 @@ struct ZRay_Object
 	int16_t block = -1;			// and if it's part of a block, which one (g_mov_blocks)
 	bool trim = false;			// a wall standing on the floor: a glowing strip along its foot (see g_trim), indoors
 	int16_t fin = -1;			// a ball that only marks out a fin: the fin inside it (g_fins, see fin.h)
+	int16_t optic = -1;			// a ball that only marks out a prism or a lens: which one (g_optics, see optic.h)
 	int32_t tank = -1;			// the water tank it's part of, if any (see g_tanks)
 	int8_t tank_part = 0;		// and which part: TANK_OUTSIDE etc.
 	int8_t room = -1;			// the walled room it's in (see g_rooms), -1 = none

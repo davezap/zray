@@ -34,6 +34,7 @@
 #include "krill.h"
 #include "fin.h"
 #include "tube.h"
+#include "optic.h"
 #include "video.h"
 #include "sound.h"
 #include "config.h"
@@ -1083,6 +1084,10 @@ struct AnyPlanesSoA {	// plain geometry, for rays that start anywhere (reflectio
 	std::vector<ZRay_Object*> obj;
 };
 AnyPlanesSoA g_asoa;
+// The few things a bundle of rays could meet: rays from close together that go much the same way, such as those one patch of
+// the screen sends through a piece of glass. Kept in the same order as the full lists, so the answer is the same (see make_bundle).
+struct RayBundle { AnyPlanesSoA planes; ViewTubes tubes; std::vector<ZRay_Object*> balls; std::vector<Vec3> ways; };
+thread_local RayBundle gtl_bundle; thread_local bool gtl_bundled = false;
 std::vector<ShadowPlanesSoA> g_lsoa;	// per active light
 std::vector<ShadowPlanesSoA> g_lsoa_static;	// per active light, static casters only (OPT 10)
 static inline int pad_to_simd(int n) { return (n + ZRAY_SIMD - 1) / ZRAY_SIMD * ZRAY_SIMD; }
@@ -1747,6 +1752,34 @@ void bench_cover(const std::string& desc, int spots, int* steps, double& mean)
 // 1/image = 1/focal - 1/lamp distance gives where the light comes to a point, and so how wide the beam is
 // when it gets to the surface. The same light in a smaller circle is brighter. Can be more than 1.
 bool g_option_glass = true;
+std::vector<Optic> g_optics;		// prisms and lenses (see optic.h)
+// ---- Splitting light into colours (dispersion) ----
+// Glass bends blue more than red. A ray that goes into glass with a "dispersion" is followed as several, one for each band
+// of colour from red to violet, each with its own index; what they see is added up, each counting for its own share of the red,
+// green and blue. The shares add up to 1, so white stays white. A ray that's already one band isn't split again.
+bool g_option_dispersion = true;		// 1
+const int BANDS_MOST = 16;
+int g_bands = 8;
+struct Band { float off; Colour<float> share; } g_band[BANDS_MOST];		// off: where between red (-0.5) and violet (0.5) its index is
+thread_local int tl_band = -1;		// the band this thread is following now; -1 = white light
+void set_bands(int n)
+{
+	g_bands = std::min(std::max(n, 3), BANDS_MOST);
+	float sum[3] = { 0,0,0 };
+	for (int k = 0; k < g_bands; k++) {
+		Band& B = g_band[k];
+		if (g_bands == 3) { B.off = (k - 1) * 0.5f; B.share = { 0, k == 2 ? 1.0f : 0.0f, k == 1 ? 1.0f : 0.0f, k == 0 ? 1.0f : 0.0f }; continue; }
+		B.off = (k + 0.5f) / g_bands - 0.5f;
+		// The index goes up with 1 / wavelength squared (Cauchy's formula), and each colour of the screen sees a hump of wavelengths
+		const float red = 1 / (660.0f * 660), violet = 1 / (425.0f * 425), nm = 1 / std::sqrt(red + (violet - red) * (B.off + 0.5f));
+		auto hump = [&](float at, float wide) { const float q = (nm - at) / wide; return std::exp(-q * q); };
+		B.share = { 0, hump(455, 30), hump(540, 38), hump(620, 45) + 0.25f * hump(425, 18) };
+		sum[0] += B.share.r; sum[1] += B.share.g; sum[2] += B.share.b;
+	}
+	if (g_bands > 3) for (int k = 0; k < g_bands; k++) { Colour<float>& c = g_band[k].share; c.r /= sum[0]; c.g /= sum[1]; c.b /= sum[2]; }
+}
+static inline int bands_of(const Material& m) { return m.dispersion > 0 && g_option_dispersion && tl_band < 0 ? g_bands : 1; }
+static inline float index_of(const Material& m) { return m.dispersion > 0 && g_option_dispersion && tl_band >= 0 ? m.glass + m.dispersion * g_band[tl_band].off : m.glass; }
 static inline float glass_light(const ZRay_Object* ball, const Vec3& o, const Vec3& r, float r_len, float lamp)
 {
 	const float hidden = sphere_cover(ball, o, r, r_len, lamp);
@@ -3753,6 +3786,56 @@ static float glass_cube(const Vec3& r, const Vec3& ii, const ZRay_Object* face, 
 	return went;
 }
 
+// Add what a ray saw to a sum: `share` of it, tinted. A lamp seen in it goes in with the glow.
+static inline void add_seen(const Colour<float>& seen, const Colour<float>& shine, float share, const Colour<float>& tint, Colour<float>& pixel, Colour<float>& glow)
+{
+	Colour<float>& into = seen.a != 0 ? glow : pixel;
+	into.r += seen.r * share * tint.r; into.g += seen.g * share * tint.g; into.b += seen.b * share * tint.b;
+	glow.r += shine.r * share * tint.r; glow.g += shine.g * share * tint.g; glow.b += shine.b * share * tint.b;
+}
+static inline float glass_mirror(float n, float c)		// how much glass reflects (Schlick); c = cosine of the angle it's met at
+{
+	const float f0 = (n - 1) / (n + 1), e = 1 - std::min(std::max(c, 0.0f), 1.0f);
+	return f0 * f0 + (1 - f0 * f0) * e * e * e * e * e;
+}
+const float BAND_WEIGHT = 0.5f;		// one band of several: small enough to skip faint reflections of reflections
+// All the bands of a ray that lands on glass, one at a time. way(index, p, dir) sends it through.
+template<class Way> static void split_ray(const Way& way, int bands, const Material& mat, float dist, int depth, float weight, float share, const Colour<float>& tint, Colour<float>& pixel, Colour<float>& glow)
+{
+	for (int k = 0; k < bands; k++) {
+		tl_band = k;
+		Vec3 p, dir; way(index_of(mat), p, dir);
+		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 }; const Colour<float>& c = g_band[k].share;
+		trace_reflection(p, dir, nullptr, dist, depth, weight * share * BAND_WEIGHT, seen, shine);
+		add_seen(seen, shine, share, { 0, tint.b * c.b, tint.g * c.g, tint.r * c.r }, pixel, glow);
+	}
+	tl_band = -1;
+}
+// A prism or a lens: what's reflected in it, and what's seen through it.
+static void optic_shade(const Vec3& r, const Vec3& ii, const ZRay_Object* o, float dist, int depth, float weight, Colour<float>& pixel, Colour<float>& glow, const Lit* lit)
+{
+	const Optic& S = g_optics[o->optic]; const Material& mat = o->material;
+	const Vec3 out = S.outwards(ii);
+	const float mirror = glass_mirror(mat.glass, -r.dot(out)), clear = (1 - mirror) * 0.97f;
+	if (lit && lit->through) add_seen(lit->through->pixel, lit->through->glow, clear, o->colour, pixel, glow);
+	else if (weight * clear >= g_reflect_cutoff) {
+		auto way = [&](float n, Vec3& p, Vec3& dir) { S.through(r, ii, out, n, p, dir); };
+		if (const int bands = bands_of(mat); bands > 1) split_ray(way, bands, mat, dist, depth, weight, clear, o->colour, pixel, glow);
+		else {
+			Vec3 p, dir; way(index_of(mat), p, dir);
+			Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+			trace_reflection(p, dir, nullptr, dist, depth, weight * clear, seen, shine);
+			add_seen(seen, shine, clear, o->colour, pixel, glow);
+		}
+	}
+	if (lit && lit->mirrored) add_seen(lit->mirrored->pixel, lit->mirrored->glow, mirror, { 0,1,1,1 }, pixel, glow);
+	else if (depth > 0 && weight * mirror >= g_reflect_cutoff) {
+		Colour<float> seen = { 0,0,0,0 }, shine = { 0,0,0,0 };
+		trace_reflection(ii + out * 0.01f, r - out * (2 * r.dot(out)), nullptr, dist, depth - 1, weight * mirror, seen, shine);
+		add_seen(seen, shine, mirror, { 0,1,1,1 }, pixel, glow);
+	}
+}
+
 // ---- Light on a fin ----
 // Every lamp and its shadow, for every pixel of a big flipper, costs a lot, and light changes slowly across one. So it's
 // worked out on a grid over the fin (along it, and round it by angle, so the sharp front edge gets its share of points),
@@ -3900,6 +3983,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r - MyFace->nu * (2 * r.dot(MyFace->nu)), MyFace->material.backed > 0 ? 0 : depth - 1, mirror, { 0, 1, 1, 1 });
 		return;
 	}
+	if (MyFace->optic >= 0) { optic_shade(r, ii, MyFace, dist, depth, weight, pixel, glow, lit); return; }
 	Colour<float> tpixel = { 0.0f,0.0f,0.0f,0.0f };
 	const Colour<float> was = pixel, was_glow = glow;	// before this surface adds to them
 	const Material& mat = MyFace->material;
@@ -4076,8 +4160,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		};
 		if (weight * clear >= g_reflect_cutoff) {
 			Vec3 p, dir;
-			const float inside = through_glass(r, out, std::sqrt(MyFace->radius_squared), mat.glass, MyFace, ii, p, dir);
-			add(p, dir, dist + inside, depth, clear, MyFace->colour, lit ? lit->through : nullptr);
+			const float R = std::sqrt(MyFace->radius_squared), inside = through_glass(r, out, R, index_of(mat), MyFace, ii, p, dir);
+			if (const int bands = bands_of(mat); bands > 1 && !(lit && lit->through))
+				split_ray([&](float n, Vec3& at, Vec3& to) { through_glass(r, out, R, n, MyFace, ii, at, to); }, bands, mat, dist + inside, depth, weight, clear, MyFace->colour, pixel, glow);
+			else add(p, dir, dist + inside, depth, clear, MyFace->colour, lit ? lit->through : nullptr);
 		}
 		if (depth > 0 && weight * mirror >= g_reflect_cutoff) add(ii, r + out * (-2 * r.dot(out)), dist, depth - 1, mirror, { 1,1,1,1 }, lit ? lit->mirrored : nullptr);
 		return;
@@ -4444,17 +4530,65 @@ static void faint_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 		p.pixel.a = seen[c[0]].pixel.a;
 	}
 }
+// Which things could the rays in `which` meet? They all start inside a ball and go within a cone, so a thing counts if the ball round
+// it touches that cone. `turn` and `shift` widen it, for rays that are up to that far from these. False = too few rays, or they spread too widely, for it to be worth it.
+template<class Way> static bool make_bundle(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, float turn = 0, float shift = 0)
+{
+	if (!g_use_simd || which.size() < 48) return false;
+	RayBundle& B = gtl_bundle;
+	B.ways.clear();
+	Vec3 axis = { 0,0,0 }, lo = at[which[0]].p, hi = lo;
+	for (int k : which) {
+		const Vec3 r = way(k), &p = at[k].p; B.ways.push_back(r); axis = axis + r;
+		lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) }; hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+	}
+	if (axis.length() < 0.7f * which.size()) return false;
+	axis = axis.unitary();
+	float cone = 1; for (const Vec3& r : B.ways) cone = std::min(cone, r.dot(axis));
+	if (cone < 0.6f) return false;
+	const Vec3 from = (lo + hi) * 0.5f; const float start = (hi - lo).length() * 0.5f + shift, wide = std::acos(std::min(cone, 1.0f)) + 0.002f + turn, back = std::sin(std::min(wide, 1.5f));
+	auto meets = [&](const Vec3& c, float R) {
+		const Vec3 v = c - from; const float d = v.length(), all = (R + start) * 1.001f + 0.1f;
+		if (d <= all) return true;
+		const float a = wide + std::asin(all / d);
+		return a >= 3.1415f || v.dot(axis) >= d * std::cos(a) - 1e-4f * d;
+	};
+	const AnyPlanesSoA& S = g_asoa; AnyPlanesSoA& P = B.planes;
+	P.obj.clear(); for (auto* v : { &P.nx, &P.ny, &P.nz, &P.sx, &P.sy, &P.sz, &P.ax, &P.ay, &P.az, &P.bx, &P.by, &P.bz, &P.cut }) v->clear();
+	for (int k = 0; k < S.n; k++) {
+		const ZRay_Object* o = S.obj[k];
+		if (S.nx[k] * axis.x + S.ny[k] * axis.y + S.nz[k] * axis.z < -(back + 1e-3f) * std::sqrt(S.nx[k] * S.nx[k] + S.ny[k] * S.ny[k] + S.nz[k] * S.nz[k])) continue;		// they'd all come at it from behind
+		if (!meets(o->s + (o->dA + o->dB) * 0.5f, 0.5f * std::max((o->dA + o->dB).length(), (o->dA - o->dB).length()))) continue;
+		P.obj.push_back(S.obj[k]);
+		P.nx.push_back(S.nx[k]); P.ny.push_back(S.ny[k]); P.nz.push_back(S.nz[k]); P.sx.push_back(S.sx[k]); P.sy.push_back(S.sy[k]); P.sz.push_back(S.sz[k]);
+		P.ax.push_back(S.ax[k]); P.ay.push_back(S.ay[k]); P.az.push_back(S.az[k]); P.bx.push_back(S.bx[k]); P.by.push_back(S.by[k]); P.bz.push_back(S.bz[k]); P.cut.push_back(S.cut[k]);
+	}
+	P.n = static_cast<int>(P.obj.size()); P.padded = pad_to_simd(P.n); P.obj.resize(P.padded, nullptr);
+	for (auto* v : { &P.nx, &P.ny, &P.nz, &P.sx, &P.sy, &P.sz, &P.ax, &P.ay, &P.az, &P.bx, &P.by, &P.bz, &P.cut }) v->resize(P.padded, 0.0f);
+	const ViewTubes& U = g_view_tubes; ViewTubes& V = B.tubes;
+	V.obj.clear(); for (auto* v : { &V.ax, &V.ay, &V.az, &V.dx, &V.dy, &V.dz, &V.rr, &V.mx, &V.my, &V.mz, &V.RR }) v->clear();
+	for (int k = 0; k < U.n; k++) {
+		if (!meets({ U.mx[k], U.my[k], U.mz[k] }, std::sqrt(U.RR[k]))) continue;
+		V.obj.push_back(U.obj[k]);
+		V.ax.push_back(U.ax[k]); V.ay.push_back(U.ay[k]); V.az.push_back(U.az[k]); V.dx.push_back(U.dx[k]); V.dy.push_back(U.dy[k]); V.dz.push_back(U.dz[k]); V.rr.push_back(U.rr[k]);
+		V.mx.push_back(U.mx[k]); V.my.push_back(U.my[k]); V.mz.push_back(U.mz[k]); V.RR.push_back(U.RR[k]);
+	}
+	V.n = static_cast<int>(V.obj.size()); V.padded = pad_to_simd(V.n);
+	for (auto* v : { &V.ax, &V.ay, &V.az, &V.dx, &V.dy, &V.dz, &V.rr, &V.mx, &V.my, &V.mz, &V.RR }) v->resize(V.padded, 0.0f);
+	B.balls.clear();
+	for (auto* o : g_view_balls) if (meets(o->s, std::sqrt(o->radius_squared))) B.balls.push_back(o);
+	return true;
+}
 // What some points on something shiny see in it, done as a picture of its own: find everything, light it wall by wall, then
 // fog it. `at` is a grid of points W wide, `which` the ones that matter, and way(k) the direction in which point k looks.
 // `view` is for flat mirrors, where all the rays seem to come from one place. A ball or the sky is finished
 // when it's found, and takes no part in the last two steps. `what`, if it's wanted, is what each point sees.
-template<class Way> static void see_in(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, std::vector<const ZRay_Object*>* what, int W, const PlaneView* view, int depth, float weight)
+template<class Way> static void see_find(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, std::vector<EyeHit>& far_, std::vector<FogPixel>& seen, std::vector<const ZRay_Object*>* what, const PlaneView* view, int depth, float weight)
 {
-	static thread_local std::vector<EyeHit> far_;
-	static thread_local std::vector<TileWall> walls;
 	far_.resize(at.size()); seen.resize(at.size());
 	for (auto& e : far_) e.face = nullptr;
 	for (auto& p : seen) { p.hit = &NOTHING; p.done = false; }
+	gtl_bundled = !view && make_bundle(way, which, at);
 	for (int k : which) {
 		const EyeHit& e = at[k];
 		FogPixel& p = seen[k];
@@ -4464,6 +4598,11 @@ template<class Way> static void see_in(const Way& way, const std::vector<int>& w
 		p.T = tl_hit;
 		if (far_[k].face) { p.hit = far_[k].face; p.r = far_[k].r; p.T = far_[k].R; }
 	}
+	gtl_bundled = false;
+}
+static void see_light(std::vector<EyeHit>& far_, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, int W, const PlaneView* view, int depth, float weight)
+{
+	static thread_local std::vector<TileWall> walls;
 	sort_by_wall(far_, walls);
 	static thread_local std::vector<FogPixel> again;
 	for (const TileWall& q : walls) {
@@ -4474,6 +4613,12 @@ template<class Way> static void see_in(const Way& way, const std::vector<int>& w
 		light_wall(q, far_, seen, W, nullptr, depth, weight, faint ? &again : nullptr);
 	}
 	if (g_fog_sigma > 0) fog_layer(seen, at, W, view);
+}
+template<class Way> static void see_in(const Way& way, const std::vector<int>& which, const std::vector<EyeHit>& at, std::vector<FogPixel>& seen, std::vector<const ZRay_Object*>* what, int W, const PlaneView* view, int depth, float weight)
+{
+	static thread_local std::vector<EyeHit> far_;
+	see_find(way, which, at, far_, seen, what, view, depth, weight);
+	see_light(far_, at, seen, W, view, depth, weight);
 }
 static void mirror_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, int W, const PlaneView& view, int depth, float weight)
 {
@@ -4589,6 +4734,115 @@ static bool satin_layer(const TileWall& w, const std::vector<EyeHit>& hits, std:
 	}
 	return true;
 }
+// What some points see through glass that splits light: one picture for each band, added up. Every band finds what it hits, so
+// however thin a bright thing is, it's never missed. But where bands next to each other land on the same plain wall they're so close
+// together that only the first and last of them are lit (and the middle one of many, if those two differ); the rest are blended.
+// And if everything is one plain wall, with nothing at all in front of it, the bands to be blended needn't even be followed.
+struct BandView { std::vector<EyeHit> from, far_; std::vector<FogPixel> seen; std::vector<signed char> lo, hi; std::vector<int> path; bool skip; };	// lo, hi: the two bands to blend, if it isn't lit itself
+static bool plain(const ZRay_Object* f) { return (f->SurfaceTexture == -1 || !g_option_textures) && f->material.screen == 0; }
+// Do the first, middle and last bands see only one wall, with nothing before it that a band between them might meet?
+static bool one_wall(const std::vector<int>& on, const BandView& A, const BandView& M, const BandView& Z)
+{
+	const ZRay_Object* F = A.far_[on[0]].face;
+	if (!F || F->pType != 1 || !F->indoors || !plain(F)) return false;
+	float least = 1, shift = 0;
+	for (int k : on) {
+		if (A.far_[k].face != F || M.far_[k].face != F || Z.far_[k].face != F) return false;
+		least = std::min(least, A.from[k].r.dot(Z.from[k].r)); shift = std::max(shift, (A.from[k].p - Z.from[k].p).length());
+	}
+	if (least < 0.9f || !make_bundle([&](int k) { return M.from[k].r; }, on, M.from, std::acos(least), shift)) return false;
+	// A box round every ray, from the glass to the wall. What it's all on one side of can't be in the way.
+	Vec3 lo = A.from[on[0]].p, hi = lo;
+	for (const BandView* B : { &A, &M, &Z }) for (int k : on) for (const Vec3& c : { B->from[k].p, B->far_[k].p }) {
+		lo = { std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z) }; hi = { std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z) };
+	}
+	const Vec3 middle = (lo + hi) * 0.5f, size = (hi - lo) * 0.5f;
+	for (int k = 0; k < gtl_bundle.planes.n; k++) {
+		const ZRay_Object* o = gtl_bundle.planes.obj[k];
+		if (o == F || std::fabs((middle - o->s).dot(o->nu)) >= std::fabs(o->nu.x) * size.x + std::fabs(o->nu.y) * size.y + std::fabs(o->nu.z) * size.z) continue;
+		for (const Vec3& c : { o->s, o->s + o->dA, o->s + o->dB, o->s + o->dA + o->dB }) if ((c - F->s).dot(F->nu) < -0.01f) return false;
+	}
+	for (auto* list : { &gtl_bundle.balls, &gtl_bundle.tubes.obj }) for (auto* o : *list) if ((o->s - F->s).dot(F->nu) < std::sqrt(o->radius_squared)) return false;
+	return true;
+}
+template<class Pass> static void see_bands(const Pass& pass, const Material& mat, const std::vector<int>& on, std::vector<EyeHit>& exits, std::vector<FogPixel>& through, int W)
+{
+	static thread_local BandView one[BANDS_MOST];
+	struct Middle { int k, a, b, z; ZRay_Object* face; };		// a middle band that may not need lighting
+	static thread_local std::vector<Middle> middles;
+	const int N = g_bands, half = (N - 1) / 2;
+	through.resize(exits.size());
+	for (auto& p : through) p.done = false;
+	if (on.empty()) return;
+	auto follow = [&](int b) {
+		BandView& B = one[b]; B.from.resize(exits.size()); B.path.resize(exits.size()); B.skip = false;
+		tl_band = b;
+		const bool between = b != 0 && b != half && b != N - 1;
+		// Its way out of the glass, if the first, middle and last band all met the same faces, is on a smooth curve through theirs
+		const float x0 = g_band[0].off, x1 = g_band[half].off, x2 = g_band[N - 1].off, x = g_band[b].off;
+		const float w0 = (x - x1) * (x - x2) / ((x0 - x1) * (x0 - x2)), w1 = (x - x0) * (x - x2) / ((x1 - x0) * (x1 - x2)), w2 = 1 - w0 - w1;
+		for (int k : on) {
+			const EyeHit& p = one[0].from[k], & q = one[half].from[k], & s = one[N - 1].from[k];
+			if (between && one[0].path[k] >= 0 && one[0].path[k] == one[half].path[k] && one[0].path[k] == one[N - 1].path[k] && p.r.dot(s.r) > 0.97f) {
+				B.from[k].p = p.p * w0 + q.p * w1 + s.p * w2; B.from[k].r = (p.r * w0 + q.r * w1 + s.r * w2).unitary(); B.from[k].dist = q.dist;
+			}
+			else B.path[k] = pass(k, index_of(mat), B.from[k]);
+		}
+		see_find([&](int k) { return B.from[k].r; }, on, B.from, B.far_, B.seen, nullptr, nullptr, g_reflect_depth, BAND_WEIGHT);
+	};
+	middles.clear();
+	for (int b = 0; b < N; b++) { one[b].lo.assign(exits.size(), -1); one[b].hi.resize(exits.size()); }
+	auto blend = [&](int k, int a, int z) {		// bands a to z of point k are on one plain wall
+		const int mid = z - a > 3 ? (a + z) / 2 : z;
+		for (int b = a + 1; b < z; b++) { BandView& B = one[b]; B.lo[k] = static_cast<signed char>(b <= mid ? a : mid); B.hi[k] = static_cast<signed char>(b < mid ? mid : z); }
+		if (mid < z) { one[mid].hi[k] = static_cast<signed char>(z); middles.push_back({ k, a, mid, z, one[mid].far_[k].face }); }
+	};
+	follow(0); follow(half); follow(N - 1);
+	if (N > 3 && one_wall(on, one[0], one[half], one[N - 1])) {
+		for (int b = 1; b < N - 1; b++) one[b].skip = b != half;
+		for (int k : on) blend(k, 0, N - 1);
+	}
+	else {
+		for (int b = 1; b < N - 1; b++) if (b != half) follow(b);
+		for (int k : on) for (int a = 0; a < N;) {
+			const ZRay_Object* f = one[a].far_[k].face;
+			int z = a + 1; while (z < N && f && one[z].far_[k].face == f) z++;
+			if (z - a > 2 && plain(f)) blend(k, a, z - 1);
+			a = z;
+		}
+	}
+	for (int b = 0; b < N; b++) {
+		BandView& B = one[b]; if (B.skip) continue;
+		for (int k : on) if (B.lo[k] >= 0) { B.far_[k].face = nullptr; B.seen[k].hit = &NOTHING; }
+		tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT);
+	}
+	// Now the middle ones, where the ends differ
+	auto level = [](const FogPixel& p) { return Colour<float>{ 0, p.pixel.b + p.glow.b, p.pixel.g + p.glow.g, p.pixel.r + p.glow.r }; };
+	const float SAME = 0.004f;
+	for (int b = 1; b < N - 1; b++) {
+		BandView& B = one[b]; bool any = false;
+		for (const Middle& m : middles) {
+			if (m.b != b) continue;
+			const Colour<float> x = level(one[m.a].seen[m.k]), y = level(one[m.z].seen[m.k]);
+			const bool same = std::fabs(x.r - y.r) < SAME && std::fabs(x.g - y.g) < SAME && std::fabs(x.b - y.b) < SAME;
+			if (!same && !any) { any = true; for (auto& e : B.far_) e.face = nullptr; for (auto& p : B.seen) p.hit = &NOTHING; }
+			if (!same) { B.far_[m.k].face = m.face; B.seen[m.k].hit = m.face; B.lo[m.k] = -1; }
+			else for (int q = m.a + 1; q < m.z; q++) { one[q].lo[m.k] = static_cast<signed char>(m.a); one[q].hi[m.k] = static_cast<signed char>(m.z); }
+		}
+		if (any) { tl_band = b; see_light(B.far_, B.from, B.seen, W, nullptr, g_reflect_depth, BAND_WEIGHT); }
+	}
+	tl_band = -1;
+	for (int k : on) {
+		FogPixel& p = through[k]; p.pixel = p.glow = { 0,0,0,0 }; p.done = true;
+		for (int b = 0; b < N; b++) {
+			const BandView& B = one[b]; const Colour<float>& c = g_band[b].share;
+			if (B.lo[k] < 0) { add_seen(B.seen[k].pixel, B.seen[k].glow, 1, c, p.pixel, p.glow); continue; }
+			const float t = static_cast<float>(b - B.lo[k]) / (B.hi[k] - B.lo[k]);
+			const FogPixel& x = one[B.lo[k]].seen[k], & y = one[B.hi[k]].seen[k];
+			add_seen(x.pixel, x.glow, 1 - t, c, p.pixel, p.glow); add_seen(y.pixel, y.glow, t, c, p.pixel, p.glow);
+		}
+	}
+}
 // A ball: what it reflects and, if it's glass, what's behind it. The sums are the ones in shade().
 static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, std::vector<FogPixel>& through, int W)
 {
@@ -4611,7 +4865,30 @@ static void ball_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::
 		on.push_back(k);
 	}
 	see_in([&](int k) { const Vec3 n = ball->tube >= 0 ? g_tubes[ball->tube].inwards(hits[k].p) : (ball->s - hits[k].p).unitary(); return hits[k].r - n * (2 * hits[k].r.dot(n)); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, glass ? 0.2f : mat.reflect);
-	if (glass) see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f);
+	if (!glass) return;
+	if (bands_of(mat) == 1) { see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f); return; }
+	see_bands([&](int k, float n, EyeHit& x) { const EyeHit& e = hits[k]; x.dist = e.dist + through_glass(e.r, (e.p - ball->s).unitary(), std::sqrt(ball->radius_squared), n, ball, e.p, x.p, x.r); return 0; }, mat, on, exits, through, W);
+}
+// A prism or a lens, the same way.
+static void optic_layer(const TileWall& w, const std::vector<EyeHit>& hits, std::vector<FogPixel>& seen, std::vector<FogPixel>& through, int W)
+{
+	static thread_local std::vector<int> back, on;
+	static thread_local std::vector<EyeHit> exits;
+	static thread_local std::vector<Vec3> outs;
+	const Optic& S = g_optics[w.face->optic]; const Material& mat = w.face->material;
+	back.clear(); on.clear(); exits.resize(hits.size()); outs.resize(hits.size());
+	for (int k = w.first; k >= 0; k = hits[k].next) {
+		const EyeHit& e = hits[k];
+		outs[k] = S.outwards(e.p);
+		const float mirror = glass_mirror(mat.glass, -e.r.dot(outs[k]));
+		if (g_reflect_depth > 0 && mirror >= g_reflect_cutoff) back.push_back(k);
+		if ((1 - mirror) * 0.97f >= g_reflect_cutoff) on.push_back(k);
+	}
+	see_in([&](int k) { return hits[k].r - outs[k] * (2 * hits[k].r.dot(outs[k])); }, back, hits, seen, nullptr, W, nullptr, g_reflect_depth - 1, 0.2f);
+	auto pass = [&](int k, float n, EyeHit& x) { x.dist = hits[k].dist; return S.through(hits[k].r, hits[k].p, outs[k], n, x.p, x.r); };
+	if (bands_of(mat) > 1) { see_bands(pass, mat, on, exits, through, W); return; }
+	for (int k : on) pass(k, index_of(mat), exits[k]);
+	see_in([&](int k) { return exits[k].r; }, on, exits, through, nullptr, W, nullptr, g_reflect_depth, 0.93f);
 }
 #endif
 
@@ -4626,7 +4903,8 @@ static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int
 		const Material& mat = w.face->material;
 		if (w.face->pType == 2) {
 			const bool glass = mat.glass > 0, shiny = w.face->smooth >= 0 ? false : glass || (g_reflect_depth > 0 && mat.reflect >= g_reflect_cutoff && mat.reflect > 0);
-			if (shiny) ball_layer(w, hits, seen, through, W);
+			if (w.face->optic >= 0) optic_layer(w, hits, seen, through, W);
+			else if (shiny) ball_layer(w, hits, seen, through, W);
 			if (shiny && is_rough(mat)) rough_take(w.face, obj_id(w.face), w.first, hits, seen);
 			light_wall(w, hits, px, W, grid, g_reflect_depth, 1, shiny ? &seen : nullptr, glass ? &through : nullptr);
 			continue;
@@ -4712,9 +4990,8 @@ template<bool CLIP> static inline void nearest_plane(const PlaneView& V, const V
 // Nearest of every plane, for a ray that starts at o.
 // The nearest cylinder a ray meets, if nearer than R. A ray can only meet one if it comes within r of the endless line along
 // its middle, and meets the ball that holds it.
-ZRAY_FN static void any_tube_simd(const Vec3& o, const Vec3& r, float& R, ZRay_Object*& MyFace)
+ZRAY_FN static void any_tube_simd(const ViewTubes& S, const Vec3& o, const Vec3& r, float& R, ZRay_Object*& MyFace)
 {
-	const ViewTubes& S = g_view_tubes;
 	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), slack = vset(1.001f), bit = vset(1e-4f);
 	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
 		const vf dx = vld(S.dx.data() + k), dy = vld(S.dy.data() + k), dz = vld(S.dz.data() + k);
@@ -4732,9 +5009,8 @@ ZRAY_FN static void any_tube_simd(const Vec3& o, const Vec3& r, float& R, ZRay_O
 		}
 	}
 }
-ZRAY_FN static void any_plane_simd(const Vec3& o, const Vec3& r, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
+ZRAY_FN static void any_plane_simd(const AnyPlanesSoA& S, const Vec3& o, const Vec3& r, float& R, float& bestU, float& bestV, ZRay_Object*& MyFace)
 {
-	const AnyPlanesSoA& S = g_asoa;
 	const vf rx = vset(r.x), ry = vset(r.y), rz = vset(r.z), ox = vset(o.x), oy = vset(o.y), oz = vset(o.z), zero = vset(0.0f);
 	alignas(64) float Da[ZRAY_SIMD], Ta[ZRAY_SIMD], D2a[ZRAY_SIMD], D3a[ZRAY_SIMD];
 	for (int k = 0; k < S.padded; k += ZRAY_SIMD) {
@@ -4773,6 +5049,12 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 {
 	float R = 10000000, bestU = 0, bestV = 0;
 	ZRay_Object* MyFace = nullptr;
+#ifdef ZRAY_SIMD
+	const bool few = later && gtl_bundled;
+	const std::vector<ZRay_Object*>& view_balls = few ? gtl_bundle.balls : g_view_balls;
+#else
+	const std::vector<ZRay_Object*>& view_balls = g_view_balls;
+#endif
 	if (view) {	// distances from the mirrored eye include the `dist` already travelled
 		float Rv = R;
 		nearest_plane<true>(*view, r, dist, Rv, bestU, bestV, MyFace);
@@ -4780,7 +5062,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 	else
 #ifdef ZRAY_SIMD
-	if (g_use_simd) any_plane_simd(o, r, R, bestU, bestV, MyFace);
+	if (g_use_simd) any_plane_simd(few ? gtl_bundle.planes : g_asoa, o, r, R, bestU, bestV, MyFace);
 	else
 #endif
 	for (auto* P : g_objects_in_view)
@@ -4801,9 +5083,9 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	}
 	bool each = true;
 #ifdef ZRAY_SIMD
-	if (g_use_simd) { each = false; if (g_view_tubes.n) any_tube_simd(o, r, R, MyFace); }
+	if (g_use_simd) { each = false; if (const ViewTubes& tubes = few ? gtl_bundle.tubes : g_view_tubes; tubes.n) any_tube_simd(tubes, o, r, R, MyFace); }
 #endif
-	for (auto* tob : each ? g_view_spheres : g_view_balls)
+	for (auto* tob : each ? g_view_spheres : view_balls)
 	{
 		if (each && tob->tube >= 0) { if (const float t = g_tubes[tob->tube].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }		// (its ball is no closer a fit, and you can be inside that)
 		Vec3 Lv = tob->s - o;
@@ -4813,6 +5095,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 		if (disc < 0) continue;
 		if (tob->smooth >= 0) { float tri = 0; if (const float t = g_smooth[tob->smooth]->hit(o, r, R, tri); t > 0) { R = t; bestU = tri; MyFace = tob; } continue; }
 		if (tob->fin >= 0) { if (const float t = g_fins[tob->fin].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
+		if (tob->optic >= 0) { if (const float t = g_optics[tob->optic].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
 		float t0 = b - std::sqrt(disc);
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
 	}
@@ -4926,6 +5209,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 		if (disc < 0) continue;
 		if (tob->smooth >= 0) { float tri = 0; if (const float t = g_smooth[tob->smooth]->hit(o, r, R, tri, px && !tries && !g_option_antialias ? near_list(tob->smooth, *px) : nullptr); t > 0) { R = t; bestU = tri; MyFace = tob; } continue; }
 		if (tob->fin >= 0) { if (const float t = g_fins[tob->fin].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
+		if (tob->optic >= 0) { if (const float t = g_optics[tob->optic].hit(o, r, R); t > 0) { R = t; MyFace = tob; } continue; }
 		float sq = std::sqrt(disc);
 		float t0 = b - sq; if (t0 < 0) { if (tob->material.geodesic > 0) continue; t0 = b + sq; }		// a dome is only a shell, seen from outside
 		if (t0 > 0 && t0 < R) { R = t0; MyFace = tob; }
@@ -5343,6 +5627,7 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F10", "Diffuse transmission (leaves)", g_option_through),
 		flag("F11", "Glossy reflections (off: sharp)", g_option_rough),
 		num("F12", "Depth of field (- / = fine)", g_option_focus ? std::format("{:.3g}", std::round(g_focus_aperture * 100) / 100) : "off", g_option_focus),
+		flag("1", "Chromatic dispersion", g_option_dispersion),
 		{ "", "LIGHTING" },
 		flag("L", "Lighting", g_option_lighting),
 		flag("Q", "Shadows", g_option_shadows),
@@ -6467,6 +6752,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_ao = !g_option_ao;
 	if (key_get_clear(SDL_SCANCODE_F5)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
+	if (key_get_clear(SDL_SCANCODE_1)) g_option_dispersion = !g_option_dispersion;
 	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_antialias = !g_option_antialias;
@@ -6999,7 +7285,8 @@ void load_world(void)
 		g_places.push_back({ j["name"].ToString(), { num(j["s"][0]), num(j["s"][1]), num(j["s"][2]) }, num(j["turn"]), num(j["tilt"]) });
 	}
 
-	g_objects.clear(); g_fins.clear(); g_tubes.clear(); g_fin_light.clear(); g_smooth.clear();
+	set_bands(g_bands);
+	g_objects.clear(); g_fins.clear(); g_tubes.clear(); g_optics.clear(); g_fin_light.clear(); g_smooth.clear();
 	g_objects_cnt = 0; g_object_desc.clear();
 	g_tanks.clear(); g_simple_tanks = g_simple_tanks_any = false;
 	g_lights.clear();
@@ -7200,6 +7487,18 @@ void load_world(void)
 			g_fin_light.push_back(std::move(G));
 		}
 
+		else if (t == 8) {		// a prism or a lens (see optic.h). "shape": "prism" has "side" and "height"; "lens" has "r" and "curves", the radius of each side. "s" is the middle, "turn" the way it faces
+			auto num = [&](const char* key, float def) { if (!j.hasKey(key)) return def; json::JSON& v = j[key]; return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
+			Vec3 s; s.fromJSON(j["s"]); Colour<float> c; c.fromJSON(j["colour"]);
+			Optic S;
+			if (j["shape"].ToString() == "lens") { const float R = num("curve", 60); S.lens(s, num("r", 16), R, num("back_curve", R), num("turn", 0)); }
+			else S.prism(s, num("side", 30), num("height", 40), num("turn", 0));
+			UV tx_uv = { 1, 1 };
+			const z_size_t a = create_sphere(s, S.around, c, -1, tx_uv);
+			g_objects[a].optic = static_cast<int16_t>(g_optics.size()); g_objects[a].shades = false;
+			g_optics.push_back(S);
+		}
+
 		else if (t == 7) {		// a cylinder (see tube.h): from "a" to "b", "r" thick from its middle. "round": true gives it round ends
 			auto num = [](json::JSON& v) { return static_cast<float>(v.JSONType() == json::JSON::Class::Integral ? v.ToInt() : v.ToFloat()); };
 			auto spot = [&](const char* key) { return Vec3{ num(j[key][0]), num(j[key][1]), num(j[key][2]) }; };
@@ -7250,6 +7549,7 @@ void load_world(void)
 		// A box is six planes sharing one material; its front face can have its own.
 		if (t != 6) for (z_size_t k = first; k < g_objects_cnt; k++) g_objects[k].material = read_material(j, "material");
 		if (t == 7) { Material& m = g_objects[first].material; if (m.glass > 0) SDL_Log("world.json: cylinders can't be glass: \"%s\" is solid", j["desc"].ToString().c_str()); m.glass = m.geodesic = 0; }
+		if (t == 8) { ZRay_Object& o = g_objects[first]; o.casts_shadows = false; if (o.material.glass <= 1) o.material.glass = 1.5f; }		// clear glass: the light goes through
 		if (g_object_desc.size() < g_objects_cnt) g_object_desc.resize(g_objects_cnt);
 		for (z_size_t k = first; k < g_objects_cnt; k++) g_object_desc[k] = j.hasKey("desc") ? j["desc"].ToString() : std::string();
 		for (z_size_t k = first; k < g_objects_cnt; k++) { const Material& m = g_objects[k].material; if (m.reflect >= 0.5f || m.glass > 0 || m.emit > 0) g_objects[k].trim = false; }

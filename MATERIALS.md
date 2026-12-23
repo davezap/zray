@@ -1467,3 +1467,29 @@ A model never sets that, so the answer was whatever was in memory, and sometimes
 
 **After:** everything in `ZRay_Object` starts at a set value. The same picture came out of 18 starts out of 18, in both views tried; before, 9 starts gave two different ones.
 Other views are the same to the pixel, except the shuttle dock, which varies by one brightness step from start to start and did so before the cliffs as well. Ms a frame, before and after: F1 "outdoors" 30.0 and 30.2, West Hall 30.1 and 30.1, beside those rocks 32.4 and 33.5.
+
+### 52. Prisms, lenses, and light split into colours (23 Dec 2026)
+
+Glass can have a `"dispersion"`, and there are two new shapes (`"type": 8`, see `optic.h`): `"prism"` and `"lens"`. Key 1 turns the colours off.
+`tools/make_prism.py` puts a prism, a glowing slit and a lens with a chart into a world, each where you say. They aren't in `world.json` yet.
+
+- **Exact shapes.** A prism is where five flat faces' insides overlap, a lens where two big balls and a cylinder do. No triangles, so a lens has a true focus. Rays that meet a face too slantwise bounce back in.
+- **Bands.** A ray into glass with a dispersion is followed as 8, each with its own index, and each counts for its own share of red, green and blue. The shares add up to 1, so white stays white. With 3 the slit shows as three separate stripes. A ray that's already one band isn't split again.
+- **A shortlist for rays that go together.** Each patch of the screen works out once which surfaces its rays through the glass could meet: about 6, not all of them. Same picture, and it helps the glass ball too.
+- **Lighting is what costs.** Every band finds what it hits, or it could step over the slit. But where bands next to each other land on one plain wall, only the first and last are lit, and the middle one if those differ. If a patch sees one plain wall and nothing can be in front of it, the bands between aren't followed at all.
+
+Milliseconds a frame, desktop, 24 threads:
+
+| | Plain glass | 3 bands | 8, first version | 8 now |
+|---|---|---|---|---|
+| Prism, from its stop | 25.2 | 30.4 | over 46 | 38.6 |
+| Lens, from its stop | 27.9 | 34.8 | over 56 | 43.1 |
+| Prism filling the screen | 59.1 | 96.7 | over 229 | 148.3 |
+| Lens filling the screen | 57.2 | 95.3 | over 215 | 142.2 |
+| Turned away from them | 22.7 | 22.8 | | 22.7 |
+
+"First version" is after the shortlist; before it, 3 bands took 156 with the prism filling the screen. Beside the glass ball it's 35.2 before and 32.7 now; the start room 29.9 and 30.7. Twelve views without the exhibit are the same to the pixel, and 1 thread gives the same prism and lens as 24.
+
+- No light is thrown on a wall: that has to be followed from the lamp, not the eye. Prisms and lenses cast no shadow. Lenses that curve inwards aren't there yet.
+
+> **Lesson:** tracing only red and blue and blending between them would be quicker, but both can land on black wall with the slit between them.

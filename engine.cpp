@@ -630,10 +630,17 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 extern float g_fog_sigma;
 extern bool g_simple_tanks;
 static void krill_tile(int tile, int x0, int y0, int size, std::vector<FogPixel>& px);
-extern bool gro_rough; static void rough_start(); static void rough_finish(int t, float exposure, const std::vector<FogPixel>& px);
+extern bool gro_rough; static bool rough_has(int t); static void rough_start(); static void rough_finish(int t, float exposure, const std::vector<FogPixel>& px);
 thread_local int tl_tile = 0; thread_local float tl_x = 0, tl_y = 0;	// the pixel trace() is doing, for krill_at()
 static inline void water_view(const Vec3& o, const Vec3& r, float T, Colour<float>& seen, Colour<float>& shine);
 
+static void soft_pixel(int t, int x, int y, const ZRay_Object* met)		// not in keep(): that's for every pixel there is, and this made it slower
+{
+	if (!met || met->material.bloom == 1) return;
+	float* const soft = &g_soft[static_cast<size_t>(t) * TILE_SIZE * TILE_SIZE];
+	if (!g_soft_tile[t]) { g_soft_tile[t] = 1; std::fill(soft, soft + TILE_SIZE * TILE_SIZE, 1.0f); }
+	for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) soft[v * TILE_SIZE + u] = met->material.bloom;
+}
 void render_thread(BYTE thread_num, uint32_t start_gen)
 {
 	dbg(L"[%d] Thread Start\n", thread_num);
@@ -713,7 +720,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 		};
 
 		// The same, but kept for the after-stage. x and y are in the tile; `dist`: how far away what it shows is.
-		auto keep = [&](int t, int x, int y, Colour<float>& pixel, Colour<float>& glow, float dist, const ZRay_Object* met) {
+		auto keep = [&](int x, int y, Colour<float>& pixel, Colour<float>& glow, float dist) {
 			AfterPixel p; float mark = -1;
 			if (pixel.a < 0.01f) {
 				const float r = pixel.r + glow.r, g = pixel.g + glow.g, b = pixel.b + glow.b;
@@ -723,11 +730,6 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			}
 			else p = { std::min(pixel.r + glow.r * exposure, 1.0f), std::min(pixel.g + glow.g * exposure, 1.0f), std::min(pixel.b + glow.b * exposure, 1.0f), dist };
 			for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) { kept->p[v][u] = p; kept->mark[v][u] = mark; }
-			if (g_soft_bloom && met && met->material.bloom != 1) {
-				float* const soft = &g_soft[static_cast<size_t>(t) * TILE_SIZE * TILE_SIZE];
-				if (!g_soft_tile[t]) { g_soft_tile[t] = 1; std::fill(soft, soft + TILE_SIZE * TILE_SIZE, 1.0f); }
-				for (int v = y; v < std::min(y + gro_screen_divisor, TILE_SIZE); v++) for (int u = x; u < std::min(x + gro_screen_divisor, TILE_SIZE); u++) soft[v * TILE_SIZE + u] = met->material.bloom;
-			}
 		};
 
 		for (;;) {
@@ -808,7 +810,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 					glow /= 5;
 				}
 
-				if (after) keep(t, at.x, at.y, pixel, glow, dist, tl_eye_met);
+				if (after) { keep(at.x, at.y, pixel, glow, dist); if (g_soft_bloom) soft_pixel(t, at.x, at.y, tl_eye_met); }
 				else finish(Xr, Yr, pixel, glow);
 			}
 
@@ -821,8 +823,15 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 			if (g_fog_sigma > 0) fog_tile(fog_px, TILE, TILE);
 			far_leaves(fog_px, TILE);
 			if (gro_rough) rough_finish(t, exposure, fog_px);
-			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(t, x, y, p.pixel, p.glow, p.T, p.hit); }
+			if (after) for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; keep(x, y, p.pixel, p.glow, p.T); }
 			else for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) { FogPixel& p = fog_px[static_cast<size_t>(y) * TILE + x]; finish(static_cast<float>(Xmin + x), static_cast<float>(Ymin + y), p.pixel, p.glow); }
+		}
+		if (after && tiled && g_soft_bloom) {		// only what's past white can glow, and that's few
+			const bool all = gro_rough && rough_has(t);		// (its reflections aren't in yet)
+			for (int y = 0; y < TILE; y++) for (int x = 0; x < TILE; x++) {
+				const AfterPixel& p = kept->p[y][x];
+				if (all || p.r > 1 || p.g > 1 || p.b > 1 || kept->mark[y][x] < 0) soft_pixel(t, x, y, fog_px[static_cast<size_t>(y) * TILE + x].hit);
+			}
 		}
 		if (after) after_tile(t, *kept);
 		g_tile_took[t] = static_cast<uint32_t>(SDL_GetPerformanceCounter() - began);

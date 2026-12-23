@@ -127,13 +127,14 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 	if (name != "made:plaques") return false;
 	const int S = 3, W = 1024 * S, H = 512 * S;
 	ship::Canvas C(W, H, S);
+	// The keys count up along the hall, from one room to the next. A key is on one plaque only.
 	draw(C, 0, 0, "THE CORNELL ROOM", { "ONE LAMP, AND LIGHT THAT BOUNCES FROM WALL TO", "WALL. RED AND GREEN TINT THE WHITE BLOCKS." }, {
-		{ "F3", "GLOBAL ILLUMINATION", "THE BOUNCED LIGHT" }, { "F4", "AMBIENT OCCLUSION", "SHADE IN CORNERS" }, { "F7", "SOFT SHADOWS", "THREE SIZES, THEN HARD" },
-		{ "F2", "EMISSIVE MATERIALS", "THINGS THAT GLOW" }, { "F8", "BLOOM", "THE HAZE ROUND THE LAMP" } });
+		{ "F2", "EMISSIVE MATERIALS", "THINGS THAT GLOW" }, { "F3", "GLOBAL ILLUMINATION", "THE BOUNCED LIGHT" }, { "F4", "AMBIENT OCCLUSION", "SHADE IN CORNERS" },
+		{ "F5", "VOLUMETRIC FOG", "LIGHT CAUGHT IN THE AIR" } });
 	draw(C, 512, 0, "THE MARBLE DAVID", { "LIGHT SOAKS A LITTLE WAY INTO MARBLE AND COMES", "OUT NEARBY, SO ITS SHADOWS HAVE SOFT EDGES." }, {
-		{ "F9", "SUBSURFACE SCATTERING", "LIGHT INSIDE THE MARBLE" }, { "F7", "SOFT SHADOWS", "THREE SIZES, THEN HARD" }, { "F4", "AMBIENT OCCLUSION", "SHADE IN THE FOLDS" } });
+		{ "F6", "SOFT SHADOWS", "THREE SIZES, THEN HARD" }, { "F7", "SUBSURFACE SCATTERING", "LIGHT INSIDE THE MARBLE" } });
 	draw(C, 0, 256, "SPLITTING LIGHT", { "GLASS BENDS BLUE LIGHT MORE THAN RED. THE PRISM", "MAKES A RAINBOW, AND THE LENS TINTS EDGES." }, {
-		{ "1", "CHROMATIC DISPERSION", "COLOURS BENT APART" } });
+		{ "F8", "CHROMATIC DISPERSION", "COLOURS BENT APART" }, { "F9", "BLOOM", "THE GLOW ROUND BRIGHT LIGHT" } });
 	static const float YELLOW[3] = { 246, 190, 30 }, BLACK[3] = { 20, 20, 22 };
 	for (int y = 256 * S; y < H; y++) for (int x = 512 * S; x < W; x++) { const bool k = ((x + y) / (26 * S)) % 2; const float* c = k ? BLACK : YELLOW; C.put(x, y, c[0], c[1], c[2], 1.0f); }
 	C.box(512 + 22, 256 + 22, 1024 - 22, 512 - 22, 8, YELLOW);

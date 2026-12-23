@@ -5855,14 +5855,14 @@ static void render_settings_panel(SDL_Renderer* renderer)
 		flag("F3", "Global illumination (radiosity)", g_option_bounce && g_option_ambient && g_bounce > 0),
 		flag("F4", "Ambient occlusion", g_option_ao && g_option_ambient),
 		num("F5", "Volumetric fog", g_fog && g_fog_density > 0 ? std::format("x{}", g_fog) : "off", g_fog > 0 && g_fog_density > 0),
-		flag("F6", "Ray-traced reflections", g_reflect_depth > 0),
-		num("F7", "Soft shadows (area lights)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
-		flag("F8", "Bloom", g_option_bloom && g_bloom > 0),
-		flag("F9", "Subsurface scattering", g_option_scatter),
+		num("F6", "Soft shadows (area lights)", g_soft_shadows ? std::format("x{}", g_soft_shadows) : "hard", g_soft_shadows > 0),
+		flag("F7", "Subsurface scattering", g_option_scatter),
+		flag("F8", "Chromatic dispersion", g_option_dispersion),
+		flag("F9", "Bloom", g_option_bloom && g_bloom > 0),
 		flag("F10", "Diffuse transmission (leaves)", g_option_through),
 		flag("F11", "Glossy reflections (off: sharp)", g_option_rough),
 		num("F12", "Depth of field (- / = fine)", g_option_focus ? std::format("{:.3g}", std::round(g_focus_aperture * 100) / 100) : "off", g_option_focus),
-		flag("1", "Chromatic dispersion", g_option_dispersion),
+		flag("1", "Ray-traced reflections", g_reflect_depth > 0),
 		{ "", "LIGHTING" },
 		flag("L", "Lighting", g_option_lighting),
 		flag("Q", "Shadows", g_option_shadows),
@@ -6987,7 +6987,7 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_E)) g_option_ambient = !g_option_ambient;
 	if (key_get_clear(SDL_SCANCODE_F4)) g_option_ao = !g_option_ao;
 	if (key_get_clear(SDL_SCANCODE_F5)) g_fog = g_fog == 0 ? 1 : g_fog == 4 ? 0 : g_fog * 2;
-	if (key_get_clear(SDL_SCANCODE_1)) g_option_dispersion = !g_option_dispersion;
+	if (key_get_clear(SDL_SCANCODE_F8)) g_option_dispersion = !g_option_dispersion;
 	if (key_get_clear(SDL_SCANCODE_U)) g_option_glass = !g_option_glass;
 	if (key_get_clear(SDL_SCANCODE_TAB)) g_show_panel = !g_show_panel;
 	if (key_get_clear(SDL_SCANCODE_J)) g_option_antialias = !g_option_antialias;
@@ -6995,10 +6995,10 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_L)) g_option_lighting = !g_option_lighting;
 	if (key_get_clear(SDL_SCANCODE_K)) g_option_render_lights = !g_option_render_lights;
 	if (key_get_clear(SDL_SCANCODE_T)) g_option_textures = !g_option_textures;
-	if (key_get_clear(SDL_SCANCODE_F7)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
+	if (key_get_clear(SDL_SCANCODE_F6)) g_soft_shadows = g_soft_shadows == 0 ? 1 : g_soft_shadows == 4 ? 0 : g_soft_shadows * 2;
 	if (key_get_clear(SDL_SCANCODE_F)) g_option_reflect_full = !g_option_reflect_full;
 	if (key_get_clear(SDL_SCANCODE_V)) g_reflect_depth = (g_reflect_depth + 1) % 9;
-	if (key_get_clear(SDL_SCANCODE_F6)) {		// reflections off, or back on with as many bounces as they had
+	if (key_get_clear(SDL_SCANCODE_1)) {		// reflections off, or back on with as many bounces as they had
 		static int depth = 2;
 		if (g_reflect_depth > 0) { depth = g_reflect_depth; g_reflect_depth = 0; } else g_reflect_depth = depth;
 	}
@@ -7006,8 +7006,8 @@ void process_inputs(void)
 	if (key_get_clear(SDL_SCANCODE_F2)) g_option_glow = !g_option_glow;
 	if (key_get_clear(SDL_SCANCODE_F3)) g_option_bounce = !g_option_bounce;
 	if (key_get_clear(SDL_SCANCODE_I)) g_option_overexposed = !g_option_overexposed;
-	if (key_get_clear(SDL_SCANCODE_F8)) g_option_bloom = !g_option_bloom;
-	if (key_get_clear(SDL_SCANCODE_F9)) g_option_scatter = !g_option_scatter;
+	if (key_get_clear(SDL_SCANCODE_F9)) g_option_bloom = !g_option_bloom;
+	if (key_get_clear(SDL_SCANCODE_F7)) g_option_scatter = !g_option_scatter;
 	if (key_get_clear(SDL_SCANCODE_F10)) g_option_through = !g_option_through;
 	if (key_get_clear(SDL_SCANCODE_F11)) g_option_rough = !g_option_rough;
 	if (key_get_clear(SDL_SCANCODE_F12)) focus_next();

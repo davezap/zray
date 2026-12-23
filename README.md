@@ -62,14 +62,14 @@ The function keys are for the features:
 | F3 | Global illumination (radiosity): light that has bounced from wall to wall, worked out at the start |
 | F4 | Ambient occlusion: corners get less light |
 | F5 | Volumetric fog: x1, x2, x4, off. Outdoors, x2 and x4 show sunbeams through the tree and past the cliffs |
-| F6 | Ray-traced reflections |
-| F7 | Soft shadows (area lights): lamp size 0 (hard), 1, 2, 4 |
-| F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`; `"bloom": 0.3` in a material makes that material glow less) |
-| F9 | Subsurface scattering: light soaks into marble (see "Marble, wax and skin" below) |
+| F6 | Soft shadows (area lights): lamp size 0 (hard), 1, 2, 4 |
+| F7 | Subsurface scattering: light soaks into marble (see "Marble, wax and skin" below) |
+| F8 | Chromatic dispersion: glass with a `"dispersion"` splits light into colours, 6 bands from red to violet, blended. It's how much more the glass bends blue than red: 0.01 is window glass, 0.03 to 0.05 heavy flint |
+| F9 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`; `"bloom": 0.3` in a material makes that material glow less) |
 | F10 | Diffuse transmission: light shines through leaves (see "Trees and leaves" below) |
 | F11 | Glossy reflections, as on satin metal (off: sharp ones). `"roughness"` in a material sets how rough: 0 to 1, 0.3 is satin |
 | F12 | Depth of field: off, 0.2, 0.4 and off again. Sharp where you look, soft nearer and further. - and = change the strength while it's on. `"focus"` in `world.json`: `"apertures"` are the strengths (half the lens's opening), `"most"` the widest blur in pixels |
-| 1 | Chromatic dispersion: glass with a `"dispersion"` splits light into colours, 6 bands from red to violet, blended. It's how much more the glass bends blue than red: 0.01 is window glass, 0.03 to 0.05 heavy flint |
+| 1 | Ray-traced reflections on and off. V sets how many bounces |
 
 Letters are for everything else:
 
@@ -144,7 +144,7 @@ behind them. Any model from a file can have it: give it a finish that has `"scat
 | `scatter` | How far the light goes: 1 is true to life, 0 is off. David has 10, as real marble at his size would hardly show it. 16 starts to look like wax |
 | `scattering`, `absorbing` | How much red, green and blue is turned aside, and lost, in each millimetre. Marble if left out |
 
-It's worked out when zray starts, and again at once if a lamp moves, so it costs nothing while you walk about. F9 switches it off.
+It's worked out when zray starts, and again at once if a lamp moves, so it costs nothing while you walk about. F7 switches it off.
 
 A lamp in `world.json` can have `"stays in room": true`. Use it for a spotlight that points away from its room's door: the other
 rooms then don't have to look for its light.

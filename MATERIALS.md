@@ -1593,7 +1593,7 @@ A thin line of sky showed all round the way in: the carved frame stopped 2 short
 | Outdoors | 31.0 | 31.3 |
 | In the tunnel, looking out | 20.7 | 20.6 |
 
-### 57. The planetarium's film is heard all along the West Hall (23 Dec 2026)
+### 58. The planetarium's film is heard all along the West Hall (23 Dec 2026)
 
 Its sound stopped as you walked into the marble David or the splitting light room. A film only plays in the rooms `world.json` lists for it, and those two weren't listed. The Cornell room was, but it was past the distance where the sound ends (1700) once the hall grew.
 
@@ -1608,3 +1608,16 @@ Its sound stopped as you walked into the marble David or the splitting light roo
 | Prism, from its F1 stop | 38.3 | 40.5 |
 
 > **Lesson:** a new room has to be added to the film's list, or its sound stops at the door.
+
+### 59. The keys count up along the West Hall (23 Dec 2026)
+
+The plaques listed keys out of order, and some twice. Now each room carries on from the last, and a key is on one plaque only.
+
+| Room | Keys |
+|---|---|
+| Cornell | F2 emissive materials, F3 global illumination, F4 ambient occlusion, F5 volumetric fog |
+| David | F6 soft shadows (was F7), F7 subsurface scattering (was F9) |
+| Splitting light | F8 chromatic dispersion (was 1), F9 bloom (was F8) |
+
+F1 and F10 to F12 are as they were. Ray-traced reflections on and off went from F6 to 1; V still sets how many bounces. Older entries here give the keys as they were then.
+Tested: every key on a plaque changes the picture in its room, and pressing it round again brings the same picture back.

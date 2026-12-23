@@ -61,7 +61,7 @@ The function keys are for the features:
 | F2 | Emissive materials: things that glow and light what's near them, such as the vending machine and the neon sign |
 | F3 | Global illumination (radiosity): light that has bounced from wall to wall, worked out at the start |
 | F4 | Ambient occlusion: corners get less light |
-| F5 | Volumetric fog: x1, x2, x4, off |
+| F5 | Volumetric fog: x1, x2, x4, off. Outdoors, x2 and x4 show sunbeams through the tree and past the cliffs |
 | F6 | Ray-traced reflections |
 | F7 | Soft shadows (area lights): lamp size 0 (hard), 1, 2, 4 |
 | F8 | Bloom: a soft glow round anything brighter than white (`"bloom": { "strength": 1.0 }` in `world.json`; `"bloom": 0.3` in a material makes that material glow less) |

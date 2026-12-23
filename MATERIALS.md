@@ -1558,3 +1558,23 @@ The third room of the West Hall has the prism, the slit and the lens (`tools/mak
 | Prism, from its F1 stop | | 38.5 | 27.8 |
 | Prism, at the rail | | 40.5 | 28.6 |
 | Lens, at the rail | | 40.8 | 32.4 |
+
+### 56. Sunbeams (23 Dec 2026)
+
+With the fog at x2 or x4 (F5), the tree, the land and the cliffs cut beams out of the sunlit haze outdoors (`beams.h`). At x1 nothing changes: the air's too clear to see them in.
+
+- **A picture from the sun's side.** Walls and balls cut exact shadows out of the fog, but a tree has too many leaves for that. So there are two pictures, 512 x 512, of how near to the sun the first thing is: a fine one over the tree and a coarse one over the land. A point in the air is in shade if it's further from the sun than that.
+- **Steps, but no noise.** Each ray goes through the pictures in steps that are always the same distances from the eye, 16 at a time. The first and last count for as much of them as the ray covers, so nothing jumps as you move. Only what's left between the exact shadows is stepped through, so nothing is taken off twice.
+- **Mist is brighter towards the sun**, as real mist is: `"glare"` in the world's `"sky"`, 0.45 at x4 and less at x2. Over all directions it adds nothing. 0 or none at all means no beams.
+- **The sky** has its own haze already, so only the difference is put on it.
+- **While the sun moves** the two pictures take turns, one a frame. Making both every frame took 12 ms.
+
+| ms a frame at 8:00, better of two | Before, x1 | Now, x1 | Now, x4 |
+|---|---|---|---|
+| Starting room | 30.2 | 30.3 | 30.4 |
+| Outdoors, from its F1 stop | 28.5 | 28.6 | 29.9 |
+| Facing the sun, by the cliff | 25.9 | 25.8 | 30.1 |
+| Under the tree | 25.5 | 25.1 | 29.7 |
+| Across the sand | 28.7 | 28.6 | 30.1 |
+
+While , or . is held outdoors at x4 it's 42 to 45, against 33 to 38 at x1. Of 23 views, all are the same to the pixel at x1 and with fog off, and those indoors at x4 too, but for the dock, which varies by one step anyway. 1 thread gives the same as 24. Walking sideways, pixels change no more unevenly with beams than without.

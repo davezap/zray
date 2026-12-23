@@ -2221,6 +2221,32 @@ std::vector<FogLight> g_fog_lights;		// per active light, rebuilt every frame
 float g_fog_sigma = 0;					// density this frame, 0 = off
 std::vector<const Room*> g_clear_rooms;	// this frame: rooms in view with clear air
 
+#include "beams.h"
+Beams g_beams;
+float g_glare = 0;						// from world.json, for fog x4: 0 = no sunbeams
+// At x1 the air is too clear to see beams in, so they start at x2. That also leaves the desert as it is.
+static void ready_beams()
+{
+	g_beams.share = g_glare > 0 && g_fog > 1 && g_fog_sun && g_ground.on ? std::min(std::max((-g_sun.y - 0.02f) * 10, 0.0f), 1.0f) : 0;
+	g_beams.glare = g_glare * std::min((g_fog - 1) / 3.0f + 0.33f, 1.0f) * g_beams.share;
+	if (g_beams.share <= 0) return;
+	auto old = [](const BeamMap& m) { return m.half <= 0 || (m.sun - g_sun).length() > 1e-6f; };
+	bool do_land = old(g_beams.land), do_tree = g_beams.has_tree && old(g_beams.tree);
+	if (!do_land && !do_tree) return;
+	if (g_ground.inside(g_camera.fp) && !room_seen(-1)) return;		// not while nothing outdoors can be seen
+	// While the sun moves they take turns, one a frame. If there's no old one, or it's from hours ago, it's both.
+	if (do_land && do_tree && g_beams.land.half > 0 && g_beams.tree.half > 0 && (g_beams.tree.sun - g_sun).length() < 0.1f) { g_beams.turn = !g_beams.turn; (g_beams.turn ? do_tree : do_land) = false; }
+	auto land = [](const Vec3& o, const Vec3& r) { int tri = -1; const float d = g_ground.tree.walk<false, true>(o, r, 0.01f, 1e7f, &tri); return d < 1e7f ? d + 12 : 0.0f; };		// 12: or the ground would shade the air on it
+	if (do_land) g_beams.land.make(Vec3{ (g_ground.mouth_x0 + g_ground.mouth_x1) * 0.5f, 0, g_ground.mouth_z }, 2600, g_sun, land);
+	if (!do_tree) return;
+	g_beams.has_tree = false;
+	for (auto& M : g_smooth) if (M->trunk) {
+		g_beams.has_tree = true;
+		g_beams.tree.make(M->middle(), M->radius(), g_sun, [&](const Vec3& o, const Vec3& r) { float which = 0; const float a = M->hit(o, r, 1e7f, which), b = land(o, r); return a > 0 && a < 1e7f && (b <= 0 || a < b) ? a : b; });
+		break;		// one tree
+	}
+}
+
 static void build_fog()
 {
 	g_fog_sigma = g_option_lighting ? g_fog_density * g_fog : 0;
@@ -2235,10 +2261,12 @@ static void build_fog()
 	misty |= room_seen(-1);
 	if (!misty) g_fog_sigma = 0;
 	g_haze_sigma = std::max(g_haze_density * g_fog, 1e-9f);
+	g_beams.share = 0;
 	if (g_fog_sigma <= 0) return;
 	g_fog_lights.resize(g_lights_active.size());
 	g_fog_sun = false;
 	for (auto* L : g_lights_active) g_fog_sun |= L->Type == 3 && g_sky_on;
+	ready_beams();
 	for (size_t i = 0; i < g_lights_active.size(); i++) {
 		FogLight& F = g_fog_lights[i]; const Light& L = *g_lights_active[i];
 		// Biggest first. Walls are ruled out by their first side alone, but only if the whole group of 8 is.
@@ -2372,6 +2400,7 @@ static inline float quick_angle(float y, float x)
 	return x < 0 ? 3.14159265f - a : a;
 }
 
+static float sky_beams() { return 0.6f * (1 - std::exp(-g_haze_sigma * Beams::FAR_)); }		// how much sunlit mist the sky's colour already has in it
 // The light from all the lamps caught along a ray, before the fog has dimmed it.
 static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& o, const Vec3& r, float T, bool from_eye, const FogWay& way)
 {
@@ -2475,9 +2504,28 @@ static Colour<float> fog_light(const std::vector<FogLight>& lights, const Vec3& 
 			sum += caught(cone[c].a, cone[c].b);
 			for (int i = 0; i < m; i++) { float a = std::max(s[i].a, cone[c].a), b = std::min(s[i].b, cone[c].b); if (a < b) sum -= caught(a, b); }
 		}
-		if (sun) { sunlit += std::max(sum, 0.0f); continue; }
+		if (sun) {
+			if (g_beams.share > 0) {		// what's left between those shadows, less what the tree and the land keep off it
+				if (T >= FOG_FAR) {			// the sky: only so far
+					sum = std::min(part.b, Beams::FAR_) - part.a;
+					for (int i = 0; i < m; i++) if (const float a = std::max(s[i].a, part.a), b = std::min(s[i].b, Beams::FAR_); a < b) sum -= b - a;
+				}
+				float at = part.a;
+				for (int i = 0; i <= m && g_option_shadows; i++) {
+					const float to = i < m ? std::min(s[i].a, part.b) : part.b;
+					if (to > at) sum -= g_beams.shade(o, r, at, to);
+					if (i < m) at = std::max(at, s[i].b);
+				}
+			}
+			sunlit += std::max(sum, 0.0f); continue;
+		}
 		const float k = std::max(sum, 0.0f) / (F.cones ? F.cones : 1) * g_fog_reach * g_fog_reach / H * faded;
 		R += L.colour.r * k; G += L.colour.g * k; B += L.colour.b * k;
+	}
+	if (g_beams.share > 0) {
+		if (T >= FOG_FAR) sunlit = outside.a < Beams::FAR_ && far_out > 0 ? sunlit / (Beams::FAR_ - outside.a) * sky_beams() * g_beams.towards(r, g_sun) : 0;
+		else if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_haze_sigma * far_out)) / far_out * g_beams.towards(r, g_sun);
+		return { sunlit, B, G, R };
 	}
 	if (sunlit > 0) sunlit *= 0.6f * (1 - std::exp(-g_haze_sigma * far_out)) / far_out;
 	return { sunlit, B, G, R };
@@ -2488,7 +2536,14 @@ static inline void put_fog(const Colour<float>& caught, const Vec3& r, const Fog
 {
 	const float R = caught.r, G = caught.g, B = caught.b;
 	auto outdoors = [&]() {
-		if (way.out.b >= 1e6f) return;		// the sky's colour already has its own haze in it
+		if (way.out.b >= 1e6f) {		// the sky's colour already has its own haze in it, so only what the beams change
+			if (g_beams.share <= 0) return;
+			const float d = caught.a - sky_beams();
+			if (d < 0) { pixel.r *= 1 + d; pixel.g *= 1 + d; pixel.b *= 1 + d; glow.r *= 1 + d; glow.g *= 1 + d; glow.b *= 1 + d; return; }
+			const Colour<float> h = sky_colour(Vec3{ r.x, 0, r.z }.unitary());
+			glow.r += h.r * d; glow.g += h.g * d; glow.b += h.b * d;
+			return;
+		}
 		const float T = std::min(way.out.b, FOG_FAR) - way.out.a;
 		if (T <= 0) return;
 		const float clear = std::exp(-g_haze_sigma * T);	// what gets through from the far end
@@ -7821,12 +7876,14 @@ void load_world(void)
 		if (f.hasKey("reach")) g_fog_reach = std::max(static_cast<float>(f["reach"].ToFloat()), 1.0f);
 		if (f.hasKey("colour")) g_fog_colour.fromJSON(f["colour"]);
 	}
+	g_glare = 0; g_beams = Beams();
 	g_sky_on = world.hasKey("sky");
 	if (g_sky_on) {
 		json::JSON& k = world["sky"];
 		g_sky_time = static_cast<float>(k["time"].ToFloat());
 		if (k.hasKey("mist")) g_sky_mist = static_cast<float>(k["mist"].ToFloat());
 		if (k.hasKey("ground")) g_sky_ground.fromJSON(k["ground"]);
+		if (k.hasKey("glare")) g_glare = std::min(std::max(static_cast<float>(k["glare"].ToFloat()), 0.0f), 0.8f);
 		if (k.hasKey("haze")) g_haze_density = static_cast<float>(k["haze"].ToFloat());
 		g_daylight = k.hasKey("daylight") ? static_cast<float>(k["daylight"].ToFloat()) : 1.0f;
 	}

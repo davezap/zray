@@ -181,6 +181,7 @@
     <ClInclude Include="z_math.h" />
     <ClInclude Include="engine.h" />
     <ClInclude Include="terrain.h" />
+    <ClInclude Include="beams.h" />
     <ClInclude Include="neon.h" />
     <ClInclude Include="sound.h" />
     <ClInclude Include="plaque.h" />

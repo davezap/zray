@@ -4334,7 +4334,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		glow.r += own.r * e; glow.g += own.g * e; glow.b += own.b * e;
 	}
 	if (MyFace->trim && g_trim.on && MyFace->indoors && ii.y > g_trim.floor - g_trim.high - 0.5f) {		// the glowing strip at the foot of the wall, its top edge soft
-		const float k = std::min((ii.y - (g_trim.floor - g_trim.high - 0.5f)) * 2, 1.0f);
+		const float k = std::min((ii.y - (g_trim.floor - g_trim.high - 0.5f)) * 2, 1.0f) * (g_ground.on ? 1 - g_ground.daylight(ii.z) : 1.0f);		// it fades out towards the way in, where there's daylight to see by
 		pixel.r *= 1 - k; pixel.g *= 1 - k; pixel.b *= 1 - k;
 		glow.r += g_trim.colour.r * k; glow.g += g_trim.colour.g * k; glow.b += g_trim.colour.b * k;
 	}

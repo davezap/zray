@@ -1578,3 +1578,17 @@ With the fog at x2 or x4 (F5), the tree, the land and the cliffs cut beams out o
 | Across the sand | 28.7 | 28.6 | 30.1 |
 
 While , or . is held outdoors at x4 it's 42 to 45, against 33 to 38 at x1. Of 23 views, all are the same to the pixel at x1 and with fog off, and those indoors at x4 too, but for the dock, which varies by one step anyway. 1 thread gives the same as 24. Walking sideways, pixels change no more unevenly with beams than without.
+
+### 57. A clean edge round the way in (23 Dec 2026)
+
+A thin line of sky showed all round the way in: the carved frame stopped 2 short of the tunnel's sides, and 1 in front of its end.
+
+- The frame's inside is now flush with the tunnel's walls (0.02 clear of them) and reaches 2 back behind their ends, so there's no gap to see through.
+- The glowing strip along the foot of the walls fades out towards the way in, by the same rule as the daylight there, where it used to stop dead at the edge.
+- The tree and the starting room are the same to the pixel. Close to the way in the whole picture can be a little brighter, because auto-exposure no longer meters the line of sky.
+
+| ms a frame, better of two | Before | After |
+|---|---|---|
+| Just outside the way in | 27.3 | 27.2 |
+| Outdoors | 31.0 | 31.3 |
+| In the tunnel, looking out | 20.7 | 20.6 |

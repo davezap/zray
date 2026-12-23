@@ -118,9 +118,10 @@ struct Carved : RockDice
 		// ---- The lower storey: a porch with four columns, solid to each side, and a column at each end
 		const float W = 335, IN = 210, BEAM = 372, TOP = 462, F = 150;
 		quad(P(-W, 0, 0), P(-100, 0, 0), P(-W, TOP, 0), P(-100, TOP, 0), D(0, 0, 1)); quad(P(100, 0, 0), P(W, 0, 0), P(100, TOP, 0), P(W, TOP, 0), D(0, 0, 1)); quad(P(-100, 200, 0), P(100, 200, 0), P(-100, TOP, 0), P(100, TOP, 0), D(0, 0, 1));
-		// the doorway's frame, and a gable over it
-		for (float s : { -1.0f, 1.0f }) { box(s < 0 ? -136.0f : 102.0f, s < 0 ? -102.0f : 136.0f, 0, 12, 0, 236); box(s < 0 ? -124.0f : 102.0f, s < 0 ? -102.0f : 124.0f, 12, 20, 0, 224); }
-		box(-102, 102, 0, 12, 202, 236); box(-102, 102, 12, 20, 202, 224); mould({ { -136, 0 }, { -136, 12 }, { 136, 12 }, { 136, 0 } }, { { 0, 236 }, { 4, 240 }, { 4, 256 }, { 18, 262 }, { 22, 272 }, { -12, 272 } });
+		// the doorway's frame, and a gable over it. Its inside is flush with the tunnel's walls and reaches back just behind them: any gap between the two shows the sky
+		const float E = 100.02f, INTO = -3;
+		for (float s : { -1.0f, 1.0f }) { box(s < 0 ? -136.0f : E, s < 0 ? -E : 136.0f, INTO, 12, 0, 236); box(s < 0 ? -124.0f : E, s < 0 ? -E : 124.0f, 12, 20, 0, 224); }
+		box(-E, E, INTO, 12, 200.02f, 236); box(-E, E, 12, 20, 200.02f, 224); mould({ { -136, 0 }, { -136, 12 }, { 136, 12 }, { 136, 0 } }, { { 0, 236 }, { 4, 240 }, { 4, 256 }, { 18, 262 }, { 22, 272 }, { -12, 272 } });
 		for (float s : { -1.0f, 1.0f }) {
 			const float a = s < 0 ? -W : IN, b = s < 0 ? -IN : W;
 			box(a, b, 0, 112, 0, BEAM);

@@ -1540,3 +1540,21 @@ It stays under 45 from about 65 units from the prism's middle and 60 from the le
 Twelve views without the exhibit are still the same to the pixel, and 1 thread gives the same as 24.
 
 > **Lesson:** count how often a shortcut is taken. This one was in, tested and right, and never once used.
+
+### 55. The room for splitting light (23 Dec 2026)
+
+The third room of the West Hall has the prism, the slit and the lens (`tools/make_prism.py` puts them there, and only touches its own lines of `world.json`). Its walls are near-black like David's, with a small dim lamp for the bright panel. F1 stops there.
+
+- **The rail** keeps you 83 from the middle of the prism and the lens. At 68, as first tried, the prism took 49 to 54 ms.
+- Every other room is the same to the pixel, or one step in 255 off where less light comes back out of the third room. Shiny balls in the sphere room show the hall through the doorway, so there it's more. 1 thread gives the same as 24, except where the film was playing in view, and the dock, which varies by one step between starts anyway.
+
+| ms a frame, better of two | Before | After | Colours off |
+|---|---|---|---|
+| Starting room | 30.1 | 30.6 | |
+| West Hall, looking west | 37.9 | 37.2 | |
+| Cornell room | 15.3 | 15.8 | |
+| David | 21.4 | 21.3 | |
+| Sphere room | 38.6 | 36.4 | |
+| Prism, from its F1 stop | | 38.5 | 27.8 |
+| Prism, at the rail | | 40.5 | 28.6 |
+| Lens, at the rail | | 40.8 | 32.4 |

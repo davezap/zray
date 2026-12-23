@@ -1,7 +1,7 @@
 #pragma once
-// The plaques in the West Hall, and the board on the rope: drawn by the program, like the starship's signs (see starship.h).
+// The plaques in the West Hall: drawn by the program, like the starship's signs (see starship.h).
 //   "made:plaques"   four, two across and two down, each twice as wide as it's high:
-//                    the Cornell room, the marble David, the room for splitting light, which isn't built yet, and UNDER CONSTRUCTION.
+//                    the Cornell room, the marble David, the room for splitting light, and UNDER CONSTRUCTION, a spare for the next room.
 // The lettering is ours too: each letter a few strokes, 10 high, y down, drawn with a round pen.
 
 #include <algorithm>
@@ -132,7 +132,8 @@ inline bool make_texture(Texture& T, const std::string& name, Pixel)
 		{ "F2", "EMISSIVE MATERIALS", "THINGS THAT GLOW" }, { "F8", "BLOOM", "THE HAZE ROUND THE LAMP" } });
 	draw(C, 512, 0, "THE MARBLE DAVID", { "LIGHT SOAKS A LITTLE WAY INTO MARBLE AND COMES", "OUT NEARBY, SO ITS SHADOWS HAVE SOFT EDGES." }, {
 		{ "F9", "SUBSURFACE SCATTERING", "LIGHT INSIDE THE MARBLE" }, { "F7", "SOFT SHADOWS", "THREE SIZES, THEN HARD" }, { "F4", "AMBIENT OCCLUSION", "SHADE IN THE FOLDS" } });
-	draw(C, 0, 256, "SPLITTING LIGHT", { "GLASS BENDS BLUE LIGHT MORE THAN RED, SO WHITE", "LIGHT COMES OUT AS A RAINBOW. A LENS DOES IT TOO,", "WHICH PUTS COLOURED FRINGES ROUND WHAT YOU SEE.", "", "THIS ROOM IS STILL BEING BUILT, SO IT HAS", "NO KEYS TO TRY YET." }, {});
+	draw(C, 0, 256, "SPLITTING LIGHT", { "GLASS BENDS BLUE LIGHT MORE THAN RED. THE PRISM", "MAKES A RAINBOW, AND THE LENS TINTS EDGES." }, {
+		{ "1", "CHROMATIC DISPERSION", "COLOURS BENT APART" } });
 	static const float YELLOW[3] = { 246, 190, 30 }, BLACK[3] = { 20, 20, 22 };
 	for (int y = 256 * S; y < H; y++) for (int x = 512 * S; x < W; x++) { const bool k = ((x + y) / (26 * S)) % 2; const float* c = k ? BLACK : YELLOW; C.put(x, y, c[0], c[1], c[2], 1.0f); }
 	C.box(512 + 22, 256 + 22, 1024 - 22, 512 - 22, 8, YELLOW);

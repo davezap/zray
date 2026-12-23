@@ -623,6 +623,7 @@ static void fog_tile(std::vector<FogPixel>& px, int W, int H);
 // A pixel that has found its wall (or ball) but hasn't been lit yet (see light_tile).
 struct EyeHit { Vec3 r, p; float R, dist, u, v; struct ZRay_Object* face; int next; };	// R along r to the point p; dist = all the way from the eye
 static void light_tile(std::vector<EyeHit>& hits, std::vector<FogPixel>& px, int W, ReflGrid* grid);
+static void fill_land(std::vector<FogPixel>& px, int W);
 static void fog_start_tile(int x0, int y0, int size);
 static void start_tile(int x0, int y0, int size);
 static void far_leaves(std::vector<FogPixel>& px, int W);
@@ -816,6 +817,7 @@ void render_thread(BYTE thread_num, uint32_t start_gen)
 
 		}
 		if (tiled) {
+			fill_land(fog_px, TILE);
 			rough_start();
 			if (g_use_simd) light_tile(hits, fog_px, TILE, grid.get());
 			if (g_simple_tanks) for (FogPixel& p : fog_px) water_view(gtl_camera.fp, p.r, p.T, p.pixel, p.glow);
@@ -1095,15 +1097,17 @@ bool g_sunny = false;			// this world has a sun
 // After the planes and balls: the land, and whether the ray could really have got where it seems to.
 // Inside, the rooms are closed except for the tunnel mouth. A ray that gets out any other way went through a
 // hairline crack where two walls meet, so it's tried again, a hair to one side. Returns true for that.
-static inline bool meet_ground(const Vec3& o, const Vec3& r, bool in, float& R, ZRay_Object*& face)
+thread_local int gtl_land_tri = -1;		// which triangle of the land the last ray to reach it met
+template <class List> static inline bool meet_ground(const Vec3& o, const Vec3& r, bool in, float& R, ZRay_Object*& face, List near_)
 {
 	if (!g_ground.on) return !face && g_sky_on && !g_sunny;
 	if (in) {
 		if (face && face->indoors) return false;		// nothing in the rooms ever needs the hill
 		if (!g_ground.leaves(o, r, 0)) { face = nullptr; return true; }
 	}
-	const float t = g_ground.tree.walk<false>(o, r, 0.01f, R);
-	if (t < R) { R = t; face = g_ground.object; }
+	int tri = -1; const TriangleTree::Near* L = near_();
+	const float t = L ? g_ground.tree.look(*L, o, r, 0.01f, R, &tri) : g_ground.tree.walk<false, true>(o, r, 0.01f, R, &tri);
+	if (t < R) { R = t; gtl_land_tri = tri; face = g_ground.object; }
 	return false;
 }
 
@@ -3783,10 +3787,88 @@ static inline void fin_light(ZRay_Object* o, const Vec3& ii, float dist, Lit& ou
 bool g_option_through = true;			// diffuse transmission: leaves let light through (F10)
 #include "scatter.h"
 
+// The cliff's picture and its relief, side by side in memory: finding them costs far more than the sums do.
+struct RockPic
+{
+	struct Texel { uint8_t r, g, b, pad; int8_t x, y, z, pad2; };
+	std::vector<std::vector<Texel>> size; int N = 0;		// [0] is N x N, a power of two, and each after it half that
+	// Texels next to each other either way are next to each other in memory: row by row, every row would land on the same
+	// few lines of the processor's cache (it's a power of two wide) and push the last one out.
+	uint32_t spread[2048] = {};		// a number with a gap after each bit
+	void make(Texture& T)
+	{
+		derive_normals(T); build_normal_mips(T); build_colour_mips(T); size.clear(); N = T.bmWidth; if (T.bmHeight != N || N > 2048 || (N & (N - 1))) { SDL_Log("the cliff's picture has to be square, and a power of two across"); N = 0; return; }
+		for (uint32_t i = 0; i < 2048; i++) { spread[i] = 0; for (int b = 0; b < 11; b++) spread[i] |= (i >> b & 1) << (2 * b); }
+		for (size_t k = 0; k < std::min(T.colour_mips.size(), T.normal_mips.size()); k++) {
+			std::vector<Texel> t(T.colour_mips[k].c.size());
+			for (size_t i = 0; i < t.size(); i++) { const auto& c = T.colour_mips[k].c[i]; const auto& n = T.normal_mips[k].n[i]; const int W = T.colour_mips[k].W; t[spread[i % W] | spread[i / W] << 1] = { c.r, c.g, c.b, 0, n.x, n.y, n.z, 0 }; }
+			size.push_back(std::move(t));
+		}
+	}
+	static int down(float x) { const int i = static_cast<int>(x); return i - (x < static_cast<float>(i)); }		// floor
+	const Texel& at(int k, float u, float v) const { const int n = N >> k; return size[k][spread[down(u * n) & (n - 1)] | spread[down(v * n) & (n - 1)] << 1]; }		// it repeats
+} g_rock_pic;
+// It's laid on from the front, the side and above, each as much as the rock faces that way, so nothing's stretched. And
+// again, much bigger, so it doesn't look like tiles. n: out of the rock. lean: what to take from the normal.
+static inline Colour<float> rock_look(const Vec3& p, const Vec3& n, float dist, float green, Vec3& lean)
+{
+	const float k = 1 / Ground::ROCK_SIZE, texels = dist / std::fabs(static_cast<float>(gro_eye)) * g_rock_pic.N * k, B = 0.23f;
+	float w[3] = { std::fabs(n.z), std::fabs(n.x), std::fabs(n.y) }, sum = 0; const float most = std::max(w[0], std::max(w[1], w[2]));
+	for (float& q : w) { q = std::max(q - most + 0.2f, 0.0f); q *= q; sum += q; }
+	const float at[3][2] = { { p.x * k, p.y * k }, { p.z * k + 0.37f, p.y * k }, { p.x * k, p.z * k } };
+	const int last = static_cast<int>(g_rock_pic.size.size()) - 1; const float level = std::min(texels > 1 ? rough_log2(texels) : 0.0f, static_cast<float>(last)), f = level - static_cast<int>(level);
+	const int fine = static_cast<int>(level), next = std::min(fine + 1, last), big = std::max(static_cast<int>(level - 1.6f), 0);		// blended between two sizes. For the big one the nearest will do
+	Colour<float> c = { 0,0,0,0 }; lean = { 0,0,0 };
+	for (int i = 0; i < 3; i++) {
+		if (w[i] <= 0) continue;
+		const float q = w[i] / sum, u = at[i][0], v = at[i][1];
+		const RockPic::Texel& s = g_rock_pic.at(fine, u, v), & t = g_rock_pic.at(next, u, v), & b = g_rock_pic.at(big, u * B, v * B);
+		const float m = q * (1.0f / (255 * 255)), g = 1.5f * q / 127, h = 1 - f;
+		c.r += (s.r * h + t.r * f) * b.r * m; c.g += (s.g * h + t.g * f) * b.g * m; c.b += (s.b * h + t.b * f) * b.b * m;
+		const float x = (s.x * h + t.x * f + b.x) * g, y = (s.y * h + t.y * f + b.y) * g;
+		if (i == 0) { lean.x += x; lean.y += y; } else if (i == 1) { lean.z += x; lean.y += y; } else { lean.x += x; lean.z += y; }
+	}
+	c.r *= 1.5f * g_ground.tone.x; c.g *= 1.5f * g_ground.tone.y; c.b *= 1.5f * g_ground.tone.z;
+	if (const Texture& T = *g_textures[g_ground.object->SurfaceTexture]; green > 0.02f && !T.colour_mips.empty()) {
+		const Colour<float> g = T.get_blended(p.x / 200, p.z / 200, dist / std::fabs(static_cast<float>(gro_eye)) * T.bmWidth / 200);
+		c.r += (g.r / 255 - c.r) * green; c.g += (g.g / 255 - c.g) * green; c.b += (g.b / 255 - c.b) * green;
+	}
+	return c;
+}
+
+// Rock lit by the sun and the sky and nothing else, which is nearly all of it: the same sums as shade() does, without all it
+// has to ask on the way. False: something else lights it too, so it's for shade() after all.
+static inline bool shade_rock(const Vec3& ii, const Ground::Rock& k, const Colour<float>& c, const Vec3& lean, float dist, const Material& mat, Colour<float>& pixel)
+{
+	if (!g_option_lighting || !g_option_textures || !g_option_ambient || !g_option_shadows || g_ground.restless || mat.specular > 0 || mat.reflect > 0) return false;
+	const Light* sun = nullptr; z_size_t at = 0, li = 0;
+	for (auto* L : g_lights_active) {
+		if (L->Type == 3) { sun = L; at = li; }
+		else if (!L->stays_in && !(L->reach > 0 && Vec3(ii - L->s).dot(ii - L->s) >= L->reach * L->reach)) return false;
+		li++;
+	}
+	const Vec3 nrm = g_option_bump ? (k.up * -1 - lean).unitary() : k.up * -1; const float above = 0.5f + 0.5f * nrm.y;
+	Colour<float> t = { 0, g_day_below.b + (g_day_above.b - g_day_below.b) * above, g_day_below.g + (g_day_above.g - g_day_below.g) * above, g_day_below.r + (g_day_above.r - g_day_below.r) * above };
+	if (sun) if (float F = -nrm.dot(g_sun); F > 0) {
+		F *= k.cut ? (g_ground.sunlit(ii, k.up) ? 1.0f : 0.0f) : g_ground.sun_on(k);
+		if (F > 0 && g_ground.behind_things(ii, g_sun, g_light_shadowers[at].lamp / SUN_FAR)) { const Vec3 way = ii - sun->s; F *= std::min(light_visible(sun, at, way, way.length(), g_ground.object, ii.z, ii.x), 1.0f); }
+		t.r += sun->colour.r * F; t.g += sun->colour.g * F; t.b += sun->colour.b * F;
+	}
+	const Colour<float>& paint = g_ground.object->colour;
+	pixel.r += t.r * k.tint * c.r * paint.r; pixel.g += t.g * k.tint * c.g * paint.g; pixel.b += t.b * k.tint * c.b * paint.b;
+	return true;
+}
+
 static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, float bestU, float bestV, float dist, int depth, float weight, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const Lit* lit = nullptr, Lit* want = nullptr)
 {
 	Lit fin_lit;
 	if (MyFace->fin >= 0 && !want && !(lit && lit->done) && g_option_lighting && MyFace->casts_shadows) { fin_light(MyFace, ii, dist, fin_lit); lit = &fin_lit; }
+	Ground::Rock rock; Colour<float> rock_c = { 0,0,0,0 }; Vec3 rock_lean = { 0,0,0 };		// the cliff
+	if (MyFace->pType == 3 && g_ground.cliff.on) {
+		if (!g_ground.carved_at(ii, gtl_land_tri, rock)) rock = g_ground.rock_at(ii, gtl_land_tri);
+		if (rock.on) { rock_c = rock_look(ii, rock.up, dist, rock.green, rock_lean); if (rock.cut) rock_lean = rock_lean * 0.45f; }
+		if (rock.on && shade_rock(ii, rock, rock_c, rock_lean, dist, MyFace->material, pixel)) return;
+	}
 	bool strut = false;		// on a geodesic dome's frame
 	if (MyFace->tank >= 0 && MyFace->tank_part != TANK_FLOOR) { tank_surface(r, ii, MyFace, dist, depth, weight, pixel, glow); return; }
 	if (MyFace->material.screen == 2) {		// a window onto space at warp: what's seen depends only on which way you look
@@ -3833,7 +3915,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 		Vec3 sphere_n;
 		float tint = 1;
 		if (MyFace->pType == 2) sphere_n = ball_normal(MyFace, ii, bestU, bestV, &strut);
-		else if (MyFace->pType == 3) sphere_n = -g_ground.up_at(ii, tint);
+		else if (MyFace->pType == 3) { if (rock.on) { sphere_n = -rock.up; tint = rock.tint; } else sphere_n = -g_ground.up_at(ii, tint); }
 		const Vec3& face_n = MyFace->pType == 1 ? MyFace->nu : sphere_n;
 		// Normal map: tilt the normal used for brightness. Only planes, and only the lighting: shadow rays
 		// and everything to do with the real shape keep the true normal.
@@ -3867,6 +3949,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			// face_n points into the surface (see the light test below), so the tilt is subtracted.
 			nrm = (face_n * t.z - MyFace->dAu * a - MyFace->dBu * b).unitary();
 		}
+		if (rock.on && g_option_bump) nrm = (face_n - rock_lean).unitary();
 		float far_u = 0, far_v = 0;		// a leaf: light on its other side comes through
 		const bool leaf = g_option_through && skin && skin->sheet && mat.through[1] > 0 && g_smooth[MyFace->smooth]->other_side(bestU, bestV, far_u, far_v);
 		z_size_t li = 0;
@@ -3905,9 +3988,10 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			}
 			if (F > 0 && F <= 1)
 			{
-				if (MyFace->pType == 3 && MyLS->Type == 3 && g_option_shadows) F *= g_ground.sun_at(ii.x, ii.z);
+				if (MyFace->pType == 3 && MyLS->Type == 3 && g_option_shadows) F *= rock.cut ? (g_ground.sunlit(ii, rock.up) ? 1.0f : 0.0f) : rock.on ? g_ground.sun_on(rock) : g_ground.cliff.on && dist < 2500 ? (g_ground.sunlit(ii, { 0,-1,0 }) ? 1.0f : 0.0f) : g_ground.sun_at(ii.x, ii.z);
 				if (g_option_shadows && F > 0) {
-					float vis = light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
+					// Most of the land and the cliff isn't behind anything: then there's nothing to go through.
+					float vis = MyFace->pType == 3 && MyLS->Type == 3 && !g_ground.restless && !g_ground.behind_things(ii, g_sun, g_light_shadowers[li].lamp / len) ? 1.0f : light_visible(MyLS, li, s_minus_ii, len, MyFace, bestU, bestV);
 					if (vis > 1) {
 						const float k = F * (vis - 1);
 						focused.r += MyLS->colour.r * k; focused.g += MyLS->colour.g * k; focused.b += MyLS->colour.b * k;
@@ -4032,6 +4116,7 @@ static inline void shade(const Vec3& r, const Vec3& ii, ZRay_Object* MyFace, flo
 			const Colour<BYTE> c = g_smooth[MyFace->smooth]->texel(bestU, bestV, dist / std::fabs(static_cast<float>(gro_eye)) / std::sqrt(slant));
 			pXColor = { 0, static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r) };
 		}
+		else if (rock.on) pXColor = { 0, rock_c.b * 255, rock_c.g * 255, rock_c.r * 255 };
 		else if (Texture& T = *g_textures[MyFace->SurfaceTexture]; mat.blend && !T.colour_mips.empty()) {
 			const Vec3 n = MyFace->tube >= 0 ? g_tubes[MyFace->tube].inwards(ii) : MyFace->pType == 2 ? (MyFace->s - ii).unitary() : MyFace->nu;
 			const float slant = std::max(std::fabs(r.dot(n)), 0.0005f);
@@ -4733,7 +4818,7 @@ static const ZRay_Object* trace_reflection(const Vec3& o, const Vec3& r, const P
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
 	const bool in = g_ground.inside(o);
-	const bool crack = meet_ground(o, r, in, R, MyFace);
+	const bool crack = meet_ground(o, r, in, R, MyFace, []() -> const TriangleTree::Near* { return nullptr; });
 	struct Report { float& to; const float& R; ~Report() { to = R; } } report{ tl_hit, R };	// on the way out, after any rays it led to
 	if (MyFace == &g_dome_face) { const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return nullptr; }
 	if (!MyFace) {	// sky, as in trace()
@@ -4776,6 +4861,7 @@ float trace(Vec3& o, Vec3& r, const PixelPos* px, Colour<float>& pixel, Colour<f
 // Returns how far away the thing it hit is.
 // What this pixel's block of the screen could meet of a mesh. Worked out when the first ray needs it, and good for the rest of the tile.
 const int NEAR_BLOCK = 8, NEAR_ACROSS = TILE_SIZE / NEAR_BLOCK;		// pixels
+const int THE_LAND = 1 << 20;		// in place of a mesh's number
 struct NearLists { int smooth = -1; bool made[NEAR_ACROSS * NEAR_ACROSS] = {}, made_all = false; TriangleTree::Near all; TriangleTree::Near list[NEAR_ACROSS * NEAR_ACROSS]; };
 thread_local std::vector<std::unique_ptr<NearLists>> gtl_near; thread_local int gtl_near_x = 0, gtl_near_y = 0;		// and where the tile is on the screen
 static const TriangleTree::Near* near_list(int smooth, const PixelPos& px)
@@ -4794,11 +4880,28 @@ static const TriangleTree::Near* near_list(int smooth, const PixelPos& px)
 			const Vec3 middle = c[0] + c[2];
 			for (int k = 0; k < 4; k++) { in[k] = c[k].cross_product(c[(k + 1) & 3]).unitary(); if (in[k].dot(middle) < 0) in[k] = in[k] * -1; }
 		};
-		if (!L->made_all) { L->made_all = true; sides(gtl_near_x, gtl_near_y, TILE_SIZE); g_smooth[smooth]->tree.gather(C.fp, in, L->all); }
+		if (!L->made_all) { L->made_all = true; sides(gtl_near_x, gtl_near_y, TILE_SIZE); (smooth == THE_LAND ? g_ground.tree : g_smooth[smooth]->tree).gather(C.fp, in, L->all); }
 		if (L->all.boxes.empty()) { L->list[b].boxes.clear(); L->list[b].from.clear(); }
 		else { sides(gtl_near_x + bx * NEAR_BLOCK, gtl_near_y + by * NEAR_BLOCK, NEAR_BLOCK); TriangleTree::narrow(L->all, C.fp, in, L->list[b]); }
 	}
 	return &L->list[b];
+}
+
+// Working out how rock looks takes longer than finding it. So every other pixel of it, as on a chessboard, waits until the
+// rest of the tile is done, and then takes the average of the four round it. Not where they differ: at an edge, a crack
+// or the side of a shadow it's worked out like any other.
+struct LandHit { int at, tri; Vec3 r, p; float R; };
+thread_local std::vector<LandHit> gtl_land_wait;
+static void fill_land(std::vector<FogPixel>& px, int W)
+{
+	for (const LandHit& h : gtl_land_wait) {
+		FogPixel& me = px[h.at]; const FogPixel* n[4] = { &me - 1, &me + 1, &me - W, &me + W };
+		float lo = 1e30f, hi = 0; bool same = std::fabs(n[0]->T + n[1]->T - 2 * h.R) < 0.004f * h.R && std::fabs(n[2]->T + n[3]->T - 2 * h.R) < 0.004f * h.R;
+		for (const FogPixel* q : n) { same &= q->hit == g_ground.object; const float v = q->pixel.r + q->pixel.g + q->pixel.b; lo = std::min(lo, v); hi = std::max(hi, v); }
+		if (same && hi - lo < 0.3f * hi) { for (const FogPixel* q : n) { me.pixel.r += q->pixel.r * 0.25f; me.pixel.g += q->pixel.g * 0.25f; me.pixel.b += q->pixel.b * 0.25f; } continue; }
+		gtl_land_tri = h.tri; shade(h.r, h.p, g_ground.object, h.p.z, h.p.x, h.R, g_reflect_depth, 1, nullptr, me.pixel, me.glow);
+	}
+	gtl_land_wait.clear();
 }
 
 static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& pixel, Colour<float>& glow, const ZRay_Object** hit, int tries, EyeHit* later)
@@ -4828,7 +4931,7 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	}
 	if (g_dome_seen && g_dome.hit(o, r, R)) MyFace = &g_dome_face;
 
-	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace);
+	const bool crack = meet_ground(o, r, g_eye_in, R, MyFace, [&]() -> const TriangleTree::Near* { return px && !tries && !g_option_antialias ? near_list(THE_LAND, *px) : nullptr; });
 	tl_eye_met = MyFace;
 	if (MyFace == &g_dome_face) { if (hit) *hit = &g_dome_face;		// indoors, for the mist: not the sky
 	 const Colour<float> c = dome_colour((o + r * R - g_dome.c) * (1 / g_dome.R)); glow.r += c.r; glow.g += c.g; glow.b += c.b; return R; }
@@ -4844,7 +4947,10 @@ static float trace_eye(Vec3& o, Vec3& r_in, const PixelPos* px, Colour<float>& p
 	Vec3 ii = o + r * R;
 	if (MyFace->pType == 2) sphere_uv(MyFace, ii, bestU, bestV);
 	if (later && MyFace->pType != 3) { *later = { r, ii, R, R, bestU, bestV, MyFace, -1 }; return R; }
-	else if (MyFace->pType == 3) { bestU = ii.z; bestV = ii.x; }
+	else if (MyFace->pType == 3) {
+		if (later && g_ground.cliff.on && ((px->x + px->y) & 1) && px->x > 0 && px->y > 0 && px->x < TILE_SIZE - 1 && px->y < TILE_SIZE - 1) { gtl_land_wait.push_back({ px->y * TILE_SIZE + px->x, gtl_land_tri, r, ii, R }); return R; }
+		bestU = ii.z; bestV = ii.x;
+	}
 
 	shade(r, ii, MyFace, bestU, bestV, R, g_reflect_depth, 1, px, pixel, glow);
 	return R;
@@ -4857,7 +4963,7 @@ static void far_leaves(std::vector<FogPixel>& px, int W)
 {
 	for (size_t n = 0; n < gtl_near.size(); n++) {
 		NearLists& L = *gtl_near[n];
-		if (L.smooth < 0 || !L.made_all || L.all.boxes.empty() || !g_smooth[L.smooth]->trunk) continue;
+		if (L.smooth < 0 || L.smooth == THE_LAND || !L.made_all || L.all.boxes.empty() || !g_smooth[L.smooth]->trunk) continue;
 		const float w = std::min((Vec3(g_smooth[L.smooth]->middle() - gtl_camera.fp).length() - LEAVES_FROM) / (LEAVES_TO - LEAVES_FROM), 1.0f) * 0.2f;
 		if (w <= 0) continue;
 		for (int b = 0; b < NEAR_ACROSS * NEAR_ACROSS; b++) {
@@ -5646,6 +5752,15 @@ static void load_physics(json::JSON& world)
 		const Ground& G = g_ground; physics::Land& L = g_phys.land;
 		L.y = [&G](float x, float z) { return G.y_at(x, z); };
 		L.mouth_x0 = G.mouth_x0; L.mouth_x1 = G.mouth_x1; L.mouth_z = G.mouth_z; L.edge = G.far_ - 100;
+		if (G.cliff.on) {
+			for (const auto& w : G.carved.walls) g_phys.walls.push_back({ { w[0], w[1] }, { w[2], w[3] }, G.level - 500, G.level + 100, false });
+			for (const auto& q : G.carved.stones) { const float y = G.y_at(q.x, q.z); g_phys.rails.push_back({ { q.x, q.z }, { q.x, q.z }, q.r, y - q.r * 1.5f, y + 20, y - q.r * 1.5f, y + 20, false }); }
+		}
+		if (G.cliff.on) for (size_t i = 0; i + 1 < G.cliff.xs.size(); i++) {		// the foot of the cliff, for balls and blocks. The gap in it is the way in
+			const float x0 = G.cliff.xs[i], x1 = G.cliff.xs[i + 1];
+			if (x1 < -6000 || x0 > 7000 || (x1 > G.mouth_x0 && x0 < G.mouth_x1)) continue;		// the carved front stops things there
+			g_phys.walls.push_back({ { x0, G.cliff.foot[i] }, { x1, G.cliff.foot[i + 1] }, G.level - 500, G.level + 100, false });
+		}
 	}
 	for (auto& o : g_objects) if (o.smooth >= 0) {		// and the sides of the box round each smooth mesh
 		const auto& m = g_smooth[o.smooth]; const bool in = g_ground.on && o.indoors;
@@ -5681,7 +5796,8 @@ static void outdoor_things()
 static void place_bodies()
 {
 	bool settled = false;
-	g_mov_blocks.clear();
+	g_mov_blocks.clear(); g_ground.restless = false;
+	for (const physics::Body& B : g_phys.bodies) g_ground.restless |= !B.fixed && !B.asleep && B.outside;
 	for (const physics::Body& B : g_phys.bodies) if (!B.ball) {
 		const float h = (B.bottom - B.top) / 2;
 		g_mov_blocks.push_back({ { B.c.x, (B.top + B.bottom) / 2, B.c.z }, std::sqrt(B.half.x * B.half.x + B.half.z * B.half.z + h * h) + 1, !B.asleep });
@@ -5805,6 +5921,15 @@ static void keep_out_of_walls(Vec3& now)
 			now.x = x + dx * (keep / d); now.z = z + dz * (keep / d);
 			touched = true;
 		}
+		if (g_ground.on && g_ground.cliff.on && now.z < g_ground.mouth_z + YOU && !g_ground.inside(now)) {		// the carved front and the broken rocks. You step over small ones
+			const Carved& C = g_ground.carved; float best = 1e30f, x = 0, z = 0;
+			C.near_spot(now.x, now.z, YOU, head, knees, [&](const std::array<int, 3>& t) {
+				const Vec3 c[3] = { C.corners[t[0]].at, C.corners[t[1]].at, C.corners[t[2]].at }; float nx = now.x, nz = now.z;
+				if (!nearest_of_face(c, 3, head, knees, nx, nz)) return;
+				if (const float d2 = (nx - now.x) * (nx - now.x) + (nz - now.z) * (nz - now.z); d2 < best) { best = d2; x = nx; z = nz; }
+			});
+			if (const float d = std::sqrt(best); d < YOU && d > 1e-4f) { now.x = x + (now.x - x) * (YOU / d); now.z = z + (now.z - z) * (YOU / d); touched = true; }
+		}
 		if (!touched) break;
 	}
 }
@@ -5815,6 +5940,7 @@ static void walk_on_ground(const Vec3& was, Vec3& now)
 	const Ground& G = g_ground;
 	const bool in = G.inside(was), doorway = now.x > G.mouth_x0 + 10 && now.x < G.mouth_x1 - 10;
 	if (in ? now.z > G.mouth_z : doorway && now.z > G.mouth_z && was.z <= G.mouth_z) { now.y = in ? was.y : 0; return; }
+	if (G.cliff.on && !(now.x > G.mouth_x0 && now.x < G.mouth_x1)) now.z = std::min(now.z, G.cliff.stop_at(now.x, 22) - 24);		// up against the rock
 	now.y = G.y_at(now.x, now.z) - 100;
 }
 
@@ -6537,6 +6663,18 @@ static void load_hill(json::JSON& j, const Material& material)
 	list("mouth", mouth, 5); list("slopes", slopes, 3); list("over", G.rooms, 4); list("detail", G.core, 4); list("lawn", G.meadow, 4); list("height", &G.height, 1);
 	G.mouth_x0 = mouth[0]; G.mouth_x1 = mouth[1]; G.mouth_y0 = mouth[2]; G.mouth_y1 = mouth[3]; G.mouth_z = mouth[4];
 	G.slope_x = slopes[0]; G.slope_front = slopes[1]; G.slope_back = slopes[2];
+	G.cliff = Cliff(); G.rock = -1;
+	if (j.hasKey("cliff")) {		// how high, then the stone front: x0, x1, and how high it is
+		json::JSON& q = j["cliff"]; auto num = [](json::JSON& v) { return v.JSONType() == json::JSON::Class::Integral ? static_cast<float>(v.ToInt()) : static_cast<float>(v.ToFloat()); };
+		Cliff& C = G.cliff; C.on = true; C.level = G.level; C.front = G.mouth_z; C.high = num(q["high"]);
+		for (int k = 0; k < 3; k++) C.flat[k] = num(q["flat"][k]);
+		for (int k = 0; k < 4; k++) C.hole[k] = mouth[k];
+		G.rock = q["texture"].ToInt();
+		G.rocks = q.hasKey("rocks") ? q["rocks"].ToInt() : 0; G.clear.clear(); G.tone = { 1, 1, 1 };
+		if (q.hasKey("clear")) for (auto& b : q["clear"].ArrayRange()) G.clear.push_back({ num(b[0]), num(b[1]), num(b[2]), num(b[3]) });
+		if (q.hasKey("tone")) G.tone = { num(q["tone"][0]), num(q["tone"][1]), num(q["tone"][2]) };
+		g_rock_pic.make(*g_textures[G.rock]);
+	}
 	const auto t0 = std::chrono::steady_clock::now();
 	G.build();
 	SDL_Log("hill: %d triangles, %d boxes, %.0f ms", G.triangles, static_cast<int>(G.tree.wide.size()), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -7376,4 +7514,13 @@ void load_world(void)
 	for (z_size_t k = 0; k < g_textures_cnt; k++) g_texture_cache[g_textures[k]->filename] = g_textures[k];
 	
 
+}
+// For the cliff's test: is this spot in front of the rock? gap: how far in front.
+bool cliff_check(const Vec3& p, float& gap) { gap = g_ground.cliff.z_at(p.x, p.y) - p.z; return gap > 0; }
+// And how near it is, seen from above, to the carved front or a broken rock tall enough to stop you. 99 = nowhere near.
+float carved_gap(const Vec3& p)
+{
+	const Carved& C = g_ground.carved; float best = 99 * 99;
+	C.near_spot(p.x, p.z, 22, p.y - 10, p.y + 80, [&](const std::array<int, 3>& t) { const Vec3 c[3] = { C.corners[t[0]].at, C.corners[t[1]].at, C.corners[t[2]].at }; float x = p.x, z = p.z; if (nearest_of_face(c, 3, p.y - 10, p.y + 80, x, z)) best = std::min(best, (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z)); });
+	return std::sqrt(best);
 }

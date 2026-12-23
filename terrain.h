@@ -389,6 +389,10 @@ struct TriangleTree
 	}
 };
 
+#include <thread>
+#include "cliff.h"
+#include "khazneh.h"
+
 // y points down, so "higher" is a smaller y.
 struct Ground
 {
@@ -403,6 +407,12 @@ struct Ground
 	struct Corner { float y; Vec3 up; float tint; float sun = 1; };	// sun: how much of it gets past the hills to here
 	std::vector<Corner> corners;
 	int triangles = 0;
+	int rock = -1;		// the cliff's picture
+	static constexpr float ROCK_SIZE = 460;		// and how big a piece of cliff it covers
+	Cliff cliff;		// a wall of rock where the hill would start, instead of a hill
+	Carved carved;		// the front carved in it, and the broken rocks lying about
+	int rocks = 0; std::vector<std::array<float, 4>> clear;		// how many, and where none may lie: x0, z0, x1, z1
+	Vec3 tone = { 1, 1, 1 };		// the colour of the rock
 
 	static float ramp(float x) { x = std::min(std::max(x, 0.0f), 1.0f); return x * x * (3 - 2 * x); }
 	// Smooth random hills, 0..1, about `size` across.
@@ -427,6 +437,7 @@ struct Ground
 		// Rolling land further out, and bigger hills on the horizon.
 		const float ax = past(x, -900, 1900), az = past(z, mouth_z - 2300, mouth_z + 400), away = std::sqrt(ax * ax + az * az);
 		const float land = ramp(away / 2600) * 130 * lumps(x, z, 1300, 2) + ramp((away - 2500) / 14000) * 2600 * lumps(x, z, 7000, 3) * lumps(x, z, 11000, 4);
+		if (cliff.on) return land;
 		return height * (1 - (1 - big) * (1 - nose)) * lumpy + land;
 	}
 
@@ -463,14 +474,36 @@ struct Ground
 			c.tint = flat ? 1 : 1 + 0.35f * (lumps(x, z, 400, 5) - 0.6f) * ramp((level - c.y) / 150);
 		}
 		std::vector<Tri> tris;
+		if (cliff.on) {
+			cliff.build(meadow[0] - 1300, meadow[1] + 1300, far_, tris);
+			carved = Carved(); carved.mid = (mouth_x0 + mouth_x1) / 2; carved.level = level; carved.back = mouth_z - 1; carved.front();
+			carved.strew(rocks, [&](float x, float z, float r) { for (const auto& b : clear) if (x > b[0] - r && x < b[2] + r && z > b[1] - r && z < b[3] + r) return false; return true; },
+				[&](float x) { return cliff.stop_at(x, 10); }, [&](float x, float z) { return y_at(x, z); });
+			carved.add_to(tris);
+		}
 		auto at = [&](int i, int j) { return Vec3{ xs[i], corners[static_cast<size_t>(j) * W + i].y, zs[j] }; };
 		for (int j = 0; j + 1 < H; j++) for (int i = 0; i + 1 < W; i++) {
+			if (cliff.on && zs[j] >= mouth_z) continue;		// that's inside the rock
 			if (zs[j] == mouth_z && xs[i] >= mouth_x0 && xs[i + 1] <= mouth_x1) continue;		// the way in
 			if (xs[i] >= meadow[0] + cell && xs[i + 1] <= meadow[1] - cell && zs[j] >= meadow[2] + cell && zs[j + 1] <= meadow[3] - cell) continue;	// the lawn is one flat panel, which is quicker
 			tris.push_back({ at(i, j), at(i + 1, j), at(i, j + 1) }); tris.push_back({ at(i + 1, j + 1), at(i, j + 1), at(i + 1, j) });
 		}
 		triangles = static_cast<int>(tris.size());
 		tree.build(tris);
+		open_up();
+	}
+	// How much of what's round it each corner of the carving can see: that's what makes the hollows dark.
+	void open_up()
+	{
+		const size_t n = carved.corners.size(); const unsigned many = std::max(1u, std::thread::hardware_concurrency()); std::vector<std::thread> crew;
+		for (unsigned w = 0; w < many; w++) crew.emplace_back([&, w] {
+			for (size_t k = w; k < n; k += many) {
+				auto& c = carved.corners[k]; const Vec3 a = (std::fabs(c.out.y) < 0.9f ? Vec3{ 0,1,0 } : Vec3{ 1,0,0 }).cross_product(c.out).unitary(), b = c.out.cross_product(a); int got = 0;
+				for (int q = 0; q < 24; q++) { const float t = q * 2.399963f, s = std::sqrt((q + 0.5f) / 24), u = std::sqrt(1 - s * s); got += tree.walk<true>(c.at + c.out * 1.5f, a * (s * std::cos(t)) + b * (s * std::sin(t)) + c.out * u, 0.01f, 260) == 260; }
+				c.open = got / 24.0f;
+			}
+		});
+		for (auto& t : crew) t.join();
 	}
 
 	static int strip(const std::vector<float>& v, const std::vector<int>& at, float cell, float p)
@@ -496,14 +529,14 @@ struct Ground
 	{
 		sun_way = to_sun; sun_side = Vec3{ -to_sun.z, 0, to_sun.x }.unitary(); sun_top = sun_side.cross_product(to_sun); sun_wide = sun_angle * 0.7f;
 		for (Corner& c : corners) c.sun = -1;
+		for (auto& c : cliff.corners) c.sun = -1;
 	}
-	float corner_sun(const Corner& k) const
+	float corner_sun(const Corner& k) const { const size_t n = static_cast<size_t>(&k - corners.data()); return corner_sun(k.sun, Vec3{ xs[n % xs.size()], k.y, zs[n / xs.size()] } + k.up * 4.0f); }
+	float corner_sun(const float& sun, const Vec3& p) const
 	{
-		std::atomic_ref<float> kept(const_cast<float&>(k.sun));
+		std::atomic_ref<float> kept(const_cast<float&>(sun));
 		float s = kept.load(std::memory_order_relaxed);
 		if (s >= 0) return s;
-		const size_t n = static_cast<size_t>(&k - corners.data());
-		const Vec3 p = Vec3{ xs[n % xs.size()], k.y, zs[n / xs.size()] } + k.up * 4.0f;
 		int open = 0;
 		for (int q = 0; q < 4; q++) {	// four spots on the sun's disc
 			const float a = q * 1.5707963f + 0.6f;
@@ -512,14 +545,48 @@ struct Ground
 		s = open * 0.25f; kept.store(s, std::memory_order_relaxed);		// two threads may both work it out: they get the same answer
 		return s;
 	}
+	// Is this spot, on the ground or the rock, on the rock?
+	struct Rock { bool on = false, cut = false; Cliff::Spot s; Vec3 up; float tint = 1, green = 0; };
+	Rock rock_at(const Vec3& p, int tri = -1) const		// tri: the triangle it's on, if that's known: the cliff's come first in the tree
+	{
+		Rock k; if (!cliff.on) return k;
+		k.s = cliff.spot(p.x, p.y); const float w[4] = { (1 - k.s.fx) * (1 - k.s.fy), k.s.fx * (1 - k.s.fy), (1 - k.s.fx) * k.s.fy, k.s.fx * k.s.fy };
+		const Cliff::Corner* c[4] = { k.s.a, k.s.a + 1, k.s.b, k.s.b + 1 };
+		const float z = c[0]->at.z * w[0] + c[1]->at.z * w[1] + c[2]->at.z * w[2] + c[3]->at.z * w[3], off = std::fabs(z - p.z);
+		k.on = tri >= 0 && off < 60 ? tri < carved.first : off < 0.01f || off < std::fabs(y_at(p.x, p.z) - p.y); if (!k.on) return k;
+		k.up = { 0,0,0 }; k.tint = 0;
+		for (int q = 0; q < 4; q++) { k.up = k.up + c[q]->up * w[q]; k.tint += c[q]->tint * w[q]; k.green += c[q]->green * w[q]; }
+		k.up = k.up.unitary();
+		return k;
+	}
+	// The same for a spot on the carving or a broken rock, which is on this triangle of the tree (or isn't, if the ray that found it wasn't this one).
+	bool carved_at(const Vec3& p, int tri, Rock& k) const
+	{
+		tri -= carved.first; if (tri < 0 || tri >= static_cast<int>(carved.tris.size())) return false;
+		const auto& t = carved.tris[tri]; const Carved::Corner& a = carved.corners[t[0]], & b = carved.corners[t[1]], & c = carved.corners[t[2]];
+		const Vec3 u = b.at - a.at, v = c.at - a.at, q = p - a.at; const float uu = u.dot(u), uv = u.dot(v), vv = v.dot(v), d = uu * vv - uv * uv; if (d < 1e-12f) return false;
+		const float qu = q.dot(u), qv = q.dot(v), x = std::min(std::max((vv * qu - uv * qv) / d, 0.0f), 1.0f), y = std::min(std::max((uu * qv - uv * qu) / d, 0.0f), 1.0f), z = std::max(1 - x - y, 0.0f);
+		const Vec3 off = a.at * z + b.at * x + c.at * y - p; if (off.dot(off) > 4) return false;
+		k.on = k.cut = true; k.green = 0; k.up = (a.out * z + b.out * x + c.out * y).unitary(); k.tint = 0.42f + 0.63f * (a.open * z + b.open * x + c.open * y);
+		return true;
+	}
+	bool sunlit(const Vec3& p, const Vec3& up) const { return tree.walk<true>(p + up * 1.0f, sun_way, 0.01f, 1e30f) == 1e30f; }		// asked for one spot at a time: sharp, as the sun's shadows are close to
+	float sun_on(const Rock& k) const { return Cliff::mix(k.s, [&](const Cliff::Corner& c) { return corner_sun(c.sun, c.at + c.up * 6.0f); }); }
+	bool on_rock(const Vec3& p) const { return cliff.on && std::fabs(cliff.z_at(p.x, p.y) - p.z) < std::fabs(y_at(p.x, p.z) - p.y); }
+	float sun_at(const Vec3& p) const { return on_rock(p) ? Cliff::mix(cliff.spot(p.x, p.y), [&](const Cliff::Corner& c) { return corner_sun(c.sun, c.at + c.up * 6.0f); }) : sun_at(p.x, p.z); }
 	float sun_at(float x, float z) const { const Spot s = spot(x, z); return (corner_sun(s.a[0]) * (1 - s.fx) + corner_sun(s.a[1]) * s.fx) * (1 - s.fz) + (corner_sun(s.b[0]) * (1 - s.fx) + corner_sun(s.b[1]) * s.fx) * s.fz; }
 
 	// The box round everything outside that casts a shadow. Most of the land isn't behind any of it.
 	float things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };		// low x, y, z, high x, y, z
 	float still_things[6] = { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f };	// the same without what can be pushed about (see outdoor_things() in engine.cpp)
+	bool restless = false;		// something out there is rolling about, and isn't in the box
 	std::vector<std::array<float, 6>> tall;		// a tree has a box of its own, or the one round everything would be far too big
 	bool behind_things(const Vec3& p, const Vec3& d, float spread) const
 	{
+		if (d.y < 0) {		// up past the top of it all, there's nothing between you and the sun
+			float top = things[1]; for (const auto& b : tall) top = std::min(top, b[1]);
+			if (p.y < top - (std::fabs(p.x - things[0]) + std::fabs(p.z - things[2]) + 4000 * (1 + static_cast<float>(tall.size()))) * spread) return false;
+		}
 		if (behind(things, p, d, spread)) return true;
 		for (const auto& b : tall) if (behind(b.data(), p, d, spread)) return true;
 		return false;
@@ -537,6 +604,7 @@ struct Ground
 
 	Vec3 up_at(const Vec3& p, float& tint) const
 	{
+		if (on_rock(p)) { const Cliff::Spot s = cliff.spot(p.x, p.y); tint = Cliff::mix(s, [](const Cliff::Corner& c) { return c.tint; }); return Cliff::mix(s, [](const Cliff::Corner& c) { return c.up; }).unitary(); }
 		const Spot s = spot(p.x, p.z);
 		const float a = (1 - s.fx) * (1 - s.fz), b = s.fx * (1 - s.fz), c = (1 - s.fx) * s.fz, d = s.fx * s.fz;
 		tint = s.a[0].tint * a + s.a[1].tint * b + s.b[0].tint * c + s.b[1].tint * d;
@@ -551,7 +619,7 @@ struct Ground
 		for (const auto& b : rooms_in) if (p.x > b[0] && p.x < b[3] && p.y > b[1] && p.y < b[4] && p.z > b[2] && p.z < b[5]) return true;
 		return false;
 	}
-	bool inside(const Vec3& p) const { return on && p.z > mouth_z && (p.y > y_at(p.x, p.z) || in_a_room(p)); }
+	bool inside(const Vec3& p) const { return on && p.z > mouth_z && (cliff.on ? p.z > cliff.z_at(p.x, p.y) || in_a_room(p) : p.y > y_at(p.x, p.z) || in_a_room(p)); }
 
 	// The mouth is the only way between inside and outside. Does a ray from p, inside, leave through it?
 	// `spread`: how much wider to make it for each unit of distance, for a lamp that has a size.

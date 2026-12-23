@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 #include "z_types.h"
 #include "starship.h"
+#include "rock.h"
 #include "config.h"
 #include "z_helpers.h"
 #include <cstring>
@@ -250,6 +251,7 @@ inline bool load_texture(Texture& MyTexture, const std::string szFileName)
 inline bool made_texture(Texture& T, const std::string& name)
 {
 	if (ship::make_texture(T, name, Colour<BYTE>())) { T.bmType = SDL_PIXELFORMAT_ABGR32; T.mat_diffuse = { 100,0,0 }; T.blinks = true; return true; }
+	if (rock_texture(T, name, Colour<BYTE>())) { T.bmType = SDL_PIXELFORMAT_ABGR32; T.mat_diffuse = { 100,0,0 }; return true; }
 	if (name == "made:pitted") {
 		const int N = 1024;
 		T = Texture();

@@ -1417,3 +1417,24 @@ Seen in a mirror, a thing glows as usual. Other rooms, and everything with bloom
 
 Both blocks are turned 15 degrees on the spot, in opposite directions, so you see a side of each that faces a coloured wall: red light on the tall one, green on the short one.
 Only their numbers in `world.json` changed. From the F1 stop: 18.8 ms a frame before, 18.2 after, so no slower.
+
+### 49. Outdoors: cliffs, the Khazneh and a desert floor (23 Dec 2026)
+
+**Before:** the rooms were under a grassy hill you could walk up, with a stone front round the way in, and the planetarium's dome stuck out of the top.
+
+**After:** a wall of rugged rock, about 3,800 units high (60 m), that nothing can walk or roll up (`cliff.h`). Round the way in the front of the Khazneh at Petra is carved in it, and 650 broken rocks lie
+about on sand (`khazneh.h`, `rock.h`). All of it is worked out when the world loads: no model or picture files. The outside dome is gone. It's 2 pm there instead of 3:30, or the front is in the shade.
+In `world.json`, `"hill"` has `"cliff"`: `high`; `flat`, where the rock is flat behind the front; `tone`, its colour; `rocks`, how many; and `clear`, boxes where no rock may lie. Without `"cliff"` you get the hill, the same to the pixel.
+
+| ms a frame, best of two runs | Hill | Cliff |
+|---|---|---|
+| Looking up at it | 14.4 | 25.3 |
+| In front of the way in | 19.7 | 28.1 |
+| From far back | 20.6 | 28.1 |
+| F1 "outdoors" | 24.8 | 30.0 |
+| Under the tree | 21.7 | 24.6 |
+| West Hall | 29.8 | 30.0 |
+
+It began at about 60 looking up. What helped: the rock's colour and relief kept together in memory, keeping each tile's list of nearby triangles, a short path for rock that only the sun and sky light, and working out every other pixel of rock from the four round it, except where they differ.
+
+> **Lesson:** switching a step off shows what it costs only if nothing else goes with it. Without the relief the light changed too, and for a while the texture got the blame for the sunlight's cost.

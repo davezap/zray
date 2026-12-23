@@ -4875,7 +4875,7 @@ template<class Pass> static void see_bands(const Pass& pass, const ZRay_Object* 
 		for (int k : on) {
 			const EyeHit& p = one[0].from[k], & q = one[half].from[k], & s = one[N - 1].from[k];
 			if (between && one[0].path[k] >= 0 && one[0].path[k] == one[half].path[k] && one[0].path[k] == one[N - 1].path[k] && p.r.dot(s.r) > 0.97f) {
-				B.from[k].p = p.p * w0 + q.p * w1 + s.p * w2; B.from[k].r = (p.r * w0 + q.r * w1 + s.r * w2).unitary(); B.from[k].dist = q.dist;
+				B.from[k].p = p.p * w0 + q.p * w1 + s.p * w2; B.from[k].r = (p.r * w0 + q.r * w1 + s.r * w2).unitary(); B.from[k].dist = q.dist; B.path[k] = one[0].path[k];
 			}
 			else B.path[k] = pass(k, index_of(mat), B.from[k]);
 		}
@@ -4967,9 +4967,10 @@ template<class Pass> static void see_bands(const Pass& pass, const ZRay_Object* 
 		// So far each band counts for halfway to the next. Where those two see different things, move that to where it really changes:
 		// then a bright thing's edge fades from pixel to pixel instead of going in steps.
 		passed.clear();
-		if (every) { float lo, hi; for (const ZRay_Object* o : bright) if (band_passes(o, one[0], one[N - 1], k, lo, hi, 0.2f)) passed.push_back(o); }		// only these few can matter to this pixel
+		if (every) { float lo, hi; const bool alike = one[0].path[k] == one[N - 1].path[k]; for (const ZRay_Object* o : bright) if (!alike || band_passes(o, one[0], one[N - 1], k, lo, hi, 0.2f)) passed.push_back(o); }		// only these few can matter to this pixel
 		if (every) for (int b = 0; b < N - 1; b++) {
 			const BandView& B = one[b], & C = one[b + 1];
+			if (B.path[k] != C.path[k] || B.path[k] < 0) continue;		// they went different ways through the glass, so there's nothing in between
 			if (B.what[k] == C.what[k]) {		// a thin bright thing may be between them all the same
 				float lo, hi;
 				for (const ZRay_Object* o : passed) if (o != B.what[k] && band_passes(o, B, C, k, lo, hi)) {

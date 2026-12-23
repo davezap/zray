@@ -1412,3 +1412,8 @@ Seen in a mirror, a thing glows as usual. Other rooms, and everything with bloom
 
 > **Lesson:** run the picture tests from the zRay folder. From another one the textures and models aren't found, and stand-ins are drawn without a word: the first check of entry 45 was done
 > without the tree or David. Done again properly, it passed.
+
+### 48. The Cornell room's blocks turned a little more (23 Dec 2026)
+
+Both blocks are turned 15 degrees on the spot, in opposite directions, so you see a side of each that faces a coloured wall: red light on the tall one, green on the short one.
+Only their numbers in `world.json` changed. From the F1 stop: 18.8 ms a frame before, 18.2 after, so no slower.

@@ -22,7 +22,7 @@
 	"trim": { "colour": [ 0.21, 0.48, 0.6, 0.0 ], "high": 3 },
 	"dome": { "centre": [ -3620, 100, -344 ], "r": 750, "hole": [ -404, -284, -100, 100 ], "room": "planetarium", "bright": 1.0,
 		"video": { "file": [ "../planetarium.mp4", "textures/planetarium.mp4", "textures/STScI-01EVSBCPJWR8KMYGKSPJVQ8V6K.mp4" ], "across": 150, "up": 22, "bright": 1.0,
-			"loud": [ "planetarium", "planet hall" ], "heard": { "rooms": [ "west hall", "cornell", "spheres" ], "at": [ -2560, -344 ], "near": 150, "far": 1700 }, "volume": 0.8 } },
+			"loud": [ "planetarium", "planet hall" ], "heard": { "rooms": [ "west hall", "cornell", "gallery", "next room", "sign hall", "spheres" ], "at": [ -2560, -344 ], "near": 150, "far": 2400 }, "volume": 0.8 } },
 	"rooms": [
 		{ "name": "cornell", "box": [ -802.0, -302.0, -1982.0, -398.0, 102, -1198.0 ], "sees": [ "sign hall", "elsewhere" ], "trim": false },
 		{"name": "next room", "box": [-1842, -262, -1982, -1438, 102, -1198], "sees": ["sign hall", "west hall", "spheres", "elsewhere"], "seen from elsewhere": false, "trim": false},

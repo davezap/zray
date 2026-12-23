@@ -1592,3 +1592,19 @@ A thin line of sky showed all round the way in: the carved frame stopped 2 short
 | Just outside the way in | 27.3 | 27.2 |
 | Outdoors | 31.0 | 31.3 |
 | In the tunnel, looking out | 20.7 | 20.6 |
+
+### 57. The planetarium's film is heard all along the West Hall (23 Dec 2026)
+
+Its sound stopped as you walked into the marble David or the splitting light room. A film only plays in the rooms `world.json` lists for it, and those two weren't listed. The Cornell room was, but it was past the distance where the sound ends (1700) once the hall grew.
+
+- `"heard"` now lists every room off the hall and the hall's east end, and the sound ends at 2400. It fades as you go: 0.40 at the sphere room's doorway, 0.20 to 0.09 in the splitting light room, 0.08 by David, 0.01 in the Cornell room.
+- **It costs a little where the film used to be paused**, as it's decoded while it's heard.
+
+| ms a frame, better of two | Before | After |
+|---|---|---|
+| Starting room (not heard) | 30.3 | 30.1 |
+| Cornell room | 15.1 | 13.5 |
+| David | 21.0 | 21.9 |
+| Prism, from its F1 stop | 38.3 | 40.5 |
+
+> **Lesson:** a new room has to be added to the film's list, or its sound stops at the door.

@@ -1459,3 +1459,11 @@ It began at about 60 looking up. What helped: the rock's colour and relief kept 
 - Mirrors and glass are in focus where their surface is, not what they show.
 
 > **Lesson:** a lens is in focus on a flat plane. Measured along each ray instead, the edges of a wall you're facing go soft, and that looks like a miniature too.
+
+### 51. Rocks in the tree's shade are always shaded (23 Dec 2026)
+
+**Before:** on about half of all starts, the rocks near the foot of the tree missed its shadow. The list of things that shade the land leaves out anything over a million square units, and that asked how wide the tree was.
+A model never sets that, so the answer was whatever was in memory, and sometimes it was huge.
+
+**After:** everything in `ZRay_Object` starts at a set value. The same picture came out of 18 starts out of 18, in both views tried; before, 9 starts gave two different ones.
+Other views are the same to the pixel, except the shuttle dock, which varies by one brightness step from start to start and did so before the cliffs as well. Ms a frame, before and after: F1 "outdoors" 30.0 and 30.2, West Hall 30.1 and 30.1, beside those rocks 32.4 and 33.5.

@@ -451,15 +451,16 @@ inline float keep_in_cut(float u, float v, float cut, float dA_len)
 
 struct ZRay_Object
 {
-	z_size_t idx;
-	int pType;
-	Vec3 s;
-	Vec3 dA;
-	float dA_len;
-	Vec3 dB;
-	float dB_len;
-	Vec3 dAu;
-	Vec3 dBu;
+	// Everything here starts at something. A ball never sets dA_len, say, and code that looks at any object would see whatever was in memory.
+	z_size_t idx = 0;
+	int pType = 0;
+	Vec3 s = { 0,0,0 };
+	Vec3 dA = { 0,0,0 };
+	float dA_len = 0;
+	Vec3 dB = { 0,0,0 };
+	float dB_len = 0;
+	Vec3 dAu = { 0,0,0 };
+	Vec3 dBu = { 0,0,0 };
 	// How far along dA and dB a spot is: (p - s).gA runs from 0 to dA_len, (p - s).gB from 0 to dB_len. For a rectangle
 	// they're dAu and dBu. If the corners aren't square they lean, so each ignores the other's side.
 	Vec3 gA = { 0,0,0 }, gB = { 0,0,0 };
@@ -469,14 +470,14 @@ struct ZRay_Object
 	bool skew = false;			// its corners aren't square
 	int16_t smooth = -1;		// a ball that only marks out a smooth mesh: which one (g_smooth, see mesh.h)
 	int16_t tube = -1;			// a ball that only marks out a cylinder or a capsule: which one (g_tubes, see tube.h). Next to `smooth`, as the shadow loops read both for every ball
-	Colour<float> colour;
-	Vec3 n;
-	Vec3 nu;
-	int32_t SurfaceTexture;
-	float SurfaceMultW;
-	float SurfaceMultH;
+	Colour<float> colour = { 0,0,0,0 };
+	Vec3 n = { 0,0,0 };
+	Vec3 nu = { 0,0,0 };
+	int32_t SurfaceTexture = -1;
+	float SurfaceMultW = 0;
+	float SurfaceMultH = 0;
 	float SurfaceStartW = 0, SurfaceStartH = 0;	// where in the texture the plane starts, to line it up with the one next to it
-	float radius_squared;
+	float radius_squared = 0;
 	bool casts_shadows = true;
 	bool indoors = false;		// inside the hill
 	z_size_t linked_light = 0;
